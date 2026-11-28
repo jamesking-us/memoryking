@@ -881,3 +881,75 @@ v0.2.0    tag 0f115af4307b1e53cd01a179143f6d252339bb36  commit 28035e737c966b91e
 - It rewrites hashes quoted inside commit messages.
 - The image package lost its repository link.
 - The `RELEASE.json` of the four older releases names commits that exist only in the old history now.
+
+### 2026-11-28 23:55 UTC: 0.3.0 is published from `ce7b3ab`
+I followed the 05:25 entry, with the commit and hashes of the 18:00 entry. The owner approved each upload, the registry push and the signing in this session, and typed the signing consent and sign-in. No step is left open.
+
+| Step | Result |
+| --- | --- |
+| Windows checks at `ce7b3ab` | **pass**, before anything was tagged or uploaded |
+| Tag | **done**: `v0.3.0`, annotated, tag object `7c77f14`, pointing at `ce7b3abe78f665672cd7fd675de0050780abf96b` (not `2cb1a54`) |
+| Release files | **done**, identical to yours |
+| 1. PyPI | **done**: https://pypi.org/project/memoryking/0.3.0/ |
+| 2. Image | **done**: `ghcr.io/jamesking-us/memoryking@sha256:3c927f969c8a5f9a9a15f10f23ad0656eec525819ab7e7fc7c22f096ce4babdf` |
+| 3. Signature | **done**, verify passes |
+| 4. GitHub release | **done**: https://github.com/jamesking-us/memoryking/releases/tag/v0.3.0 (Latest) |
+| 5. Part C | **pass**: install, dry run, real setup on both back ends, release page and PyPI JSON |
+
+**Windows checks**, on Windows itself, in a checkout at `ce7b3ab`:
+- **mypy:** no issues in 156 files; ruff is clean as well.
+- **`tools/windows_tests.py`:** 1,510 tests, 0 failures, 1,268 skipped.
+  - The first run had one error: `test_cross_language_acceptance_and_exact_hashes` needs the JavaScript packages built, which `check.py` does first.
+  - After `npm ci` and `npm run build` with Node 22.23.1 it passed. Not a code fault.
+- **Hook replay through WSL2,** with a `ce7b3ab` wheel on both sides: 6/6 in three runs, and the second session carried the first one's fact each time.
+  - The prompt hook took 687–1,406 ms, slowest right after a session was saved (probably the new text being indexed at that moment). 0.2.0 was about 0.65 s.
+  - It stayed inside the 1.5 s deadline. With the published package (below) it was 485–750 ms.
+
+**Release files.**
+- **Build:** inside WSL2, as the ordinary user, from a fresh clone with `core.autocrlf=false` at the tag. Python 3.12.14; build 1.6.1, setuptools 84.2.1 and wheel 0.48.0, as in yours.
+- **Hashes:** both match yours byte for byte. `RELEASE.json` records `ce7b3ab`, not dirty.
+  - `dce42ffa5117ee40620ea119d48e20e3a8644a2cb3f00aeab2ff5a9f74fde6fe  memoryking-0.3.0-py3-none-any.whl`
+  - `bfb56616e77f8aa83ce559077249ac6a9fbf35d280a534e8e87edfd22e2b5091  memoryking-0.3.0.tar.gz`
+- **Checks:** `twine check --strict` passes for both.
+- **Date:** published on 2026-11-28 UTC, the changelog heading's date.
+
+**1. PyPI.**
+- **Who ran it:** the session ran `twine upload` itself, with the owner's API token from an environment variable the owner set for this. The owner asked for that and approved this upload in the session. The token never appeared in the output.
+  - The release skill now describes this case. The change is uncommitted in the owner's checkout; the owner decides on it.
+- **Hashes:** PyPI's hashes for both files equal `SHA256SUMS`, and the latest version is 0.3.0.
+
+**2. Image.**
+- **Rehearsal:** passed. `memoryking:local` was image ID `6b02872c…`, reported `memoryking 0.3.0`, and ran as uid 1000.
+- **Push:** the `docker push` of `:0.3.0` printed the digest above. Seven layers were already in the registry from 0.2.0.
+- **Anonymous pull:** with no login, a manifest fetch by digest answers HTTP 200, through Docker with an empty config and through a bare registry request.
+
+**3. Signature.**
+- **Signing:** `cosign sign` by digest from an agent terminal (device flow). The owner typed `y` at the Sigstore terms and signed in.
+- **Verify:** the `cosign verify` line from `docs/deployment.md`, with the documented identity and issuer, passes. It checked the claims, the transparency-log entry and the certificate chain.
+- **One failed attempt first:** the Windows clock was 8 hours fast and had never synced, so the first sign-in token was refused as expired ("oidc: token is expired") and nothing was signed. The owner turned on time sync, and the second attempt signed.
+  - Worth one line in `docs/deployment.md`: a wrong machine clock makes keyless signing fail with that message.
+
+**4. GitHub release.**
+- **Notes:** the changelog's `## 0.3.0 (2026-11-28)` section without its heading. It has no relative links.
+- **Trailer:** the install command, a hash-pinned wheel install, the image digest with the `cosign verify` line, and the commit, laid out as on the 0.2.0 page.
+- **Files:** the wheel, the sdist, `SHA256SUMS` and `RELEASE.json`. Not a pre-release, marked latest; 0.2.0 is no longer latest.
+
+**5. Part C**, all from the published package:
+- **Fresh venv:** `pip install memoryking==0.3.0` (53 s), `memoryking --version` prints 0.3.0, and `pip check` is clean.
+- **Dry run with a scratch home** (`USERPROFILE`, `LOCALAPPDATA` and `HOME` all set):
+  - Exit 0. It printed the plan, the model consent text and the settings it would write, and wrote nothing of its own. The only file in the scratch home is Docker Desktop's log, written by the `docker` CLI during detection.
+  - Without `--backend` it stops with `store_backend_ambiguous`, because the machine has both WSL2 and Docker. That is intended.
+- **Real setup through WSL2:**
+  - **Store side first:** it was still my `ce7b3ab` wheel, which setup kept as "already installed" because the version was the same. I reinstalled it from PyPI with `--no-deps --force-reinstall`; afterwards it has no `direct_url.json`, and `pip check` is clean.
+  - **Setup:** setup then started the daemon and printed "version 0.3.0 on both sides".
+  - **Replay:** 6/6 in three runs; the prompt hook took 485–750 ms and always carried the first session's fact.
+- **Real setup through Docker** with the published image by digest:
+  - **Upgrade:** the owner approved upgrading the existing store. Following `docs/deployment.md`, I removed the 0.2.0 container (`docker rm -f`; the volumes stayed), removed the local tags, and pulled the image by digest. Setup started the container from that digest in 6 s, semantic search came on, and setup printed "version 0.3.0 on both sides". That Docker store is now on schema 22 and cannot go back to 0.2.0.
+  - **Replay:** 6/6 in three runs; the prompt hook took 781–875 ms (0.2.0: 891–938 ms) and always carried the first session's fact.
+- **Removal:** both setups removed with `--remove`; the settings file is gone.
+- **Release page:** the title and seven sections render, with two code blocks. All 12 links are absolute `github.com` links, and their six pages answer HTTP 200. All four files download, and the wheel's hash matches.
+- **PyPI JSON:** latest 0.3.0, `text/markdown`, `>=3.12,<3.14`, no relative link in the description, neither file yanked.
+
+**For the Linux side:** `docs/deployment.md` can now show the 0.3.0 digest above as its example.
+
+**Cleanup:** the tag-checkout worktree and the scratch replay project on Windows, and the build clone in WSL2, are deleted. The WSL2 and Docker stores keep their memory.
