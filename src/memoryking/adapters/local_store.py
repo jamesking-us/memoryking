@@ -170,6 +170,7 @@ class LocalStore(StoreCore):
         # Per-thread transaction timings, collected only while a traced request runs.
         self.timings = threading.local()
         self.healthy = True
+        self.closed = False
         self.retrieval_cache: dict[str, Any] = {}
         self._last_housekeeping = 0
         self._layout_done = False
@@ -489,11 +490,16 @@ class LocalStore(StoreCore):
         return target
 
     def close(self) -> None:
-        try:
-            self.flush_anchor(force=True)
-        except Exception:
-            pass  # the store reopens against the last anchor, which never leads the database
-        self.db.close()
+        # Under the store's lock, as every use of the connection is: a maintenance pass on
+        # another thread finishes its statement before the connection goes, and finds the store
+        # closed afterwards. Closing a connection another thread is using crashes the process.
+        with self.lock:
+            try:
+                self.flush_anchor(force=True)
+            except Exception:
+                pass  # the store reopens against the last anchor, which never leads the database
+            self.closed = True
+            self.db.close()
         self.control_owner.close()
         self.owner.close()
 
@@ -649,7 +655,7 @@ class LocalStore(StoreCore):
     def flush_anchor(self, *, force: bool = False) -> None:
         """Write what `_expose` left for later, when it is due (or at once with `force`)."""
         with self.lock:
-            if not self.healthy:
+            if not self.healthy or self.closed:
                 return
             if not force:
                 self._expose_locked()

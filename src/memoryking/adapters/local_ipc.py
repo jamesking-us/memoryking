@@ -336,6 +336,8 @@ class Server(socketserver.ThreadingMixIn, UnixStreamServer):
         Draining and housekeeping are independent: a failure in one never skips the other
         or ends the thread. A fenced or unhealthy store reports its state on the next
         request; anything else is logged."""
+        if getattr(self.store, "closed", False):
+            return  # a pass that outlives the store has nothing left to maintain
         for action in (self.store.drain, self.store.housekeeping, self.store.flush_anchor):
             try:
                 action()

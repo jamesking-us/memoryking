@@ -25,6 +25,7 @@ Every item of phase 7 of the [roadmap](https://github.com/jamesking-us/memorykin
 
 - `memoryking stop` could fail with `daemon_stop_failed` on a busy machine and then leave the daemon running. A stop signal that arrived at the moment the daemon was starting a thread for a connection (the stop command's own liveness check is such a connection) was lost, because the accept thread released the connection's worker slot twice and the resulting error replaced the interrupt. The slot is now given back exactly once. Under load, 4 and 5 of 40 runs of the setup test failed before and none of 40 after.
 - A daemon that has exited but is not yet collected by its parent (an orphan waits for the machine's or container's init, which may be slow or never collect) now counts as stopped instead of making `stop` wait out its 15 seconds.
+- Closing a store while its maintenance thread was in the middle of a query could crash the process (seen once, in a benchmark tool that closes its store without stopping the server first). `close` now holds the store's lock while it closes the database connection, as every other use of the connection does, and a maintenance pass that runs afterwards does nothing.
 
 ### A briefing shows more of an answer that is spread over sessions
 
