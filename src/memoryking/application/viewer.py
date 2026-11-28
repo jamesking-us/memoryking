@@ -93,7 +93,9 @@ class Viewer:
     def configure(self, credential: str, kind: str, body: dict[str, Any]) -> dict[str, Any]:
         fields = {"installation_id", "provider", "starts", "expires", "enabled"}
         fields |= (
-            {"delegator", "project", "audience"} if kind == "registry" else {"external_id", "subject"}
+            {"delegator", "project", "audience"}
+            if kind == "registry"
+            else {"external_id", "subject"}
         )
         require(kind in {"registry", "mapping"} and isinstance(body, dict) and set(body) == fields)
         identifier(body["installation_id"])
@@ -304,7 +306,13 @@ class Viewer:
                 "lease_invalid",
             )
             if operation == "viewer_read":
-                require(len(args["query"]) <= 256 and len(args["cursor"].encode()) <= 4096)
+                # A NUL cannot be stored in a PostgreSQL text value: refuse it here rather than
+                # let the driver fail the request.
+                require(
+                    len(args["query"]) <= 256
+                    and "\x00" not in args["query"]
+                    and len(args["cursor"].encode()) <= 4096
+                )
 
     def execute(self, credential: str, operation: str, args: dict[str, Any]) -> Released:
         with self.s.viewer_transaction() as decision:
@@ -313,11 +321,14 @@ class Viewer:
             require(len(canonical_bytes(args)) <= 16384, "bounds_exceeded")
             self._shape(operation, args)
             if operation == "viewer_exchange":
-                self.s.viewer_lock(who["tenant"], None, metadata=True)
                 result, end = self._exchange(who, args, at)
             else:
                 handle_hash = hashlib.sha256(args["lease_id"].encode()).hexdigest()
-                self.s.viewer_lock(who["tenant"], handle_hash, metadata=operation == "viewer_close")
+                # Close needs only its lease's row lock: it can only lower the live counts an
+                # exchange makes, so an exchange that counted the lease first is merely
+                # conservative, and an exchange's cleanup deletes only rows that are expired
+                # or closed. Only exchange admission takes the tenant-wide lock.
+                self.s.viewer_lock(who["tenant"], handle_hash, metadata=False)
                 row = self.s.db.execute(
                     "SELECT * FROM viewer_leases WHERE tenant=? AND lease_hash=?",
                     (who["tenant"], handle_hash),
@@ -406,6 +417,12 @@ class Viewer:
             at,
         )
         tenant = who["tenant"]
+        # Authority was evaluated above without the tenant-wide lock: registry, mapping and
+        # grant changes are journaled policy actions that take the shared gate exclusively, and
+        # this request holds the gate shared, so they cannot change underneath it. A request
+        # that is refused above therefore never contends for the lock. The lock serialises only
+        # what must be serial: counting live leases, cleaning up and inserting the lease.
+        self.s.viewer_lock(tenant, None, metadata=True)
         self.s.db.execute(
             "DELETE FROM viewer_leases WHERE tenant=? AND lease_hash IN (SELECT lease_hash FROM viewer_leases WHERE tenant=? AND (expires<=? OR closed=1) ORDER BY expires LIMIT 64)",
             (tenant, tenant, at),
@@ -532,7 +549,9 @@ class Viewer:
                 + ")"
             )
             values.extend([tenant, '"' + args["query"].replace('"', '""') + '"'])
-        rows = self.s.db.execute(sql + " ORDER BY position LIMIT 32", values).fetchall()
+        # One more than a page: the extra row is the signal that a continuation exists.
+        fetched = self.s.db.execute(sql + " ORDER BY position LIMIT 33", values).fetchall()
+        rows = fetched[:32]
         receipt = uid("rcpt")
 
         def token(position: int) -> str:
@@ -547,13 +566,10 @@ class Viewer:
         def envelope(
             items: list[dict[str, Any]], oversize: list[dict[str, Any]], position: int
         ) -> dict[str, Any]:
-            more = (
-                self.s.db.execute(
-                    sql + " ORDER BY position LIMIT 1",
-                    [tenant, lease["project"], position, *values[3:]],
-                ).fetchone()
-                is not None
-            )
+            # A continuation exists when a candidate lies beyond where this page stops. No query:
+            # the candidates were fetched once, in position order, and `position` is one of them
+            # (or the cursor's own) so only the fetched rows can lie beyond it.
+            more = any(row["position"] > position for row in fetched)
             return {
                 "version": 1,
                 "data": {"items": items},

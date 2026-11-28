@@ -436,8 +436,10 @@ PostgreSQL, stop the service, migrate as the existing migration role, then start
 the matching release; mixed old/new services are not supported. New tables use
 the existing tenant RLS policies and runtime role, without a new database role.
 Registry and mapping changes are journaled under the exclusive policy gate.
-Viewer exchange/read/close use the shared release gate, with bounded per-tenant
-metadata admission and per-lease row locks. No scheduler or listener is installed.
+Viewer exchange/read/close use the shared release gate. Exchange evaluates its
+authority first and then takes a per-tenant admission lock, waiting at most half a
+second, only around counting, cleanup and inserting the lease; read and close take
+only their lease's row lock, and a busy lease is refused at once. No scheduler or listener is installed.
 PostgreSQL uses the native READ COMMITTED gate protocol: policy changes and
 purges wait for active reads, while captures can append concurrently without
 invalidating a read's receipt. The candidate page is collected in one query;

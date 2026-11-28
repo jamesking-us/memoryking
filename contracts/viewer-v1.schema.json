@@ -94,7 +94,8 @@
             },
             "query": {
               "type": "string",
-              "maxLength": 256
+              "maxLength": 256,
+              "pattern": "^[^\\u0000]*$"
             },
             "cursor": {
               "type": "string",

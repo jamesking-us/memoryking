@@ -702,6 +702,21 @@ instead of evicting live authority. Exchange removes at most 64 expired or close
 leases. Receipts and their viewer provenance follow existing receipt retention
 and observation purge, independently of lease cleanup.
 
+A query may not contain a NUL character (`input_invalid`; the native `read` answers
+`invalid_query`). Known limits that are not changed:
+
+- Every read writes a receipt, kept by the normal receipt retention, and there is no
+  read cap per lease: a backend credential can create receipts as fast as it can read.
+- Expired or closed leases are removed only by a later exchange, 64 at a time, so up to
+  about a thousand small lease rows can remain while the feature is idle.
+- A second concurrent read of the same lease is refused with `service_busy` (a retryable
+  429 on the shared transport); the client retries. On the shared profile an exchange waits
+  up to half a second for the tenant's admission lock and then answers the same way.
+- Candidates are taken 32 at a time and filtered afterwards, as in the native read, so a
+  subject who can see few records in a large project pages through many empty pages, and
+  cursor positions show roughly how many candidates were skipped.
+- Exchange and read responses show the tenant's policy and purge epochs.
+
 A lease does not extend the source's five-second release deadline. Current
 lease/grant expiry can shorten it. `release_for_ms` and `display_for_ms` are bounded
 server durations; consumers must charge transport time against them. Revocation

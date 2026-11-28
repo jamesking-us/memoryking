@@ -1,5 +1,6 @@
 """Real local HTTP traffic against PostgreSQL, with distinct signed agent identities."""
 
+import hashlib
 import json
 import socket
 import tempfile
@@ -87,7 +88,9 @@ class SharedHTTPTests(unittest.TestCase):
             "viewer_registry",
             {**common, "delegator": "viewer_backend", "project": "demo", "audience": AUDIENCE},
         )
-        self.command("viewer_mapping", {**common, "external_id": "123", "subject": "viewer_subject"})
+        self.command(
+            "viewer_mapping", {**common, "external_id": "123", "subject": "viewer_subject"}
+        )
         self.command(
             "capture",
             dict(
@@ -112,6 +115,25 @@ class SharedHTTPTests(unittest.TestCase):
         result = self.command("viewer_read", args, backend)
         self.assertEqual(1, len(result["data"]["items"]))
         self.assertNotIn("handle", result["data"]["items"][0])
+        # A NUL in the query is a malformed request, not a database failure.
+        status, refused = self.raw(
+            dict(version=1, operation="viewer_read", args={**args, "query": "a\x00b"}),
+            {"Authorization": "Bearer " + backend},
+        )
+        self.assertEqual((400, "input_invalid"), (status, refused["error"]))
+        # A lease row another request holds answers the retryable 429, as every other busy
+        # database condition does.
+        digest = hashlib.sha256(lease["lease_id"].encode()).hexdigest()
+        with psycopg.connect(self.cluster.dsn(), autocommit=False) as blocker:
+            blocker.execute(
+                "SELECT 1 FROM memoryking.viewer_leases WHERE lease_hash=%s FOR UPDATE", (digest,)
+            )
+            status, refused = self.raw(
+                dict(version=1, operation="viewer_read", args=args),
+                {"Authorization": "Bearer " + backend},
+            )
+            blocker.rollback()
+        self.assertEqual((429, "service_busy"), (status, refused["error"]))
         self.assertTrue(
             self.command(
                 "viewer_close", dict(lease_id=lease["lease_id"], session_ref="a" * 64), backend

@@ -10,6 +10,7 @@ import threading
 import unittest
 from contextlib import contextmanager
 from pathlib import Path
+from time import monotonic as time_monotonic
 from unittest.mock import patch
 
 from jsonschema import Draft202012Validator
@@ -18,6 +19,7 @@ from test_local_store import FakeClock, delivered, observation
 from memoryking.adapters.local_ipc import StoreOperations
 from memoryking.adapters.local_store import LocalStore
 from memoryking.adapters.platform_support import unix_stream_socket
+from memoryking.adapters.postgres_pool import busy_sqlstate
 from memoryking.application.retention import release_receipts
 from memoryking.application.viewer import READ_KEYS, Viewer
 from memoryking.contracts.canonical import canonical_bytes, canonical_hash
@@ -393,7 +395,17 @@ class ViewerCases:
     def test_audience_provider_and_external_id_shapes(self):
         bad = {
             "audience": ["", "Upper", "-lead", "a b", "x" * 97, "é"],
-            "provider": ["", "GitHub.com", ".a", "a.", "-a.com", "a-.com", "a..b", "a b", "a" * 254],
+            "provider": [
+                "",
+                "GitHub.com",
+                ".a",
+                "a.",
+                "-a.com",
+                "a-.com",
+                "a..b",
+                "a b",
+                "a" * 254,
+            ],
             "external_id": ["", "a b", "a/b", "x" * 129, "é", "a\n"],
         }
         for field, values in bad.items():
@@ -434,6 +446,97 @@ class ViewerCases:
                 Viewer(store).configure(
                     self.owner, "mapping", {**self.mapping, "external_id": external_id}
                 )
+
+    def test_a_nul_in_the_query_is_refused_by_shape_schema_and_native_read(self):
+        lease = self.exchange()["lease_id"]
+        self.refused("input_invalid", self.read, lease, query="a\x00b")
+        schema = json.loads(
+            (Path(__file__).resolve().parents[1] / "contracts/viewer-v1.schema.json").read_text()
+        )
+        request = dict(
+            version=1,
+            credential="c",
+            operation="viewer_read",
+            args=dict(lease_id=lease, session_ref=SESSION, query="a\x00b", cursor=""),
+        )
+        validator = Draft202012Validator(schema)
+        self.assertFalse(validator.is_valid(request))
+        request["args"]["query"] = "ab"
+        self.assertTrue(validator.is_valid(request))
+        with self.open(self.subject, release=True) as store:
+            self.refused("invalid_query", store.read, self.subject, "demo", query="a\x00b")
+
+    def statements(self, fn):
+        """Run `fn`, returning the SQL statements the store executed meanwhile."""
+        seen = []
+        with self.open(self.backend, release=True) as store:
+            inner = store.db
+
+            class Counting:
+                def __getattr__(self, name):
+                    return getattr(inner, name)
+
+                def execute(self, sql, *args, **kwargs):
+                    seen.append(" ".join(sql.split()))
+                    return inner.execute(sql, *args, **kwargs)
+
+            store.db = Counting()
+            try:
+                fn(store)
+            finally:
+                store.db = inner
+        return seen
+
+    def test_a_read_scans_candidates_once_however_many_rows_match(self):
+        for n in range(1, 41):
+            self.capture(n, text="alpha beta", readers=["subject"])
+        lease = self.exchange()["lease_id"]
+
+        def read(store):
+            delivered(
+                Viewer(store).execute(
+                    self.backend,
+                    "viewer_read",
+                    dict(lease_id=lease, session_ref=SESSION, query="alpha", cursor=""),
+                )
+            )
+
+        seen = self.statements(read)
+        scans = [s for s in seen if s.startswith("SELECT o.* FROM observations o")]
+        # Before: about 66 scans of the whole match set per read (one for each envelope built).
+        self.assertEqual(1, len(scans), scans)
+
+    def test_pagination_returns_exactly_the_visible_set_without_loss_or_duplicates(self):
+        import random
+
+        expected = []
+        for seed in (1, 2, 3):
+            rng = random.Random(seed)
+            for n in range(1, 61):
+                kind = rng.choice(["hidden", "hidden", "small", "small", "small", "large"])
+                number = seed * 1000 + n
+                if kind == "hidden":
+                    self.capture(number, readers=["owner"])
+                elif kind == "small":
+                    expected.append(self.capture(number, readers=["subject"])["observation"])
+                else:
+                    expected.append(
+                        self.capture(number, readers=["subject"], text="L" * 60000)["observation"]
+                    )
+            lease = self.exchange()["lease_id"]
+            found, cursor, pages = [], "", 0
+            while True:
+                page = self.read(lease, cursor=cursor)
+                found += [item["id"] for item in page["data"]["items"]]
+                self.assertEqual([], page["oversize"])
+                pages += 1
+                cursor = page["cursor"]
+                if not cursor:
+                    break
+                self.assertLess(pages, 400)
+            self.assertEqual(sorted(expected), sorted(found), seed)
+            self.assertEqual(len(found), len(set(found)), seed)
+            self.close_lease(lease)
 
     def test_policy_revocation_ineligible_subject_and_owned_close(self):
         lease = self.exchange()["lease_id"]
@@ -838,6 +941,140 @@ class PostgreSQLViewerTests(ViewerCases, unittest.TestCase):
                         result.result(timeout=5)
                     self.assertIn(caught.exception.code, {"lease_invalid", "denied"})
 
+    def hold(self, sql, *params):
+        """Hold a row lock from another connection until `release()`; returns the release."""
+        import psycopg
+
+        connection = psycopg.connect(self.cluster.dsn("mk_migration"), autocommit=False)
+        connection.execute("SELECT set_config('memoryking.tenant',%s,false)", (self.tenant,))
+        held = connection.execute(sql, params).fetchall()
+        assert held, "nothing to hold"
+
+        def release():
+            connection.rollback()
+            connection.close()
+
+        return release
+
+    def test_a_commit_that_waits_for_the_counter_row_does_not_fail_the_read(self):
+        # Before: the 1 ms lock wait set for the lock statements governed the commit-counter
+        # update as well, so any writer holding the tenant's counter row failed the read.
+        self.capture(1, readers=["subject"])
+        lease = self.exchange()["lease_id"]
+        release = self.hold(
+            "SELECT 1 FROM memoryking.tenant_meta WHERE tenant=%s AND key='commit_serial' FOR UPDATE",
+            self.tenant,
+        )
+        timer = threading.Timer(0.4, release)
+        started = time_monotonic()
+        timer.start()
+        try:
+            page = self.read(lease)
+            waited = time_monotonic() - started
+        finally:
+            timer.join()
+        self.assertEqual(1, len(page["data"]["items"]))
+        self.assertGreater(waited, 0.3)  # it really queued behind the held row
+
+    def test_concurrent_reads_each_on_its_own_lease_never_fail_busy(self):
+        sessions = [f"{n:064x}" for n in range(1, 7)]
+        leases = [self.exchange(session_ref=s)["lease_id"] for s in sessions]
+        failures, lock = [], threading.Lock()
+
+        def reading(index):
+            for _ in range(12):
+                try:
+                    self.invoke(
+                        "viewer_read",
+                        dict(
+                            lease_id=leases[index], session_ref=sessions[index], query="", cursor=""
+                        ),
+                    )
+                except Exception as exc:
+                    with lock:
+                        failures.append(repr(exc))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=6) as executor:
+            list(executor.map(reading, range(6)))
+        self.assertEqual([], failures, f"{len(failures)} failed")
+
+    def test_reads_beside_captures_never_fail_busy(self):
+        sessions = [f"{n:064x}" for n in range(1, 4)]
+        leases = [self.exchange(session_ref=s)["lease_id"] for s in sessions]
+        failures, lock, stop = [], threading.Lock(), threading.Event()
+
+        def capturing(index):
+            n = 100 + index * 1000
+            while not stop.is_set():
+                n += 1
+                with self.open(append=True) as store:
+                    store.capture(self.owner, self.namespace, f"c{n}", observation(n))
+
+        def reading(index):
+            for _ in range(12):
+                try:
+                    self.invoke(
+                        "viewer_read",
+                        dict(
+                            lease_id=leases[index], session_ref=sessions[index], query="", cursor=""
+                        ),
+                    )
+                except Exception as exc:
+                    with lock:
+                        failures.append(repr(exc))
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as executor:
+            writers = [executor.submit(capturing, i) for i in range(2)]
+            readers = [executor.submit(reading, i) for i in range(3)]
+            for future in readers:
+                future.result(timeout=60)
+            stop.set()
+            for future in writers:
+                future.result(timeout=60)
+        self.assertEqual([], failures, f"{len(failures)} failed")
+
+    def test_simultaneous_legitimate_exchanges_all_succeed(self):
+        barrier = threading.Barrier(8)
+        sessions = [f"{n:064x}" for n in range(1, 9)]
+
+        def attempting(session):
+            barrier.wait(5)
+            return self.exchange(session_ref=session)["lease_id"]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as executor:
+            leases = list(executor.map(attempting, sessions))
+        self.assertEqual(8, len(set(leases)))
+
+    def test_an_unregistered_exchange_credential_cannot_starve_a_legitimate_backend(self):
+        with self.open() as store:
+            intruder = store.grant(self.owner, "intruder", "demo", ["viewer_exchange"])
+        stop, attempts, lock = threading.Event(), [], threading.Lock()
+
+        def hammering():
+            while not stop.is_set():
+                try:
+                    self.invoke("viewer_exchange", self.exchange_args, intruder)
+                except LocalError as exc:
+                    with lock:
+                        attempts.append(exc.code)
+
+        failures = []
+        with concurrent.futures.ThreadPoolExecutor(max_workers=3) as executor:
+            attackers = [executor.submit(hammering) for _ in range(3)]
+            try:
+                for n in range(1, 31):
+                    try:
+                        self.exchange(session_ref=f"{n:064x}")
+                    except Exception as exc:
+                        failures.append(repr(exc))
+            finally:
+                stop.set()
+                for future in attackers:
+                    future.result(timeout=30)
+        self.assertEqual([], failures, f"{len(failures)} failed")
+        self.assertTrue(attempts)
+        self.assertEqual({"denied"}, set(attempts))
+
     def test_native_delegate_refuses_exchange_only_capability(self):
         with self.open() as store:
             with self.assertRaises(LocalError) as caught:
@@ -870,7 +1107,10 @@ class PostgreSQLViewerTests(ViewerCases, unittest.TestCase):
             future = executor.submit(reading)
             self.assertTrue(entered.wait(2))
             try:
-                self.refused("service_busy", self.close_lease, lease)
+                with self.assertRaises(Exception) as busy:
+                    self.close_lease(lease)
+                # The lease is in use: a lock timeout, which HTTP answers as a retryable 429.
+                self.assertEqual("55P03", busy_sqlstate(busy.exception))
             finally:
                 resume.set()
             self.assertEqual([], future.result()["data"]["items"])
@@ -884,6 +1124,10 @@ class PostgreSQLViewerTests(ViewerCases, unittest.TestCase):
                 return True
             except LocalError as exc:
                 self.assertEqual("service_busy", exc.code)
+                return False
+            except Exception as exc:
+                # Waited for the admission lock longer than its bound: still a retryable busy.
+                self.assertEqual("55P03", busy_sqlstate(exc))
                 return False
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=4) as executor:

@@ -801,7 +801,8 @@ class StoreCore:
                     raise LocalError("denied")
                 args.append(handle["id"])
             if query:
-                if len(query) > 256:
+                # NUL is not storable in PostgreSQL text: a refusal, not a driver failure.
+                if len(query) > 256 or "\x00" in query:
                     raise LocalError("invalid_query")
                 sql += (
                     " AND id IN (SELECT id FROM lexical WHERE tenant=? AND "
