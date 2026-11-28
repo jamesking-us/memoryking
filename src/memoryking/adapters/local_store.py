@@ -136,7 +136,7 @@ __all__ = [
 ]
 
 
-SCHEMA_VERSION = 21  # the SQLite user_version the daemon migrates every store to
+SCHEMA_VERSION = 22  # the SQLite user_version the daemon migrates every store to
 
 
 class LocalStore(StoreCore):
@@ -170,6 +170,7 @@ class LocalStore(StoreCore):
         # Per-thread transaction timings, collected only while a traced request runs.
         self.timings = threading.local()
         self.healthy = True
+        self.closed = False
         self.retrieval_cache: dict[str, Any] = {}
         self._last_housekeeping = 0
         self._layout_done = False
@@ -267,6 +268,8 @@ class LocalStore(StoreCore):
             self.db.executescript(Path(__file__).with_name("consolidation_schema.sql").read_text())
         if version in set(range(1, 21)):
             self.db.executescript(Path(__file__).with_name("vectors_schema.sql").read_text())
+        if version in set(range(1, 22)):
+            self.db.executescript(Path(__file__).with_name("viewer_schema.sql").read_text())
         elif version != SCHEMA_VERSION:
             raise LocalError("schema_unsupported")
         meta = dict(self.db.execute("SELECT key,value FROM meta"))
@@ -487,11 +490,16 @@ class LocalStore(StoreCore):
         return target
 
     def close(self) -> None:
-        try:
-            self.flush_anchor(force=True)
-        except Exception:
-            pass  # the store reopens against the last anchor, which never leads the database
-        self.db.close()
+        # Under the store's lock, as every use of the connection is: a maintenance pass on
+        # another thread finishes its statement before the connection goes, and finds the store
+        # closed afterwards. Closing a connection another thread is using crashes the process.
+        with self.lock:
+            try:
+                self.flush_anchor(force=True)
+            except Exception:
+                pass  # the store reopens against the last anchor, which never leads the database
+            self.closed = True
+            self.db.close()
         self.control_owner.close()
         self.owner.close()
 
@@ -647,7 +655,7 @@ class LocalStore(StoreCore):
     def flush_anchor(self, *, force: bool = False) -> None:
         """Write what `_expose` left for later, when it is due (or at once with `force`)."""
         with self.lock:
-            if not self.healthy:
+            if not self.healthy or self.closed:
                 return
             if not force:
                 self._expose_locked()

@@ -29,6 +29,7 @@ from memoryking.adapters.user_scope import UserScope
 from memoryking.adapters.working import Working
 from memoryking.application.local_port import LocalOperations
 from memoryking.application.store_core import StoreCore
+from memoryking.application.viewer import Viewer, is_operation
 from memoryking.contracts.canonical import ContractError, canonical_bytes, load_strict
 from memoryking.contracts.problems import explain
 from memoryking.domain.hints import hint
@@ -99,11 +100,29 @@ class StoreOperations:
         return action if isinstance(action, str) and action.isidentifier() else "-"
 
     def _execute(self, request: dict[str, Any]) -> dict[str, Any] | Released:
+        # Backend authentication precedes shape errors for the private viewer protocol.
+        if isinstance(request, dict) and is_operation(request.get("operation")):
+            if (
+                set(request) != {"version", "credential", "operation", "args"}
+                or type(request.get("version")) is not int
+                or request.get("version") != 1
+            ):
+                raise LocalError("invalid_request")
+            if (
+                len(canonical_bytes({k: v for k, v in request.items() if k != "credential"}))
+                > 16384
+            ):
+                raise LocalError("bounds_exceeded")
+            return Viewer(self.store).execute(
+                request["credential"], request["operation"], request["args"]
+            )
         found = explain(VALIDATOR, request)
         if found is not None:
             raise LocalError("invalid_request", detail=found)
         op, args, credential = request["operation"], request["args"], request["credential"]
         store = self.store
+        if op in {"viewer_registry", "viewer_mapping"}:
+            return Viewer(store).configure(credential, op.removeprefix("viewer_"), args)
         if op == "experience":
             return Experience(store).execute(credential, args["command"])
         if op == "processing":
@@ -168,6 +187,8 @@ class Handler(socketserver.StreamRequestHandler):
             value = load_strict(raw)
             if not isinstance(value, dict):
                 raise LocalError("invalid_request")
+            if is_operation(value.get("operation")) and len(raw.removesuffix(b"\n")) > 16384:
+                raise LocalError("bounds_exceeded")
             operations: LocalOperations = self.server.operations  # type: ignore[attr-defined]
             response = operations.execute(value)
             if isinstance(response, Released):
@@ -315,6 +336,8 @@ class Server(socketserver.ThreadingMixIn, UnixStreamServer):
         Draining and housekeeping are independent: a failure in one never skips the other
         or ends the thread. A fenced or unhealthy store reports its state on the next
         request; anything else is logged."""
+        if getattr(self.store, "closed", False):
+            return  # a pass that outlives the store has nothing left to maintain
         for action in (self.store.drain, self.store.housekeeping, self.store.flush_anchor):
             try:
                 action()

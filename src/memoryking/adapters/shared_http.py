@@ -16,6 +16,7 @@ from starlette.routing import Route
 
 from memoryking.adapters.postgres_pool import busy_sqlstate
 from memoryking.adapters.shared_service import SharedService
+from memoryking.application.viewer import is_operation
 from memoryking.contracts.canonical import ContractError, canonical_bytes, load_strict
 from memoryking.domain.hints import hint
 from memoryking.domain.http_status import http_status
@@ -216,6 +217,8 @@ def create_app(
             body = load_strict(bytes(data))
             if not isinstance(body, dict):
                 raise LocalError("invalid_request")
+            if is_operation(body.get("operation")) and len(data) > 16384:
+                raise LocalError("bounds_exceeded")
             # The whole request, body included, shares one five-second budget.
             result = await anyio.to_thread.run_sync(
                 service.execute,
