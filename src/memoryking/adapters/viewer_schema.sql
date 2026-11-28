@@ -7,9 +7,9 @@ CREATE TABLE IF NOT EXISTS viewer_registries (
 CREATE INDEX IF NOT EXISTS viewer_delegators ON viewer_registries(tenant,delegator);
 CREATE TABLE IF NOT EXISTS viewer_mappings (
  tenant TEXT NOT NULL REFERENCES tenants, installation TEXT NOT NULL, provider TEXT NOT NULL,
- github_id TEXT NOT NULL, subject TEXT NOT NULL, revision INTEGER NOT NULL,
+ external_id TEXT NOT NULL, subject TEXT NOT NULL, revision INTEGER NOT NULL,
  enabled INTEGER NOT NULL, starts INTEGER, expires INTEGER,
- PRIMARY KEY(tenant,installation,provider,github_id));
+ PRIMARY KEY(tenant,installation,provider,external_id));
 CREATE INDEX IF NOT EXISTS viewer_subjects ON viewer_mappings(tenant,subject);
 -- Ephemeral leases are not journal records; incarnation/generations are checked on every use.
 CREATE TABLE IF NOT EXISTS viewer_leases (

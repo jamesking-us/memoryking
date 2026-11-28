@@ -19,11 +19,12 @@ from memoryking.adapters.local_ipc import StoreOperations
 from memoryking.adapters.local_store import LocalStore
 from memoryking.adapters.platform_support import unix_stream_socket
 from memoryking.application.retention import release_receipts
-from memoryking.application.viewer import AUDIENCE, READ_KEYS, Viewer
+from memoryking.application.viewer import READ_KEYS, Viewer
 from memoryking.contracts.canonical import canonical_bytes, canonical_hash
 from memoryking.domain.local import LocalError
 
 SESSION = "a" * 64
+AUDIENCE = "example-viewer-read-v1"
 
 
 class ViewerCases:
@@ -72,7 +73,7 @@ class ViewerCases:
             self.mapping = dict(
                 installation_id="test",
                 provider="github.com",
-                github_id="123",
+                external_id="123",
                 subject="subject",
                 starts=None,
                 expires=None,
@@ -85,7 +86,7 @@ class ViewerCases:
             audience=AUDIENCE,
             project="demo",
             provider="github.com",
-            github_id="123",
+            external_id="123",
             session_ref=SESSION,
         )
 
@@ -322,12 +323,117 @@ class ViewerCases:
 
     def test_closed_shape_capacity_and_bounded_cleanup(self):
         self.refused("input_invalid", self.exchange, principal="owner")
-        self.refused("input_invalid", self.exchange, github_id="0123")
+        self.refused("input_invalid", self.exchange, external_id="a b")
         for _ in range(16):
             self.exchange()
         self.refused("service_busy", self.exchange)
         self.clock.advance(30000)
         self.assertTrue(self.exchange()["lease_id"])
+
+    def test_audience_and_provider_must_match_the_registry_row(self):
+        self.refused("denied", self.exchange, audience="other-viewer-read-v1")
+        self.refused("denied", self.exchange, provider="gitlab.example")
+        self.refused("denied", self.exchange, audience=AUDIENCE + "x")
+        lease = self.exchange()["lease_id"]
+        with self.open() as store:
+            Viewer(store).configure(
+                self.owner, "registry", {**self.registry, "audience": "renamed-viewer-v1"}
+            )
+        # The lease keeps the audience it was issued for; the registry row no longer holds it.
+        self.refused("lease_invalid", self.read, lease)
+        self.refused("denied", self.exchange)
+        self.assertTrue(self.exchange(audience="renamed-viewer-v1")["lease_id"])
+
+    def test_audiences_and_providers_are_per_registry_entry(self):
+        with self.open() as store:
+            store.namespace(self.owner, "other")
+            store.grant(self.owner, "backend", "other", ["viewer_exchange"])
+            store.grant(self.owner, "subject", "other", ["read"])
+            Viewer(store).configure(
+                self.owner,
+                "registry",
+                {
+                    **self.registry,
+                    "project": "other",
+                    "audience": "second-viewer-v2",
+                    "provider": "gitlab.example",
+                },
+            )
+            Viewer(store).configure(
+                self.owner,
+                "mapping",
+                {**self.mapping, "provider": "gitlab.example", "external_id": "456"},
+            )
+        first = self.exchange()
+        second_args = {
+            **self.exchange_args,
+            "project": "other",
+            "audience": "second-viewer-v2",
+            "provider": "gitlab.example",
+            "external_id": "456",
+        }
+        second = self.invoke("viewer_exchange", second_args)
+        self.assertTrue(first["lease_id"] and second["lease_id"])
+        self.read(first["lease_id"])
+        self.read(second["lease_id"])
+        # Each audience works only with its own project and provider.
+        self.refused("denied", self.exchange, project="other")
+        self.refused(
+            "denied", self.invoke, "viewer_exchange", {**second_args, "audience": AUDIENCE}
+        )
+        self.refused(
+            "denied", self.invoke, "viewer_exchange", {**second_args, "provider": "github.com"}
+        )
+        # An external id is found only under its own provider.
+        self.refused("denied", self.exchange, external_id="456")
+        self.refused(
+            "denied", self.invoke, "viewer_exchange", {**second_args, "external_id": "123"}
+        )
+
+    def test_audience_provider_and_external_id_shapes(self):
+        bad = {
+            "audience": ["", "Upper", "-lead", "a b", "x" * 97, "é"],
+            "provider": ["", "GitHub.com", ".a", "a.", "-a.com", "a-.com", "a..b", "a b", "a" * 254],
+            "external_id": ["", "a b", "a/b", "x" * 129, "é", "a\n"],
+        }
+        for field, values in bad.items():
+            for value in values:
+                with self.subTest(field=field, value=value):
+                    self.refused("input_invalid", self.exchange, **{field: value})
+        with self.open() as store:
+            for kind, base in (("registry", self.registry), ("mapping", self.mapping)):
+                for field, values in bad.items():
+                    if field not in base:
+                        continue
+                    for value in values:
+                        with self.subTest(kind=kind, field=field, value=value):
+                            self.refused(
+                                "input_invalid",
+                                Viewer(store).configure,
+                                self.owner,
+                                kind,
+                                {**base, field: value},
+                            )
+            self.refused(
+                "input_invalid",
+                Viewer(store).configure,
+                self.owner,
+                "mapping",
+                {**self.mapping, "github_id": "123", "external_id": "123"},
+            )
+        with self.open() as store:
+            for audience in ("a", "a0._-", "x" * 96):
+                Viewer(store).configure(
+                    self.owner, "registry", {**self.registry, "audience": audience}
+                )
+            for provider in ("a", "a-b.c0", "a" * 253):
+                Viewer(store).configure(
+                    self.owner, "registry", {**self.registry, "provider": provider}
+                )
+            for external_id in ("a", "A.b_c:d-9", "x" * 128):
+                Viewer(store).configure(
+                    self.owner, "mapping", {**self.mapping, "external_id": external_id}
+                )
 
     def test_policy_revocation_ineligible_subject_and_owned_close(self):
         lease = self.exchange()["lease_id"]

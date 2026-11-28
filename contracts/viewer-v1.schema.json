@@ -27,18 +27,21 @@
               "pattern": "^[A-Za-z0-9_-]{1,96}(?![\\s\\S])"
             },
             "audience": {
-              "const": "clankercity-viewer-read-v1"
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,95}(?![\\s\\S])"
             },
             "project": {
               "type": "string",
               "pattern": "^[A-Za-z0-9_-]{1,96}(?![\\s\\S])"
             },
             "provider": {
-              "const": "github.com"
-            },
-            "github_id": {
               "type": "string",
-              "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(?![\\s\\S])"
+            },
+            "external_id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9._:-]{1,128}(?![\\s\\S])"
             },
             "session_ref": {
               "type": "string",
@@ -50,7 +53,7 @@
             "audience",
             "project",
             "provider",
-            "github_id",
+            "external_id",
             "session_ref"
           ]
         }
@@ -178,7 +181,9 @@
               "pattern": "^[A-Za-z0-9_-]{1,96}(?![\\s\\S])"
             },
             "provider": {
-              "const": "github.com"
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(?![\\s\\S])"
             },
             "starts": {
               "type": [
@@ -208,7 +213,8 @@
               "pattern": "^[A-Za-z0-9_-]{1,96}(?![\\s\\S])"
             },
             "audience": {
-              "const": "clankercity-viewer-read-v1"
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9._-]{0,95}(?![\\s\\S])"
             }
           },
           "required": [
@@ -254,7 +260,9 @@
               "pattern": "^[A-Za-z0-9_-]{1,96}(?![\\s\\S])"
             },
             "provider": {
-              "const": "github.com"
+              "type": "string",
+              "maxLength": 253,
+              "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(?![\\s\\S])"
             },
             "starts": {
               "type": [
@@ -275,9 +283,9 @@
             "enabled": {
               "type": "boolean"
             },
-            "github_id": {
+            "external_id": {
               "type": "string",
-              "pattern": "^[1-9][0-9]{0,19}(?![\\s\\S])"
+              "pattern": "^[A-Za-z0-9._:-]{1,128}(?![\\s\\S])"
             },
             "subject": {
               "type": "string",
@@ -290,7 +298,7 @@
             "starts",
             "expires",
             "enabled",
-            "github_id",
+            "external_id",
             "subject"
           ]
         }

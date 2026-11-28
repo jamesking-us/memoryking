@@ -430,8 +430,8 @@ Stop services before removing runtime environments or images. Removing software 
 
 ### Delegated-read storage upgrade
 
-The delegated observation-read interface adds SQLite schema 22 and PostgreSQL
-schema 17. SQLite applies its additive migration when opening the store. For
+The delegated observation-read interface adds SQLite schema 22, PostgreSQL
+schema 17 and shared archive schema 14. SQLite applies its additive migration when opening the store. For
 PostgreSQL, stop the service, migrate as the existing migration role, then start
 the matching release; mixed old/new services are not supported. New tables use
 the existing tenant RLS policies and runtime role, without a new database role.
@@ -449,4 +449,5 @@ Configure the trusted backend and mapping through the private administrative
 `viewer_registry` and `viewer_mapping` operations described in the
 [reference](reference.md#delegated-observation-reads). Provisioning a backend
 credential, its secret custody and any browser authentication are separate
-operator actions; a GitHub id or a successful login is never a project grant.
+operator actions; an external id or a successful login is never a project grant. The audience and provider are chosen per registry entry, and the backend must send the
+provider's canonical, immutable id as `external_id` (for GitHub the numeric user id, never the login name).

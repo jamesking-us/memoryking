@@ -21,11 +21,12 @@ from memoryking.domain.local import LocalError, Released, is_user_project, tempo
 if TYPE_CHECKING:
     from memoryking.application.store_core import StoreCore
 
-AUDIENCE = "clankercity-viewer-read-v1"
-PROVIDER = "github.com"
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 IDENTIFIER = re.compile(r"[A-Za-z0-9_-]{1,96}\Z")
-GITHUB_ID = re.compile(r"[1-9][0-9]{0,19}\Z")
+# Chosen per registry entry by an administrator; compared byte for byte, never normalised.
+AUDIENCE = re.compile(r"[a-z0-9][a-z0-9._-]{0,95}\Z")
+PROVIDER = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*\Z")
+EXTERNAL_ID = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
 LEASE = re.compile(r"[A-Za-z0-9_-]{43}\Z")
 OPERATIONS = frozenset({"viewer_exchange", "viewer_read", "viewer_close"})
 READ_KEYS = (
@@ -53,6 +54,11 @@ def is_operation(value: Any) -> bool:
 def require(ok: Any, code: str = "input_invalid") -> None:
     if not ok:
         raise LocalError(code)
+
+
+def provider_name(value: Any) -> str:
+    require(isinstance(value, str) and len(value) <= 253 and PROVIDER.fullmatch(value))
+    return str(value)
 
 
 def identifier(value: Any) -> str:
@@ -87,11 +93,12 @@ class Viewer:
     def configure(self, credential: str, kind: str, body: dict[str, Any]) -> dict[str, Any]:
         fields = {"installation_id", "provider", "starts", "expires", "enabled"}
         fields |= (
-            {"delegator", "project", "audience"} if kind == "registry" else {"github_id", "subject"}
+            {"delegator", "project", "audience"} if kind == "registry" else {"external_id", "subject"}
         )
         require(kind in {"registry", "mapping"} and isinstance(body, dict) and set(body) == fields)
         identifier(body["installation_id"])
-        require(body["provider"] == PROVIDER and type(body["enabled"]) is bool)
+        provider_name(body["provider"])
+        require(type(body["enabled"]) is bool)
         for name in ("starts", "expires"):
             require(
                 body[name] is None
@@ -107,15 +114,18 @@ class Viewer:
             require(
                 not is_user_project(body["project"])
                 and body["project"] != "*"
-                and body["audience"] == AUDIENCE
+                and isinstance(body["audience"], str)
+                and AUDIENCE.fullmatch(body["audience"])
             )
             keys = (body["installation_id"], body["delegator"], body["project"])
             clause = "installation=? AND delegator=? AND project=?"
         else:
             identifier(body["subject"])
-            require(isinstance(body["github_id"], str) and GITHUB_ID.fullmatch(body["github_id"]))
-            keys = (body["installation_id"], body["provider"], body["github_id"])
-            clause = "installation=? AND provider=? AND github_id=?"
+            require(
+                isinstance(body["external_id"], str) and EXTERNAL_ID.fullmatch(body["external_id"])
+            )
+            keys = (body["installation_id"], body["provider"], body["external_id"])
+            clause = "installation=? AND provider=? AND external_id=?"
         with self.s.transaction() as decision:
             who = self.s._auth(credential, "admin", "*", decision.evaluated_ms)
             if kind == "mapping":
@@ -167,12 +177,12 @@ class Viewer:
             )
         else:
             self.s.db.execute(
-                "INSERT INTO viewer_mappings(tenant,installation,provider,github_id,subject,revision,enabled,starts,expires) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,installation,provider,github_id) DO UPDATE SET subject=EXCLUDED.subject,revision=EXCLUDED.revision,enabled=EXCLUDED.enabled,starts=EXCLUDED.starts,expires=EXCLUDED.expires",
+                "INSERT INTO viewer_mappings(tenant,installation,provider,external_id,subject,revision,enabled,starts,expires) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(tenant,installation,provider,external_id) DO UPDATE SET subject=EXCLUDED.subject,revision=EXCLUDED.revision,enabled=EXCLUDED.enabled,starts=EXCLUDED.starts,expires=EXCLUDED.expires",
                 (
                     tenant,
                     b["installation_id"],
                     b["provider"],
-                    b["github_id"],
+                    b["external_id"],
                     b["subject"],
                     revision,
                     int(b["enabled"]),
@@ -202,7 +212,14 @@ class Viewer:
             raise LocalError(exc.code) from None
 
     def _authority(
-        self, who: dict[str, Any], installation: str, project: str, github_id: str, at: int
+        self,
+        who: dict[str, Any],
+        installation: str,
+        project: str,
+        audience: str,
+        provider: str,
+        external_id: str,
+        at: int,
     ) -> tuple[Any, Any, int]:
         tenant, backend = who["tenant"], who["principal"]
         require(not is_user_project(project) and project != "*", "denied")
@@ -210,16 +227,22 @@ class Viewer:
             "SELECT * FROM viewer_registries WHERE tenant=? AND installation=? AND delegator=? AND project=?",
             (tenant, installation, backend, project),
         ).fetchone()
+        # The presented audience and provider must be exactly the registry row's.
+        require(
+            registry is not None
+            and registry["audience"] == audience
+            and registry["provider"] == provider,
+            "denied",
+        )
         mapping = self.s.db.execute(
-            "SELECT * FROM viewer_mappings WHERE tenant=? AND installation=? AND provider=? AND github_id=?",
-            (tenant, installation, PROVIDER, github_id),
+            "SELECT * FROM viewer_mappings WHERE tenant=? AND installation=? AND provider=? AND external_id=?",
+            (tenant, installation, provider, external_id),
         ).fetchone()
-        require(registry is not None and mapping is not None, "denied")
+        require(mapping is not None, "denied")
         for row in (registry, mapping):
             require(
                 row["enabled"] == 1 and temporal_valid(at, row["starts"], row["expires"]), "denied"
             )
-        require(registry["audience"] == AUDIENCE and registry["provider"] == PROVIDER, "denied")
         self._subject(tenant, mapping["subject"])
         require(mapping["subject"] != backend, "denied")
         subject = self.s.db.execute(
@@ -252,7 +275,7 @@ class Viewer:
                 "audience",
                 "project",
                 "provider",
-                "github_id",
+                "external_id",
                 "session_ref",
             },
             "viewer_read": {"lease_id", "session_ref", "query", "cursor"},
@@ -267,10 +290,9 @@ class Viewer:
         if operation == "viewer_exchange":
             identifier(args["installation_id"])
             identifier(args["project"])
+            provider_name(args["provider"])
             require(
-                args["provider"] == PROVIDER
-                and args["audience"] == AUDIENCE
-                and GITHUB_ID.fullmatch(args["github_id"])
+                AUDIENCE.fullmatch(args["audience"]) and EXTERNAL_ID.fullmatch(args["external_id"])
             )
         else:
             handle = args["lease_id"]
@@ -311,8 +333,7 @@ class Viewer:
                 )
                 require(
                     lease["store"] == self.s.store_id
-                    and lease["incarnation"] == self.s.incarnation
-                    and lease["audience"] == AUDIENCE,
+                    and lease["incarnation"] == self.s.incarnation,
                     "lease_invalid",
                 )
                 if operation == "viewer_close":
@@ -331,8 +352,16 @@ class Viewer:
                         == (lease["policy_epoch"], lease["purge_epoch"]),
                         "lease_invalid",
                     )
+                    # The lease keeps the registry's audience and provider; the registry
+                    # row must still hold exactly those values.
                     registry, mapping, bound = self._authority(
-                        who, lease["installation"], lease["project"], lease["github_id"], at
+                        who,
+                        lease["installation"],
+                        lease["project"],
+                        lease["audience"],
+                        lease["provider"],
+                        lease["external_id"],
+                        at,
                     )
                     require(
                         (
@@ -368,7 +397,13 @@ class Viewer:
         self, who: dict[str, Any], args: dict[str, Any], at: int
     ) -> tuple[dict[str, Any], int]:
         registry, mapping, end = self._authority(
-            who, args["installation_id"], args["project"], args["github_id"], at
+            who,
+            args["installation_id"],
+            args["project"],
+            args["audience"],
+            args["provider"],
+            args["external_id"],
+            at,
         )
         tenant = who["tenant"]
         self.s.db.execute(
@@ -394,11 +429,11 @@ class Viewer:
             "created_ms": at,
             "store": self.s.store_id,
             "incarnation": self.s.incarnation,
-            "audience": AUDIENCE,
+            "audience": registry["audience"],
             "installation": args["installation_id"],
             "project": args["project"],
-            "provider": PROVIDER,
-            "github_id": args["github_id"],
+            "provider": registry["provider"],
+            "external_id": args["external_id"],
             "session_ref": args["session_ref"],
             "delegator": who["principal"],
             "delegator_generation": self.s._generation(tenant, who["principal"]),

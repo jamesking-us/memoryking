@@ -72,8 +72,7 @@ class SharedHTTPTests(unittest.TestCase):
         self.tmp.cleanup()
 
     def test_private_viewer_operations_share_the_release_gate(self):
-        from memoryking.application.viewer import AUDIENCE
-
+        AUDIENCE = "example-viewer-read-v1"
         backend = self.command(
             "grant",
             dict(principal="viewer_backend", project="demo", capabilities=["viewer_exchange"]),
@@ -88,7 +87,7 @@ class SharedHTTPTests(unittest.TestCase):
             "viewer_registry",
             {**common, "delegator": "viewer_backend", "project": "demo", "audience": AUDIENCE},
         )
-        self.command("viewer_mapping", {**common, "github_id": "123", "subject": "viewer_subject"})
+        self.command("viewer_mapping", {**common, "external_id": "123", "subject": "viewer_subject"})
         self.command(
             "capture",
             dict(
@@ -104,7 +103,7 @@ class SharedHTTPTests(unittest.TestCase):
                 audience=AUDIENCE,
                 project="demo",
                 provider="github.com",
-                github_id="123",
+                external_id="123",
                 session_ref="a" * 64,
             ),
             backend,

@@ -647,12 +647,29 @@ trusted read viewer, not browser endpoints or general credential delegation.
 The closed requests are defined in `contracts/viewer-v1.schema.json`.
 
 An administrator journals a `viewer_registry` entry binding installation, backend,
-project, provider and audience, and a `viewer_mapping` entry binding an immutable
-GitHub numeric id to a MemoryKing subject. Both entries take explicit nullable
-`starts`/`expires` timestamps and an `enabled` boolean; updates advance revisions.
-The supported provider is `github.com` and audience is
-`clankercity-viewer-read-v1`. This does not implement GitHub login or infer grants
-from GitHub identity. A subject still needs an explicit current `read` grant on
+project, provider and audience, and a `viewer_mapping` entry binding the subject's
+immutable identifier at a provider to a MemoryKing subject. Both entries take
+explicit nullable `starts`/`expires` timestamps and an `enabled` boolean; updates
+advance revisions.
+
+The audience and the provider are data, chosen by the administrator for each registry
+entry; no consumer is named in MemoryKing. The audience is a string of lowercase
+letters, digits, `.`, `_` and `-`, starting with a letter or digit, 1 to 96
+characters (for example `example-viewer-read-v1`). The provider is a lowercase
+DNS-style name (for example `github.com`): 1 to 253 characters, labels of lowercase
+letters, digits and `-` separated by single dots, with no leading or trailing dot or
+hyphen. An exchange must present exactly the audience and provider of the registry
+entry for its installation, backend and project, or it is `denied`; the lease keeps
+that audience and every read checks it again.
+
+The mapping field `external_id` is the subject's immutable identifier at the provider:
+an opaque string of 1 to 128 characters from `A-Z`, `a-z`, `0-9`, `.`, `_`, `:` and
+`-`. MemoryKing compares its bytes and does not normalise it, so the backend must send
+the provider's canonical, immutable id (for GitHub the numeric user id, never the
+login name, which can change hands). A mapping is found by installation, provider and
+`external_id`, so the same id under another provider is a different, unmapped subject.
+MemoryKing does not implement any provider's login and infers no grants from an
+identity. A subject still needs an explicit current `read` grant on
 the exact project. Wildcard or administrative access does not qualify, and private
 `_user_*` scopes are excluded.
 
@@ -661,7 +678,7 @@ It cannot also be a mapped subject, and mapped subjects cannot be administrators
 registered backends or exchange-capable principals. Native reads and the existing
 issuer-acting PostgreSQL delegation retain their original behavior.
 
-Exchange takes `installation_id`, `audience`, `project`, `provider`, `github_id`
+Exchange takes `installation_id`, `audience`, `project`, `provider`, `external_id`
 and a 64-character lowercase hexadecimal `session_ref`. It returns an opaque
 43-character lease id with an absolute lifetime of at most 30 seconds. Only its
 SHA-256 lookup hash is retained. Read takes `lease_id`, `session_ref`, `query`

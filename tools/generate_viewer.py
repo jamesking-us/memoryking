@@ -1,4 +1,4 @@
-"""Package the closed delegated observation-read wire contracts."""
+"""Merge the closed delegated observation-read contract into the local wire schema."""
 
 import json
 from pathlib import Path
@@ -35,7 +35,6 @@ def generate(wire_bytes: bytes) -> dict[Path, bytes]:
 
     capabilities(wire)
     return {
-        ROOT / "src/memoryking/adapters/viewer.schema.json": raw,
         ROOT / "src/memoryking/adapters/local_wire.schema.json": (
             json.dumps(wire, indent=2) + "\n"
         ).encode(),
