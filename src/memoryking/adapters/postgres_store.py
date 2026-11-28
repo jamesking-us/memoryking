@@ -34,6 +34,9 @@ from memoryking.application.store_core import StoreCore, lease_holder
 from memoryking.domain.local import Clock, Decision, LocalError, SystemClock
 from memoryking.observability_metrics import Metrics
 
+# How long an exchange waits for the tenant's admission lock before it is told to retry.
+VIEWER_LOCK_WAIT_MS = 500
+
 
 class _ReplayPending(Exception):
     """Unapplied journal records were found; leave the transaction and apply them first."""
@@ -350,7 +353,8 @@ class PostgresStore(StoreCore):
         """Transaction settings. `statement_ms` replaces the request budget for one statement,
         which only journal replay uses: its work is not part of any request's five seconds."""
         self.connection.execute(
-            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; SET LOCAL search_path=memoryking,pg_catalog"
+            "SET TRANSACTION ISOLATION LEVEL READ COMMITTED; "
+            "SET LOCAL search_path=memoryking,pg_catalog"
         )
         remaining_ms = (
             5000
@@ -571,6 +575,63 @@ class PostgresStore(StoreCore):
                             "transaction_ms": metric["transaction_ms"],
                         }
                     )
+
+    @contextmanager
+    def viewer_transaction(self) -> Iterator[Decision]:
+        if not self.release_only:
+            raise LocalError("shared_gate_required")
+        # Use the native READ COMMITTED gate protocol: authority changes and purges
+        # are excluded once the shared gate is held. A REPEATABLE READ snapshot
+        # would start before take_gate finishes waiting, and its receipt's commit
+        # counter update would also conflict with concurrent shared-gate captures.
+        # Candidate scanning is one statement; a concurrent append may only add a
+        # continuation after it, which may legitimately lead to an empty next page.
+        # A lock or statement timeout is not converted here: it propagates as the driver's
+        # busy condition, which the HTTP layer answers as a retryable 429 exactly as it does
+        # for every other request.
+        with self.lock:
+            with self.transaction() as decision:
+                yield decision
+
+    def _lock_patience(self, wait_ms: int | None = None) -> None:
+        """Set the lock wait for the rest of this transaction: `wait_ms` for a short, bounded
+        wait, or, by default, what `_settings` gave every request, the remaining request budget."""
+        remaining_ms = (
+            5000
+            if self.request_deadline is None
+            else min(5000, int((self.request_deadline - time.monotonic()) * 1000))
+        )
+        if remaining_ms <= 0:
+            raise LocalError("service_busy")
+        wait = remaining_ms if wait_ms is None else max(1, min(wait_ms, remaining_ms))
+        self.connection.execute("SELECT set_config('lock_timeout',%s,true)", (str(wait),))
+
+    def viewer_lock(self, tenant: str, lease_hash: str | None, *, metadata: bool) -> None:
+        # transaction() has already acquired the shared tenant release gate. Never upgrade it.
+        if not self.release_only or tenant != self.tenant:
+            raise LocalError("shared_gate_required")
+        if metadata:
+            # Exchange admission is serialised per tenant so the live-lease caps cannot be
+            # passed by concurrent exchanges. It waits briefly (a holder keeps it for a few
+            # statements) and then fails as a lock timeout, never indefinitely.
+            key = int.from_bytes(
+                hashlib.sha256(("viewer-metadata:" + tenant).encode()).digest()[:8],
+                "big",
+                signed=True,
+            )
+            self._lock_patience(VIEWER_LOCK_WAIT_MS)
+            self.connection.execute("SELECT pg_advisory_xact_lock(%s)", (key,))
+        if lease_hash is not None:
+            # A second concurrent use of one lease is refused at once, not queued.
+            self.connection.execute(
+                "SELECT lease_hash FROM viewer_leases WHERE tenant=%s AND lease_hash=%s FOR UPDATE NOWAIT",
+                (tenant, lease_hash),
+            ).fetchone()
+        # The short wait belongs to the lock statements above only (a failure of either aborts
+        # the transaction). Everything after them, the counter update at commit and the
+        # exchange's cleanup included, waits as long as any native request does: the rest of
+        # the request's budget.
+        self._lock_patience()
 
     def _event(self, tenant: str, kind: str, subject: str, at: int, actor: str = "system") -> int:
         if self.release_only or tenant != self.tenant:

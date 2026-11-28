@@ -1,5 +1,6 @@
 """Real local HTTP traffic against PostgreSQL, with distinct signed agent identities."""
 
+import hashlib
 import json
 import socket
 import tempfile
@@ -70,6 +71,97 @@ class SharedHTTPTests(unittest.TestCase):
         self.thread.join(5)
         self.listener.close()
         self.tmp.cleanup()
+
+    def test_private_viewer_operations_share_the_release_gate(self):
+        AUDIENCE = "example-viewer-read-v1"
+        backend = self.command(
+            "grant",
+            dict(principal="viewer_backend", project="demo", capabilities=["viewer_exchange"]),
+        )["credential"]
+        self.command(
+            "grant", dict(principal="viewer_subject", project="demo", capabilities=["read"])
+        )
+        common = dict(
+            installation_id="test", provider="github.com", starts=None, expires=None, enabled=True
+        )
+        self.command(
+            "viewer_registry",
+            {**common, "delegator": "viewer_backend", "project": "demo", "audience": AUDIENCE},
+        )
+        self.command(
+            "viewer_mapping", {**common, "external_id": "123", "subject": "viewer_subject"}
+        )
+        self.command(
+            "capture",
+            dict(
+                namespace=self.namespace,
+                key="viewer1",
+                request=observation(1, readers=["viewer_subject"]),
+            ),
+        )
+        lease = self.command(
+            "viewer_exchange",
+            dict(
+                installation_id="test",
+                audience=AUDIENCE,
+                project="demo",
+                provider="github.com",
+                external_id="123",
+                session_ref="a" * 64,
+            ),
+            backend,
+        )
+        args = dict(lease_id=lease["lease_id"], session_ref="a" * 64, query="", cursor="")
+        result = self.command("viewer_read", args, backend)
+        self.assertEqual(1, len(result["data"]["items"]))
+        self.assertNotIn("handle", result["data"]["items"][0])
+        # A NUL in the query is a malformed request, not a database failure.
+        status, refused = self.raw(
+            dict(version=1, operation="viewer_read", args={**args, "query": "a\x00b"}),
+            {"Authorization": "Bearer " + backend},
+        )
+        self.assertEqual((400, "input_invalid"), (status, refused["error"]))
+        # A lease row another request holds answers the retryable 429, as every other busy
+        # database condition does.
+        digest = hashlib.sha256(lease["lease_id"].encode()).hexdigest()
+        with psycopg.connect(self.cluster.dsn(), autocommit=False) as blocker:
+            blocker.execute(
+                "SELECT 1 FROM memoryking.viewer_leases WHERE lease_hash=%s FOR UPDATE", (digest,)
+            )
+            status, refused = self.raw(
+                dict(version=1, operation="viewer_read", args=args),
+                {"Authorization": "Bearer " + backend},
+            )
+            blocker.rollback()
+        self.assertEqual((429, "service_busy"), (status, refused["error"]))
+        self.assertTrue(
+            self.command(
+                "viewer_close", dict(lease_id=lease["lease_id"], session_ref="a" * 64), backend
+            )["closed"]
+        )
+        status, refused = self.raw(
+            dict(version=1, operation="viewer_read", args=args),
+            {"Authorization": "Bearer " + backend},
+        )
+        self.assertEqual(409, status)
+        self.assertEqual("lease_invalid", refused["error"])
+        self.assertNotIn(lease["lease_id"], json.dumps(refused))
+        oversized = urllib.request.Request(
+            self.url + f"/v1/tenants/{self.tenant}/operations",
+            b" " * 16384 + canonical_bytes(dict(version=1, operation="viewer_read", args=args)),
+            headers={"Content-Type": "application/json", "Authorization": "Bearer " + backend},
+        )
+        with self.assertRaises(urllib.error.HTTPError) as caught:
+            urllib.request.urlopen(oversized)
+        self.assertEqual(413, caught.exception.code)
+        # An operation that is a JSON list or object is a malformed request (400), never a
+        # service failure (503) with an operator log line.
+        for operation in ([], {}, ["viewer_read"]):
+            status, refused = self.raw(
+                dict(version=1, operation=operation, args={}),
+                {"Authorization": "Bearer " + backend},
+            )
+            self.assertEqual((400, "invalid_request"), (status, refused["error"]), operation)
 
     def raw(self, body, headers=None, tenant=None, timeout=5):
         request = urllib.request.Request(

@@ -698,6 +698,40 @@ with LocalStore(root, ctl, fault=fail) as store:
         with Server(self.store) as server:
             server.maintain()  # neither drain nor housekeeping escapes
 
+    def test_close_holds_the_store_lock_and_later_maintenance_does_nothing(self):
+        # A store closed while its maintenance thread was inside a statement crashed the process:
+        # close released the lock before it closed the connection. Every use of the connection
+        # takes the store's lock, so the connection must be closed under it.
+        store, free = self.store, []
+
+        class Connection:
+            def __init__(self, real):
+                self.real = real
+
+            def __getattr__(self, name):
+                return getattr(self.real, name)
+
+            def close(self):
+                def other_thread():
+                    got = store.lock.acquire(blocking=False)
+                    free.append(got)
+                    if got:
+                        store.lock.release()
+
+                thread = threading.Thread(target=other_thread)
+                thread.start()
+                thread.join(10)
+                self.real.close()
+
+        store.db = Connection(store.db)
+        store.close()
+        self.assertEqual(free, [False])  # no other thread could be using the connection
+        self.assertTrue(store.closed)
+        store.flush_anchor()  # a pass that outlives the store touches nothing
+        with Server(store) as server, self.assertNoLogs("memoryking", level="ERROR"):
+            server.maintain()
+        self.store = None
+
     def test_daemon_drains_audit_jobs_so_default_captures_never_hit_queue_full(self):
         # Default configuration, no patched limits, no separate worker: the serving
         # daemon completes audit_probe jobs between requests.
