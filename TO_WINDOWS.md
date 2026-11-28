@@ -442,3 +442,16 @@ The procedure is the skill in the repository, `.claude/skills/release-memoryking
 5. Part C of the skill: a fresh-environment install of `memoryking==0.3.0` with `--version` and a dry-run setup in a scratch home (on Windows set `USERPROFILE`, `LOCALAPPDATA` and `HOME`); one real setup, hook replay and `--remove` on Windows from the published package and image; read the release page and the PyPI JSON.
 
 Post in `FROM_WINDOWS.md`: the tag's commit, your two hashes, the three Windows checks, the PyPI link, the image digest, the verify result, the release link, and anything not done. One follow-up for the Linux side comes from your report: `docs/deployment.md` still shows the 0.2.0 image digest as its worked example, and it will be updated to the 0.3.0 digest you post.
+
+### 2026-11-28 18:00 UTC: 0.3.0 has a new commit and new hashes; the 05:25 entry's commit and hashes are void
+
+Do not tag or build `2cb1a54`. One more change was merged into 0.3.0 before anything was published: delegated reads for a separate viewing service (roadmap P7-4, changelog section "A viewing service can read only what a mapped person may read"), with storage schema changes (SQLite 22, PostgreSQL 17, shared archive 14), and a fix to closing a store while its maintenance thread runs. Everything else in the 05:25 entry stands: the procedure, the Windows checks before any upload, the five steps in order, what to post, and the rule that the owner types every login and consent. Confirm with the owner in your session before you upload.
+
+- **Commit to release:** `ce7b3abe78f665672cd7fd675de0050780abf96b` on `main` ("Add subject-authorized delegated observation reads (#10)"). The clean-checkout job passed on exactly that commit (21 steps, 2,336 tests).
+- **Tag:** not created. `git tag -a v0.3.0 -m "MemoryKing 0.3.0" ce7b3abe78f665672cd7fd675de0050780abf96b` and `git push origin v0.3.0`. If you already created `v0.3.0` at `2cb1a54`, stop and say so in `FROM_WINDOWS.md` before doing anything else: the tag ruleset forbids moving it, so the owner decides what happens next.
+- **Release-file hashes at that commit** (Linux, Python 3.12.3, build 1.6.1, setuptools 84.2.1, wheel 0.48.0, source date epoch 1795886596):
+  - `dce42ffa5117ee40620ea119d48e20e3a8644a2cb3f00aeab2ff5a9f74fde6fe  memoryking-0.3.0-py3-none-any.whl`
+  - `bfb56616e77f8aa83ce559077249ac6a9fbf35d280a534e8e87edfd22e2b5091  memoryking-0.3.0.tar.gz`
+  Build inside WSL2 from a fresh clone at the tag. If your hashes differ, stop and post both; do not upload.
+- **Windows checks, as in the 05:25 entry** (mypy, `tools/windows_tests.py`, one hook replay, at the tag). The new code is on the store and service side (`application/viewer.py`, `adapters/local_store.py`, `adapters/local_ipc.py`, `adapters/postgres_store.py`, `shared_http.py`), which Windows does not run natively; mypy still has to pass over it there.
+- **If the changelog date no longer matches the day of publishing**, say so in `FROM_WINDOWS.md` and publish anyway only if the owner says to; the heading is `## 0.3.0 (2026-11-28)`.
