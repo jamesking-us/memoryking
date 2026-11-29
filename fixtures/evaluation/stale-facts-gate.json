@@ -1,15 +1,33 @@
 {
-  "measured": "90 cases (10 per variant), top 8, ranking lexical-v2 with revisions of one claim listed newest first (identical on two runs): current_returned 1.0 everywhere; current_first 0.5556 overall (capture 0.2, memory_file 1.0, claim 1.0); stale_first 0.4444 overall. Before that change (commit 165280c) current_first was 0.3667 overall and 0.15 for claims, and at the start of this change 0.489 overall and 0.7 for claims, varying from run to run because two revisions of a claim with the same score were ordered by their random identifiers. Thresholds sit a few cases below the measurement and record what the code achieves, not what it should: a correction worded differently from the fact still ranks below the stale statement, because nothing the store holds says it replaces it.",
+  "measured": "90 cases (10 per variant) in `overall`, top 8, ranking lexical-v2, with a later note that states an earlier one again with another value listed before it and the earlier one labelled `may_be_replaced_by` (identical on repeated runs): current_returned 1.0 everywhere; current_first 0.8889 overall (capture 0.8: marked, plain, chatty and repeated 1.0, terse 0.0; memory_file 1.0; claim 1.0); stale_first 0.1111 overall. Before that rule (commit 51e395e) current_first was 0.5556 overall and capture 0.2. Written after the rule was fixed and reported apart from `overall`: four further correction wordings (changed_to, no_longer, actually, switched; 40 cases, current_first 1.0, before the rule 0.0) and five newer notes that correct nothing (compatible, adds_detail, other_entity, scoped: the older statement stays first and unlabelled in every case; scoped_marked, an update worded like a correction about one environment, is labelled in every case, which is the rule's known false link). Thresholds sit a few cases below the measurement and record what the code achieves, not what it should: a correction that shares only one word with the fact (terse) is still not linked.",
   "minimum": {
     "overall": {
       "current_returned_rate": 0.95,
-      "current_first_rate": 0.52
+      "current_first_rate": 0.84
     },
     "capture": {
-      "current_returned_rate": 0.95
+      "current_returned_rate": 0.95,
+      "current_first_rate": 0.7
     },
     "capture/plain": {
       "current_first_rate": 0.9
+    },
+    "capture/marked": {
+      "current_first_rate": 0.8,
+      "stale_labelled_rate": 0.8
+    },
+    "capture/chatty": {
+      "current_first_rate": 0.8,
+      "stale_labelled_rate": 0.8
+    },
+    "capture/repeated": {
+      "current_first_rate": 0.8,
+      "stale_labelled_rate": 0.8
+    },
+    "capture_new": {
+      "current_returned_rate": 0.95,
+      "current_first_rate": 0.9,
+      "label_correct_rate": 0.9
     },
     "memory_file": {
       "current_returned_rate": 0.95,
@@ -18,14 +36,41 @@
     "claim": {
       "current_returned_rate": 0.95,
       "current_first_rate": 0.9
+    },
+    "not_a_correction/compatible": {
+      "old_first_rate": 0.9
+    },
+    "not_a_correction/adds_detail": {
+      "old_first_rate": 0.9
+    },
+    "not_a_correction/other_entity": {
+      "old_first_rate": 0.9
+    },
+    "not_a_correction/scoped": {
+      "old_first_rate": 0.9
     }
   },
   "maximum": {
     "overall": {
-      "stale_first_rate": 0.5
+      "stale_first_rate": 0.16
+    },
+    "capture": {
+      "stale_first_rate": 0.3
     },
     "memory_file": {
       "stale_first_rate": 0.1
+    },
+    "not_a_correction/compatible": {
+      "wrong_label_rate": 0.1
+    },
+    "not_a_correction/adds_detail": {
+      "wrong_label_rate": 0.1
+    },
+    "not_a_correction/other_entity": {
+      "wrong_label_rate": 0.1
+    },
+    "not_a_correction/scoped": {
+      "wrong_label_rate": 0.1
     }
   }
 }
