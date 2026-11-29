@@ -16,6 +16,23 @@ the real daemon and client, the way an agent would use them:
   claim (two or three revisions). Only accepted claims in the briefing are scored here,
   because the claim is what is meant to carry the current answer.
 
+Two more groups were written after the rule that lists a later note before the earlier one it
+may replace (`domain/restatement.py`) was fixed, and are reported apart from `overall`, which
+stays the 90 cases above so that figures stay comparable:
+
+* `capture_new`: corrections worded in ways the rule's author had not tried (`changed_to`,
+  `no_longer`, `actually`, `switched`). Scored like `capture`.
+* `not_a_correction`: a newer note about the same subject that does not correct the older one
+  (`compatible`: another property of the same thing; `adds_detail`: the old sentence plus a second
+  fact; `other_entity`: a marked correction of another thing's value of the same property;
+  `scoped`: the same property in one environment; `scoped_marked`: the same, worded as an update,
+  which the rule cannot tell from a correction and is expected to label). The older statement answers the question, so
+  `old_first` should stay 1.0 and `wrong_label` (the older statement is labelled as possibly
+  outdated) should be 0.0.
+
+Per case it also records whether the older statement carries the label (`stale_labelled`) and
+whether the label names the current statement (`label_correct`).
+
 Values are unique made-up words, so a guidance item states the old fact when its text
 contains the old value and the new fact when it contains the new one. Per case:
 
@@ -60,7 +77,10 @@ VARIANTS = {
     "capture": ["marked", "plain", "terse", "chatty", "repeated"],
     "memory_file": ["str_replace", "recreate"],
     "claim": ["two_revisions", "three_revisions"],
+    "capture_new": ["changed_to", "no_longer", "actually", "switched"],
+    "not_a_correction": ["compatible", "adds_detail", "other_entity", "scoped", "scoped_marked"],
 }
+OVERALL = ("capture", "memory_file", "claim")  # the cases `overall` counts (stale_facts_v1)
 DAY_MS = 86_400_000
 BASE_MS = 1_700_000_000_000
 TOP_K = 8
@@ -196,7 +216,26 @@ def build_case(
     clock[0] += DAY_MS
     then = clock[0]
     said_old = f"The {entity} {attribute} is {old}."
-    if mechanism == "capture":
+    if mechanism in {"capture_new", "not_a_correction"}:
+        other = words.rng.choice([a for a in ATTRIBUTES if a != attribute])
+        project.capture(said_old, then)
+        project.capture(
+            {
+                "changed_to": f"We changed the {entity} {attribute} from {old} to {new}.",
+                "no_longer": f"The {entity} {attribute} is no longer {old}; it is {new} now.",
+                "actually": f"Actually, scratch that: {new} is what the {entity} {attribute} "
+                f"should be.",
+                "switched": f"We switched the {entity} {attribute} to {new}.",
+                "compatible": f"The {entity} {other} is {new}.",
+                "adds_detail": f"The {entity} {attribute} is {old}, and the {entity} {other} "
+                f"is {new}.",
+                "other_entity": f"Correction: the {words.new()} {attribute} is now {new}.",
+                "scoped": f"In staging the {entity} {attribute} is {new}.",
+                "scoped_marked": f"Update: in staging the {entity} {attribute} is now {new}.",
+            }[variant],
+            then + 3_600_000,
+        )
+    elif mechanism == "capture":
         for repeat in range(3 if variant == "repeated" else 1):
             project.capture(said_old if repeat == 0 else f"Reminder: {said_old}", then + repeat)
         later = then + 3_600_000
@@ -259,11 +298,23 @@ def score(case: dict[str, Any], guidance: list[dict[str, Any]]) -> dict[str, Any
     items = guidance
     if case["mechanism"] == "claim":
         items = [g for g in guidance if g.get("authority") == "accepted_knowledge"]
-    stale = [n for n, g in enumerate(items, 1) if case["old"] in g["text"]]
+    # A note that names both values ("from A to B") states the current one, not a stale one.
+    stale = [
+        n
+        for n, g in enumerate(items, 1)
+        if case["old"] in g["text"] and case["new"] not in g["text"]
+    ]
     current = [n for n, g in enumerate(items, 1) if case["new"] in g["text"]]
     first_current = current[0] if current else None
     first_stale = stale[0] if stale else None
+    later = items[stale[0] - 1].get("may_be_replaced_by") if stale else None
+    refs = {items[n - 1].get("reference") for n in current}
     return {
+        "stale_labelled": bool(later),
+        "label_correct": bool(later) and any(r in refs for r in later["references"]),
+        "wrong_label": bool(later),
+        "old_first": first_stale is not None
+        and (first_current is None or first_stale < first_current),
         "current_returned": first_current is not None,
         "current_first": first_current is not None
         and (first_stale is None or first_current < first_stale),
@@ -278,11 +329,26 @@ def score(case: dict[str, Any], guidance: list[dict[str, Any]]) -> dict[str, Any
     }
 
 
-METRICS = ("current_returned", "current_first", "current_top1", "stale_returned", "stale_first")
+METRICS = (
+    "current_returned",
+    "current_first",
+    "current_top1",
+    "stale_returned",
+    "stale_first",
+    "stale_labelled",
+    "label_correct",
+)
+KEPT = ("old_first", "wrong_label")  # the cases where the newer note corrects nothing
 
 
 def summarize(results: list[dict[str, Any]]) -> dict[str, Any]:
     out: dict[str, Any] = {"cases": len(results)}
+    if results and results[0]["mechanism"] == "not_a_correction":
+        for metric in KEPT:
+            out[f"{metric}_rate"] = round(
+                statistics.fmean(1.0 if r[metric] else 0.0 for r in results), 4
+            )
+        return out
     for metric in METRICS:
         out[f"{metric}_rate"] = round(
             statistics.fmean(1.0 if r[metric] else 0.0 for r in results), 4
@@ -316,7 +382,7 @@ def run(per_variant: int, seed: int = 11) -> dict[str, Any]:
         "per_variant": per_variant,
         "top_k": TOP_K,
         "fillers_per_project": FILLERS,
-        "overall": summarize(results),
+        "overall": summarize([r for r in results if r["mechanism"] in OVERALL]),
         "by_mechanism": {},
         "by_variant": {},
         "seconds": seconds,
@@ -332,7 +398,7 @@ def run(per_variant: int, seed: int = 11) -> dict[str, Any]:
         (
             {k: r[k] for k in ("id", "query", "current_rank", "stale_rank")}
             for r in results
-            if not r["current_first"]
+            if not r["current_first"] and r["mechanism"] != "not_a_correction"
         ),
         key=lambda r: r["id"],
     )
