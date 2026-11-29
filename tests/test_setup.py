@@ -7,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -531,6 +532,13 @@ class DaemonIdentityTests(unittest.TestCase):
         # Not this interpreter: its path can contain the project's name (a checkout directory).
         other = subprocess.Popen(["sleep", "30"])
         try:
+            # A process that is still being replaced by its program has an empty command line
+            # for a moment; `_command_line` then asks `ps`, which is right but is not this test.
+            deadline = time.monotonic() + 10
+            while time.monotonic() < deadline and not all(
+                Path(f"/proc/{process.pid}/cmdline").read_bytes() for process in (child, other)
+            ):
+                time.sleep(0.01)
             with mock.patch.object(
                 daemon.subprocess, "run", side_effect=FileNotFoundError("ps")
             ) as ps:

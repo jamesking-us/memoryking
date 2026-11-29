@@ -24,7 +24,7 @@ from memoryking.domain.duplicates import (
     holders,
     shape,
 )
-from memoryking.domain.passages import EXCERPT_BYTES, MAXIMUM, TAIL, excerpt, split
+from memoryking.domain.passages import EXCERPT_BYTES, MAXIMUM, TAIL, excerpt, further, split
 
 
 def long_note(finding="The actual finding: kafka consumer lag came from the rebalance storm."):
@@ -120,6 +120,32 @@ class PassageRuleTests(unittest.TestCase):
         self.assertNotEqual(passages[11].start, first)
         # a short text is quoted whole
         self.assertEqual((0, 5), excerpt("hello", split("hello"), [3]))
+
+    def test_further_quotes_are_separate_matching_passages_outside_the_first(self):
+        text = long_note()
+        passages = split(text)
+        scores = [0] * len(passages)
+        scores[3], scores[9], scores[10], scores[15] = 400, 500, 450, 100
+        taken = excerpt(text, passages, scores, 2500)
+        self.assertTrue(passages[9].start <= taken[0] and taken[1] <= passages[10].end)
+        self.assertGreater(taken[1], passages[9].end)
+        spans = further(text, passages, scores, taken, 700, 3, 0.5)
+        # passage 3 matches at least half as well as the best, 15 does not; none overlaps
+        # the first quote or another, and each stays inside the limit
+        self.assertEqual(1, len(spans))
+        self.assertTrue(passages[3].start <= spans[0][0] and spans[0][1] <= passages[3].end)
+        for first, last in spans:
+            self.assertLessEqual(len(text[first:last].encode()), 700)
+            self.assertEqual(text[first:last], text[first:last].strip())
+            self.assertTrue(last <= taken[0] or first >= taken[1])
+        scores[15] = 300
+        more = further(text, passages, scores, taken, 700, 3, 0.5)
+        self.assertEqual(2, len(more))
+        self.assertEqual(spans[0], more[0])  # the better match first
+        self.assertEqual(1, len(further(text, passages, scores, taken, 700, 1, 0.5)))
+        self.assertEqual([], further(text, passages, [0] * len(passages), taken, 700, 3, 0.5))
+        # a text that fits the limit is quoted whole by `excerpt`: nothing is left to add
+        self.assertEqual([], further("hello", split("hello"), [3], (0, 5), 700, 3, 0.5))
 
     def test_a_long_capture_scores_as_its_best_passage_when_that_beats_the_whole(self):
         from memoryking.domain.lexicon import RESCUE_PASSAGES, rescued
@@ -321,9 +347,12 @@ class PassageCases(LexicalCases):
         self.assertGreater(full, TEXT_EXCERPT_BYTES)
         sentence = "Kafka rebalance storm notes for the service."
         shown = {}
-        for name, extra in (("text", {}), ("counted", {"top_k": 8})):
-            text = self.brief(query, format="text", **extra)["text"]
-            shown[name] = text.count(sentence) * len(sentence)
+        # every passage of this record matches, so a text briefing would add further passages
+        # (tested apart); here only the length of the one quote is measured
+        with mock.patch.object(retrieval, "FURTHER_COUNT", 0):
+            for name, extra in (("text", {}), ("counted", {"top_k": 8})):
+                text = self.brief(query, format="text", **extra)["text"]
+                shown[name] = text.count(sentence) * len(sentence)
         self.assertLessEqual(shown["text"], TEXT_EXCERPT_BYTES)
         self.assertGreater(shown["counted"], TEXT_EXCERPT_BYTES)
 
@@ -415,6 +444,100 @@ class PassageCases(LexicalCases):
         packet = self.brief("PAY-142")
         item = next(g for g in packet["guidance"] if g["reference"] == target)
         self.assertIn("PAY-142", item["text"])
+
+    # --- several passages of one long record ---------------------------------------------
+
+    FILLER = "Routine service notes about nothing in particular. "
+
+    def two_matching_places(self):
+        text = (
+            self.FILLER * 80
+            + "The zukatori flag broke the rebalance. "
+            + self.FILLER * 80
+            + "The quillbert flag fixed the rebalance. "
+            + self.FILLER * 80
+        )
+        return self.capture("two", text), text
+
+    def further_passages(self, packet):
+        """(start, end) byte ranges the text names for further passages of a record."""
+        return [
+            (int(a), int(b))
+            for a, b in re.findall(
+                r"another passage of the record above, bytes (\d+) to (\d+) of \d+", packet["text"]
+            )
+        ]
+
+    def test_a_text_briefing_quotes_every_matching_place_of_a_long_record(self):
+        target, text = self.two_matching_places()
+        self.capture("note", "Unrelated hiring plan.")
+        packet = self.brief("zukatori quillbert", format="text", max_output_tokens=6000)
+        self.assertIn("zukatori flag broke", packet["text"])
+        self.assertIn("quillbert flag fixed", packet["text"])
+        self.assertEqual(2, [s["id"] for s in packet["sources"]].count(target))
+        ranges = self.further_passages(packet)
+        self.assertEqual(1, len(ranges))
+        # the range named for the further passage is one `fetch` returns exactly
+        start, end = ranges[0]
+        fetched = self.fetch(target, start, end)
+        self.assertEqual(text.encode()[start:end].decode(), fetched["excerpt"])
+        self.assertIn(fetched["excerpt"], packet["text"])
+        self.assertIn(fetched["excerpt"].split(".")[0].strip()[-20:], packet["text"])
+        # it is not an extra match: the page does not say that something was left out
+        self.assertNotIn("omitted", packet["text"])
+        self.assertNotIn("Partial list", packet["text"])
+        # the quotes of one record are exact slices and do not overlap
+        self.assertEqual(1, packet["text"].count("another passage"))
+
+    def test_further_passages_are_only_for_a_text_briefing_that_names_no_count(self):
+        self.two_matching_places()
+        self.capture("a", "Zukatori note about quillbert, short.")
+        self.capture("b", "Another quillbert and zukatori note, short.")
+        query = "zukatori quillbert"
+        self.assertIn("another passage", self.brief(query, format="text")["text"])
+        for extra in ({"top_k": 8}, {"match": "all"}, {"offset": 1}):
+            with self.subTest(extra):
+                packet = self.brief(query, format="text", **extra)
+                self.assertNotIn("another passage", packet["text"])
+        structured = self.brief(query)
+        self.assertEqual(len(set(self.refs(structured))), len(self.refs(structured)))
+
+    def test_a_held_long_record_shows_none_of_its_passages(self):
+        from memoryking.adapters.trust import Trust
+
+        target, _ = self.two_matching_places()
+        self.assertIn(
+            target, [s["id"] for s in self.brief("zukatori quillbert", format="text")["sources"]]
+        )
+        with self.store.transaction() as decision:
+            Trust(self.store).hold(self.tenant_id(), "q", target, "scraper", decision.evaluated_ms)
+        packet = self.brief("zukatori quillbert", format="text")
+        self.assertNotIn(target, [s["id"] for s in packet["sources"]])
+        self.assertNotIn("flag broke", packet["text"])
+        self.assertNotIn("flag fixed", packet["text"])
+
+    def test_a_purge_of_the_record_retires_a_briefing_that_quoted_it_twice(self):
+        from memoryking.domain.local import LocalError
+
+        target, _ = self.two_matching_places()
+        packet = self.brief("zukatori quillbert", format="text")
+        self.assertEqual(2, [s["id"] for s in packet["sources"]].count(target))
+        self.assertIsInstance(self.replay(packet), bytes)
+        self.store.purge(self.owner, target)
+        with self.assertRaises(LocalError):
+            self.replay(packet)
+
+    def test_short_records_and_records_with_one_matching_place_are_quoted_as_before(self):
+        text = long_note("The actual finding: the zukatori flag broke the rebalance.")
+        self.capture("one", text)
+        self.capture("s", "Short zukatori note about the flag.")
+        query = "zukatori flag rebalance"
+        packet = self.brief(query, format="text")
+        self.assertNotIn("another passage", packet["text"])
+        self.assertEqual(2, len(packet["sources"]))
+        with mock.patch.object(retrieval, "FURTHER_COUNT", 0):
+            again = self.brief(query, format="text")["text"]
+        self.assertEqual(packet["text"].split("\n", 2)[2:], again.split("\n", 2)[2:])
 
     # --- statistics, purge, holds, old stores -------------------------------------------
 

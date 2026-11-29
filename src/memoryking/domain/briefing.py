@@ -118,7 +118,10 @@ def pack(
 
 
 NEIGHBOUR_OF = "_neighbour_of"  # carried by a neighbouring turn until packing, never rendered
+FURTHER = "further_passage"  # selection reason of another quote of a record already shown
+MORE = "_more"  # a long quote's other passages (a function making them) until the page is made
 NARROW = "_narrow"  # a long quote's short form (a text and byte range, or a function making them)
+FURTHER_FIRST = 4  # ranked records whose further passages follow them at once (measured)
 WIDE_FIRST = 2  # ranked records that keep their long quote; the rest start short (measured)
 
 
@@ -182,6 +185,7 @@ def pack_rendered(
                     lean[id(plain)] = item[NARROW]
         groups = copies
     owner = {id(g): g[0].pop(NEIGHBOUR_OF) for g in groups if len(g) == 1 and NEIGHBOUR_OF in g[0]}
+    more = {id(g) for g in groups if id(g) in owner and g[0].get("selection_reason") == FURTHER}
     everything = [item for group in groups for item in group]
     filler = {id(item) for group in groups if id(group) in owner for item in group}
     total = len(everything) - len(filler)
@@ -222,6 +226,7 @@ def pack_rendered(
     # items of `selected` that are short, by position.
     longer: dict[int, dict[str, Any]] = {}
     ranked_taken = 0
+    done: set[int] = set()
 
     def fits(trial: dict[str, Any]) -> tuple[bytes, int] | None:
         trial_raw, trial_used = measure(trial)
@@ -245,9 +250,11 @@ def pack_rendered(
             omitted.append("optional_serialization_limit")
             return None
         if result is None:
-            omitted.append("optional_group_budget")
+            if id(group) not in more:  # a further passage is no match that the page leaves out
+                omitted.append("optional_group_budget")
             return False
         ranked_taken += id(group) not in owner
+        done.add(id(group))
         for item, taken in zip(group, short, strict=True):
             if taken is not item:
                 longer[len(selected)] = item
@@ -262,10 +269,24 @@ def pack_rendered(
                 continue
         elif ended:
             continue
-        if take(group) is False and contiguous:
+        taken_now = take(group)
+        if taken_now is False and contiguous:
             ended = True
             if not owner:
                 break
+        elif taken_now and id(group) not in owner and ranked_taken <= FURTHER_FIRST:
+            # The best-ranked records are taken with their further passages, as far as the
+            # budget allows; one that does not fit ends nothing.
+            for other in groups:
+                if id(other) in more and owner[id(other)] == group[0].get("reference"):
+                    take(other)
+
+    def fill(wanted: bool) -> None:
+        for group in groups:
+            if id(group) in owner and (id(group) in more) is wanted and id(group) not in done:
+                if owner[id(group)] in {i.get("reference") for i in selected}:
+                    take(group)
+
     if lean:
         # What the budget still holds goes to the long forms, in rank order.
         for position in sorted(longer):
@@ -278,9 +299,8 @@ def pack_rendered(
             if result is not None:
                 selected[position] = longer[position]
                 best = result
-        for group in groups:
-            if id(group) in owner and owner[id(group)] in {i.get("reference") for i in selected}:
-                take(group)
+        fill(True)
+        fill(False)
     if best is None:
         # Nothing fits beside the note: say that matches existed, in the fullest form that fits.
         empty = noted([])

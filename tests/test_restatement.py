@@ -176,6 +176,44 @@ class RestatementRuleTests(unittest.TestCase):
         self.assertEqual("c", replaced["b"][0])
 
 
+class LaterFirstSelectionTests(unittest.TestCase):
+    def test_a_further_passage_or_third_party_item_is_never_read_as_a_note(self):
+        from memoryking.adapters.retrieval import Retrieval
+        from memoryking.domain.briefing import FURTHER
+
+        def entry(ref, text, at, **extra):
+            item = {
+                "reference": ref,
+                "authority": "observed_episode",
+                "text": text,
+                "observed_at_ms": at,
+                "excerpt_start_byte": 0,
+                "source_bytes": len(text.encode()),
+                "source": "test",
+                **extra,
+            }
+            return (0, ref, [item])
+
+        old = entry("a", OLD, 1)
+        for later in (
+            entry(
+                "b",
+                "Correction: the importer timeout is now 30 seconds.",
+                2,
+                selection_reason=FURTHER,
+            ),
+            entry(
+                "b", "Correction: the importer timeout is now 30 seconds.", 2, source="web-fetch"
+            ),
+        ):
+            entries = [old, later]
+            positions = {"a": 1, "b": 2}
+            count = {"may_be_replaced": 0}
+            got = Retrieval._later_first(entries, positions, count, lambda *a: None, {})
+            self.assertEqual(["a", "b"], [e[1] for e in got])
+            self.assertEqual(0, count["may_be_replaced"])
+
+
 class RestatementCases(LexicalCases):
     NEW = "Correction: the importer timeout is now 30 seconds."
 

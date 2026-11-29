@@ -12,6 +12,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any
 
+from memoryking.domain.briefing import FURTHER
 from memoryking.domain.names import held, split
 from memoryking.domain.provenance import (
     ACCEPTED_PREFERENCE,
@@ -211,7 +212,7 @@ def _more(packet: dict[str, Any]) -> str:
         1
         for i in packet.get("guidance", [])
         if i.get("authority") != "drafted_unreviewed"
-        and i.get("selection_reason") not in {"conflict_expansion", "neighbouring_turn"}
+        and i.get("selection_reason") not in {"conflict_expansion", "neighbouring_turn", FURTHER}
     )
     if not isinstance(matched, int) or not isinstance(offset, int) or matched <= offset + shown:
         return ""
@@ -256,9 +257,31 @@ def _list(found: Any) -> str:
     return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
 
 
+def _together(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Each further passage of a record directly after the quote it belongs to."""
+    heads = [i for i in items if i.get("selection_reason") != FURTHER]
+    later: dict[str, list[dict[str, Any]]] = {}
+    for item in items:
+        if item.get("selection_reason") == FURTHER:
+            later.setdefault(str(item.get("reference")), []).append(item)
+    if not later:
+        return items
+    ordered = []
+    for item in heads:
+        ordered.append(item)
+        ordered.extend(later.pop(str(item.get("reference")), []))
+    return [*ordered, *(i for rest in later.values() for i in rest)]
+
+
 def _notes(item: dict[str, Any]) -> list[str]:
     """What the item says about records it stands for, and when it was recorded."""
     notes = _dates(item)
+    if item.get("selection_reason") == FURTHER:
+        notes.append(
+            "another passage of the record above, bytes"
+            f" {item.get('excerpt_start_byte')} to {item.get('excerpt_end_byte')}"
+            f" of {item.get('source_bytes')}"
+        )
     if isinstance(item.get("about"), list) and item["about"]:
         notes.append("names " + ", ".join(str(a) for a in item["about"]))
     if isinstance(item.get("also_recorded_in"), dict):
@@ -341,10 +364,12 @@ def render_brief(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
             accepted = [i for i in guidance if i.get("authority") != "observed_episode"]
             # Chosen by relevance, shown newest first: of two records about one thing the later
             # one comes first and carries its date (equal dates keep their relevance order).
-            unreviewed = sorted(
-                (i for i in guidance if i.get("authority") == "observed_episode"),
-                key=_when,
-                reverse=True,
+            unreviewed = _together(
+                sorted(
+                    (i for i in guidance if i.get("authority") == "observed_episode"),
+                    key=_when,
+                    reverse=True,
+                )
             )
             # Records that hold the query's words side by side say so. The list stays newest
             # first, so that a later record about a thing is never listed before an earlier one.
