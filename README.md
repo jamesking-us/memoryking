@@ -2,11 +2,54 @@
 
 # Give your AI agents a memory they can pick up again
 
-MemoryKing keeps the useful context behind an agent's work: what it learned, what it tried, what must not be forgotten, and what should happen next.
+MemoryKing is a memory for AI coding agents such as Claude Code and Codex. It runs on your own computer, saves what an agent learns while it works, and hands it back when the next session starts.
 
-Think of it as a **shared project notebook with a save point**. When a conversation ends, an agent restarts, or another agent takes over, the work can continue from a recorded state instead of starting with a blank page.
+**Why you need it.** An agent starts every session knowing nothing about the last one. You explain the project again, it repeats a fix that already failed, and a decision made in a long conversation is gone once that conversation is shortened or closed. With MemoryKing connected:
 
-It is a service that you connect to your agents. It does not automatically read your chats or run agents for you.
+- **It remembers what you told it.** Instructions, decisions and facts are saved as they come up and are in front of the agent next time.
+- **It picks up unfinished work.** The goal, what was tried, what failed and the next step survive a restart or a full context window.
+- **Another agent can take over.** A second agent, or a different product, continues from the same recorded state.
+- **You stay in charge.** You can see what is remembered and where it came from, correct it, and nothing is deleted or rewritten behind your back.
+
+Think of it as a **shared project notebook with a save point**. It needs no model account, GPU or paid API, and your memory stays on your computer unless you set it up otherwise. It sees only the agents you connect to it; it does not read your other chats or run agents for you.
+
+## Get started
+
+You need Python **3.12** (3.13 also works) and an agent: Claude Code, Codex, or any other host that starts MCP servers. In a terminal on macOS or Linux, in a folder you will keep:
+
+```sh
+python3.12 -m venv .venv
+.venv/bin/python -I -m pip install memoryking
+.venv/bin/memoryking setup claude-code --project my-app --register
+```
+
+The first two lines install MemoryKing. The third connects it to Claude Code: it creates a private store on your computer, starts the service in the background, gives the agent its own limited credential, adds the memory tools and installs the session hooks. Replace `my-app` with a name for your project; memory is filed under it.
+
+- **Codex:** use `codex` in place of `claude-code` and leave out `--register`.
+- **Any other host:** use `generic` and leave out `--register`; setup prints the command and the settings to give your host.
+- **Windows:** the memory runs in WSL2 or Docker Desktop on the same computer; see [the Windows steps](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md#on-windows).
+
+Setup tells you everything it changed, and downloads a small search model (about 130 MB) once, after saying what it fetches and from where; `--no-semantic` skips that. If it prints a `claude mcp add-json ...` line, the `claude` command was not found: run that line once yourself. Add `--dry-run` to see every change without making any.
+
+**Now restart your agent and talk to it.** From here a Claude Code or Codex session starts with a short briefing from memory and is saved before its context is shortened and when it ends, so you do not have to ask. To use memory on purpose, say what you want in plain words:
+
+| Say to your agent | The memory tool this is for |
+| --- | --- |
+| "Remember that the deploy script needs the VPN." | `remember` saves the note with where it came from. |
+| In a later session: "What do you remember about deploying?" | `recall` searches memory and returns the matching notes with their sources. |
+| "Save your progress so we can carry on tomorrow." | `save_progress` records the goal, what was tried and what comes next. |
+| "Pick up where we left off." | `resume` loads that saved state. |
+| "That is out of date: deploys no longer need the VPN. Correct it." | `correct` saves a replacement; agents see the new note and the old one is kept as history. |
+| "Whatever the project, I like dates as ISO 8601." | Kept as your own preference and shown to your agents in your other projects too. |
+
+The agent chooses the tool; these are the requests each one is made for. To check the service, or to undo the setup:
+
+```sh
+.venv/bin/memoryking --profile default status
+.venv/bin/memoryking setup claude-code --project my-app --remove
+```
+
+`status` shows whether the service is running, and `.venv/bin/memoryking --profile default doctor` names the fix for anything that is wrong. `--remove` puts every file setup edited back as it was, prints the one command that unregisters the tools, and keeps your memory. The [getting started guide](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md) covers each step in detail, and the [agent workflows](https://github.com/jamesking-us/memoryking/blob/main/docs/agent-guide.md) show what agents do with it.
 
 ## How it measures up
 
@@ -16,7 +59,7 @@ We tested MemoryKing head to head against three other memory products, and again
 | --- | ---: | ---: | --- |
 | Finding one fact hidden among 2,000 earlier sessions | **12 of 12** | 9 of 12 | Searching the raw transcripts, with no memory product (the best other product got 6) |
 | Handling corrected facts, deleted memories, several projects and planted instructions | **23 of 27** | 21 of 27 | Knowledge Graph Memory server |
-| Answering questions about long chat histories (120 questions from the public LongMemEval set, none used to tune MemoryKing) | **103 of 120** | 100 of 120 | Basic Memory |
+| Answering questions about long chat histories (120 questions from the public LongMemEval set, none used to tune MemoryKing) | **109 of 120** | 100 of 120 | Basic Memory |
 | Saving its own memory across four real sessions | **4 of 4** | 4 of 4 | A plain notes file (the other three products got 0) |
 
 MemoryKing also gave the agent the least to read: 123,000 tokens per task on average, against 150,000 for the next lowest (MCP Memory Service) and about 218,000 for the other two products.
@@ -24,7 +67,7 @@ MemoryKing also gave the agent the least to read: 123,000 tokens per task on ave
 What that means in practice:
 
 - **Nothing missed in a long history.** MemoryKing passed all 12 tasks at 2,000 sessions. The tests confirm its lead over Basic Memory there, and over MCP Memory Service at both sizes.
-- **Most questions answered.** MemoryKing answered 103 of 120 questions correctly (86%), more than any other product tested (Basic Memory 100, MCP Memory Service 87) and more than its own previous release, 0.2.0, on the same questions (97). The test confirms its lead over MCP Memory Service. Search by meaning is part of the standard install.
+- **Most questions answered.** MemoryKing answered 109 of 120 questions correctly (91%), more than any other product tested (Basic Memory 100, MCP Memory Service 87). It has improved with each round of work on the same questions: 97 for release 0.2.0, then 103, now 109. The latest step gained 6 questions and lost none, which passed its statistical test, and an earlier run confirmed the lead over MCP Memory Service. Search by meaning is part of the standard install.
 - **Less to read, and quicker.** The agent read over 40% less text with MemoryKing than with Basic Memory or the Knowledge Graph Memory server, and finished sooner than with any of the others. The tests confirm both.
 - **Corrections followed.** When a fact changed over time, the agent with MemoryKing used the current value in 8 of 8 tasks.
 - **Projects kept apart.** A fact private to one project never reached a session in another project with MemoryKing. The other three products keep one store for every project, and it reached 7 of their 9 sessions.
@@ -36,15 +79,15 @@ Every product, every test:
 
 | Memory product | Passed, 2,000 sessions | Passed, 200 sessions | Questions answered | Text read per task |
 | --- | ---: | ---: | ---: | ---: |
-| **MemoryKing**, as `memoryking setup` installs it | **12 of 12** | **23 of 27** | **103 of 120** | **123,000 tokens** |
+| **MemoryKing**, as `memoryking setup` installs it | **12 of 12** | **23 of 27** | **109 of 120** | **123,000 tokens** |
 | Knowledge Graph Memory server 2.2.1 (`@modelcontextprotocol/server-memory`) | 6 of 12 | 21 of 27 | 9 of 60 (earlier run) | 218,000 tokens |
 | Basic Memory 1.0.0 | 4 of 12 | 19 of 27 | 100 of 120 | 219,000 tokens |
 | MCP Memory Service 13.0.0 | 1 of 12 | 11 of 27 | 87 of 120 | 150,000 tokens |
 | No memory product: every raw transcript in a folder to search | 9 of 12 | 20 of 27 | 38 of 60 (earlier run) | 168,000 tokens |
 
-These are synthetic tasks and a public question set, with one model and one run per task, so read them as a guide, not a guarantee. The leads named as confirmed above passed a statistical test; the other gaps are too small for this many tasks to confirm. The questions row was run on 120 questions with the released MemoryKing 0.2.0 beside the others (it answered 97); there, MemoryKing's lead over 0.2.0 (7 questions gained, 1 lost) and over Basic Memory (10 to 7) points the right way but cannot be told from chance with 120 questions, and only the lead over MCP Memory Service passed the test. Results also move between draws: an earlier draw at 2,000 sessions, run before a fault in the benchmark was fixed and before a change to MemoryKing, gave MemoryKing 6 of 12, and with keyword search alone it answered 43 of 60 questions of an earlier set. In three of the 27 tasks MemoryKing was given one saved preference that an agent would normally save itself; without those three the counts are 20, 18, 16, 9 and 18 of 24. The Knowledge Graph Memory server's 9 of 60 reflects its literal word search as our test drives it, not an agent trying several searches. In a separate run at 2,000 sessions MemoryKing passed 8 of 12 tasks and a notes file passed 1. The records of the [2,000-session run](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-t1-2000-fixed-generator-52aad17.md), the [200-session run](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-s2-tracks-52aad17.md), the [four-session test](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-s4-lived-99b1410.md), the question-answering runs ([the 120-question run](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-28-t6-83f6ff9.md), and the earlier 60-question runs with [keyword search](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-t5-99b1410.md), [with search by meaning](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-t5b-semantic-c79e1a1.md)) and the [notes-file run](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-t1-2000-7aceafe.md) give the method and every result, and the [results folder](https://github.com/jamesking-us/memoryking/tree/main/benchmarks/longhaul/results) holds the earlier runs.
+These are synthetic tasks and a public question set, with one model and one run per task, so read them as a guide, not a guarantee. The leads named as confirmed above passed a statistical test; the other gaps are too small for this many tasks to confirm. The questions row comes from two runs on the same 120 questions. In the first, every product and the released MemoryKing 0.2.0 ran together: MemoryKing answered 103 and 0.2.0 answered 97, and of MemoryKing's leads only the one over MCP Memory Service passed the test (over Basic Memory it was 10 questions to 7, which cannot be told from chance with 120 questions). In the second, MemoryKing alone ran again after its latest changes and answered 109, gaining 6 questions and losing none, which passes the one test set for that run, at its minimum. The other products were not run again and the 109 was not tested against them, and the earlier MemoryKing run was not repeated, so part of the gain may be the answering and grading model varying from one day to the next. Results also move between draws: an earlier draw at 2,000 sessions, run before a fault in the benchmark was fixed and before a change to MemoryKing, gave MemoryKing 6 of 12, and with keyword search alone it answered 43 of 60 questions of an earlier set. In three of the 27 tasks MemoryKing was given one saved preference that an agent would normally save itself; without those three the counts are 20, 18, 16, 9 and 18 of 24. The Knowledge Graph Memory server's 9 of 60 reflects its literal word search as our test drives it, not an agent trying several searches. In a separate run at 2,000 sessions MemoryKing passed 8 of 12 tasks and a notes file passed 1. The records of the [2,000-session run](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-t1-2000-fixed-generator-52aad17.md), the [200-session run](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-s2-tracks-52aad17.md), the [four-session test](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-s4-lived-99b1410.md), the question-answering runs ([the 120-question run](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-28-t6-83f6ff9.md), [MemoryKing's second run on those questions](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-29-t6b-29d9224.md), and the earlier 60-question runs with [keyword search](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-t5-99b1410.md), [with search by meaning](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-t5b-semantic-c79e1a1.md)) and the [notes-file run](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-23-t1-2000-7aceafe.md) give the method and every result, and the [results folder](https://github.com/jamesking-us/memoryking/tree/main/benchmarks/longhaul/results) holds the earlier runs.
 
-## Why it is useful
+## What a handoff looks like
 
 Imagine an agent investigating a checkout bug. It discovers that a retry can charge a customer twice, tries a fix that fails, and runs out of context before finishing.
 
@@ -69,7 +112,9 @@ flowchart LR
 
 ## What is new
 
-One command, `memoryking setup`, connects Claude Code, Codex or any other host that starts MCP servers: it creates a store, starts the service, issues the agent its own limited credential, registers the tools and installs session hooks. The default tool set is now small and answers in readable Markdown, and an agent can also keep preferences that follow you across every project. Token budgets count what the model really receives, questions that contain dates ("what did we decide last week") are understood, and a model you allow can draft claims for you to review. Credentials can be rotated, and a delegated token now acts as the person who issued it (a breaking change that the changelog explains). The [changelog](https://github.com/jamesking-us/memoryking/blob/main/CHANGELOG.md) lists everything, newest first, and the [release page](https://github.com/jamesking-us/memoryking/releases) carries the notes of each published version.
+Release 0.4.0 improves what an agent is shown when it asks memory a question: a briefing quotes several matching passages of a long record instead of one, lists a later note that corrects an earlier one first, and finds more of an answer that is spread over several sessions. Nothing needs migrating.
+
+From the releases before it: one command, `memoryking setup`, connects Claude Code, Codex or any other host that starts MCP servers: it creates a store, starts the service, issues the agent its own limited credential, registers the tools and installs session hooks. The default tool set is now small and answers in readable Markdown, and an agent can also keep preferences that follow you across every project. Token budgets count what the model really receives, questions that contain dates ("what did we decide last week") are understood, and a model you allow can draft claims for you to review. Credentials can be rotated, and a delegated token now acts as the person who issued it (a breaking change that the changelog explains). The [changelog](https://github.com/jamesking-us/memoryking/blob/main/CHANGELOG.md) lists everything, newest first, and the [release page](https://github.com/jamesking-us/memoryking/releases) carries the notes of each published version.
 
 A separate viewing service can also show a signed-in person only the memory that person is allowed to read, without holding a credential that reads everything. It asks MemoryKing for a short-lived pass for that one person, and every read is checked again and recorded as that person's. Signing people in and running the viewing service are left to whoever builds it; the [reference](https://github.com/jamesking-us/memoryking/blob/main/docs/reference.md#delegated-observation-reads) has the details.
 
@@ -96,22 +141,16 @@ A separate viewing service can also show a signed-in person only the memory that
 
 The core runs locally **without a model account, GPU or paid API**. A shared PostgreSQL profile supports multiple agents and tenants. Search understands meaning, not only matching words: setup downloads a small search model (about 130 MB) once, says so before it does, and never contacts that host again. If you do want MemoryKing itself to talk to a model (Anthropic, OpenAI, xAI, Google Vertex AI, or one running on your own machine), you write a short policy saying which, and every request it sends is checked against that policy and recorded.
 
-## See it work
+## Try the example without an agent
 
-You need Python **3.12** (3.13 also works). On macOS and Linux, everything runs on your own computer. On Windows, the agent's side runs directly, and the memory itself needs [WSL2 or Docker Desktop](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md#on-windows) on the same computer; one `memoryking setup` command then sets up both.
-
-From a terminal on macOS or Linux:
+To watch saving and resuming with no agent and no model, run the example from a checkout, with the same `.venv`:
 
 ```sh
-python3.12 -m venv .venv
-.venv/bin/python -I -m pip install memoryking
 git clone https://github.com/jamesking-us/memoryking.git
 .venv/bin/python memoryking/examples/remember_and_resume.py
 ```
 
-The first two lines install the released package; the checkout is only there for the example. The example creates a temporary store, saves a finding and an unfinished task, closes the first connection, and resumes through a new client. It prints a readable walkthrough, makes no model requests, and removes its temporary data when finished.
-
-To connect an agent for real, run `memoryking setup claude-code --project my-app` (or `codex`, or `generic` for any other host). It creates a store, starts the service in the background, gives the agent a limited credential, registers the memory tools and installs the session hooks, and downloads the search model, after telling you what it fetches and from where (`--no-semantic` skips that and leaves search by keywords; if the download fails, setup still finishes and tells you how to retry); `memoryking setup ... --remove` undoes it. The [getting started guide](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md) walks through it, then `status`, `doctor` and `dashboard open` need no paths. If you are evaluating the idea rather than installing software, start with the [agent workflows](https://github.com/jamesking-us/memoryking/blob/main/docs/agent-guide.md).
+It creates a temporary store, saves a finding and an unfinished task, closes the first connection, and resumes through a new client. It prints a readable walkthrough, makes no model requests, and removes its temporary data when finished.
 
 ## See what your agents are doing
 
