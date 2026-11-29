@@ -203,6 +203,47 @@ class ShortFirstPackingTests(unittest.TestCase):
         sizes = {i["reference"]: len(i["text"]) for i in selected}
         self.assertEqual({"a": 400, "b": 400, "c": 400, "d": 400}, sizes)
 
+    def further(self, owner, name, size):
+        item = self.item(name, size, None, selection_reason="further_passage")
+        item["reference"] = owner
+        item["_neighbour_of"] = owner
+        return [item]
+
+    def test_a_further_passage_follows_its_record_before_a_later_record_is_taken(self):
+        groups = [[self.item(c, 400, 100)] for c in "abc"]
+        groups.append(self.further("a", "x", 150))
+        groups.append(self.further("b", "y", 150))
+        _, used, selected, omitted = self.run_pack(groups, 1250)
+        self.assertEqual(["a", "x", "b", "y", "c"], [i["text"][0] for i in selected])
+        self.assertEqual(100, len(selected[-1]["text"]))
+        self.assertEqual([], omitted)
+        self.assertLessEqual(used, 1250)
+
+    def test_a_further_passage_of_a_record_that_was_not_taken_is_not_taken(self):
+        groups = [[self.item(c, 400, 100)] for c in "abc"]
+        groups.append(self.further("d", "x", 50))
+        _, _, selected, omitted = self.run_pack(groups, 1000)
+        self.assertEqual(["a", "b", "c"], [i["text"][0] for i in selected])
+        self.assertEqual([], omitted)
+
+    def test_a_further_passage_that_does_not_fit_is_no_match_left_out_and_ends_no_page(self):
+        groups = [[self.item(c, 400, 100)] for c in "abc"]
+        groups.append(self.further("a", "x", 900))
+        _, _, selected, omitted = self.run_pack(groups, 1000, contiguous=True)
+        self.assertEqual(["a", "b", "c"], [i["text"][0] for i in selected])
+        self.assertNotIn("optional_group_budget", omitted)
+
+    def test_further_passages_take_room_before_a_record_is_widened_but_never_from_a_ranked_one(
+        self,
+    ):
+        groups = [[self.item(c, 400, 100)] for c in "abcd"]
+        groups.append(self.further("c", "x", 200))
+        _, _, selected, _ = self.run_pack(groups, 1400)
+        sizes = {i["text"][0]: len(i["text"]) for i in selected}
+        self.assertEqual({"a", "b", "c", "d", "x"}, set(sizes))
+        self.assertEqual(200, sizes["x"])
+        self.assertEqual(400, sizes["a"])
+
     def test_nothing_changes_for_quotes_without_a_short_form(self):
         groups = [[self.item(c, 400)] for c in "abcd"]
         _, _, selected, omitted = self.run_pack(groups, 1000)

@@ -36,7 +36,9 @@ from memoryking.domain.anchors import anchors_in
 from memoryking.domain.briefing import (
     COMPILER,
     CONFIGURATION,
+    FURTHER,
     LEGACY_CONFIGURATION,
+    MORE,
     NARROW,
     NEIGHBOUR_OF,
     budget_scope,
@@ -50,6 +52,7 @@ from memoryking.domain.briefing_text import render_brief, textualize
 from memoryking.domain.duplicates import duplicate_clusters, family, holders, shape
 from memoryking.domain.lexicon import (
     QUERY_TERM_LIMIT,
+    RESCUE_PASSAGES,
     STOP,
     Corpus,
     Term,
@@ -60,7 +63,7 @@ from memoryking.domain.lexicon import (
 )
 from memoryking.domain.lexicon import score as bm25
 from memoryking.domain.local import Decision, LocalError, Released, is_user_project
-from memoryking.domain.passages import EXCERPT_BYTES, split
+from memoryking.domain.passages import EXCERPT_BYTES, further, split
 from memoryking.domain.passages import excerpt as quote
 from memoryking.domain.selectors import bindings
 from memoryking.domain.timeexpr import Understanding, in_ranges, resolve
@@ -78,6 +81,9 @@ DEFAULT_FUSION: dict[str, Any] = {
     "dense": 1,
 }
 TEXT_EXCERPT_BYTES = 2500  # longest quote of one observation in a text briefing that names no count
+FURTHER_COUNT = 3  # further passages of one long record a text briefing may quote (measured)
+FURTHER_BYTES = 700  # longest of them
+FURTHER_SHARE = 0.5  # share of the best passage's score from which another passage is quoted
 TEXT_FIRST_BYTES = 600  # first allocation of a long record there, widened with what is left
 NEIGHBOURS = 2  # turns on each side of a shown result that may fill what is left of a budget
 RERANK_WINDOW = 16  # fused candidates the cross-encoder reorders
@@ -165,6 +171,27 @@ def short_quote(
         "excerpt_start_byte": start,
         "excerpt_end_byte": start + len(full[first:last].encode()),
     }
+
+
+def further_quotes(
+    full: str, parts: list[Any], passage_scores: list[int], long_range: tuple[int, int]
+) -> list[dict[str, Any]]:
+    """More quotes of a long record, each a text and byte range of its own: passages outside the
+    long quote that match nearly as well as its best (see `passages.further`)."""
+    quotes = []
+    for first, last in further(
+        full, parts, passage_scores, long_range, FURTHER_BYTES, FURTHER_COUNT, FURTHER_SHARE
+    ):
+        start = len(full[:first].encode())
+        text = full[first:last]
+        quotes.append(
+            {
+                "text": text,
+                "excerpt_start_byte": start,
+                "excerpt_end_byte": start + len(text.encode()),
+            }
+        )
+    return sorted(quotes, key=lambda q: q["excerpt_start_byte"])
 
 
 class Retrieval:
@@ -824,7 +851,10 @@ class Retrieval:
                     own = sum(
                         1
                         for g in groups
-                        if not (len(g) == 1 and g[0].get("selection_reason") == "neighbouring_turn")
+                        if not (
+                            len(g) == 1
+                            and g[0].get("selection_reason") in {"neighbouring_turn", FURTHER}
+                        )
                     )
                     more = stage["matched"] > stage["offset"] + own
                     contiguous = more and args.get("format") == "text"
@@ -1466,6 +1496,15 @@ class Retrieval:
                             short_quote, full, parts, passage_scores, scorer, score, (first, last)
                         )
                     }
+                if (
+                    quoted == TEXT_EXCERPT_BYTES
+                    and len(parts) > RESCUE_PASSAGES
+                    and any(passage_scores)
+                ):
+                    # Other passages that match, quoted beside it when the budget has room.
+                    short[MORE] = partial(
+                        further_quotes, full, parts, passage_scores, (first, last)
+                    )
                 ranked.append(
                     (
                         score,
@@ -1992,7 +2031,64 @@ class Retrieval:
             if id(entry[2][0]) in every
         }
         self._label(who["tenant"], chosen)
-        return [group for _, _, group in chosen], count, collapsed, matched
+        shown_groups = [group for _, _, group in chosen]
+        every_page = (
+            args is not None
+            and args.get("format") == "text"
+            and not floor
+            and not offset
+            and args.get("top_k") is None
+            and args.get("match") != "all"
+            and not args.get("file")
+        )
+        return self._further(shown_groups, bool(every_page), count), count, collapsed, matched
+
+    @staticmethod
+    def _further(
+        groups: list[list[dict[str, Any]]], wanted: bool, count: dict[str, int]
+    ) -> list[list[dict[str, Any]]]:
+        """Beside a long record shown by its best passage, the other passages that match nearly
+        as well, each as one more item of the same record with a byte range of its own (so
+        `fetch` returns each exactly). They come after the ranked records and before the
+        neighbouring turns and are fillers like those: packed only after the record they belong
+        to, never counted among the matches. The caller's items are not changed."""
+        plain: list[list[dict[str, Any]]] = []
+        extra: list[list[dict[str, Any]]] = []
+        beside: list[list[dict[str, Any]]] = []
+        for group in groups:
+            item = group[0] if len(group) == 1 else None
+            if item is None or MORE not in item:
+                (beside if len(group) == 1 and NEIGHBOUR_OF in group[0] else plain).append(group)
+                continue
+            make = item[MORE]
+            item = {k: v for k, v in item.items() if k != MORE}
+            plain.append([item])
+            if not wanted:
+                continue
+            for quoted in make():
+                extra.append(
+                    [
+                        {
+                            **{
+                                k: v
+                                for k, v in item.items()
+                                if k
+                                not in {
+                                    NARROW,
+                                    "about",
+                                    "also_recorded_in",
+                                    "supersedes",
+                                    "evidence_not_repeated",
+                                }
+                            },
+                            **quoted,
+                            "selection_reason": FURTHER,
+                            NEIGHBOUR_OF: item["reference"],
+                        }
+                    ]
+                )
+        count["further_passages"] = len(extra)
+        return [*plain, *extra, *beside]
 
     @staticmethod
     def _newest_revision_first(by_id: dict[str, dict[str, Any]], group_ids: set[str]) -> list[str]:

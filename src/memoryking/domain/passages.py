@@ -209,3 +209,38 @@ def excerpt(
     start += len(chunk) - len(chunk.lstrip())
     end -= len(chunk) - len(chunk.rstrip())
     return start, max(start, end)
+
+
+def further(
+    text: str,
+    passages: list[Passage],
+    scores: list[int],
+    taken: tuple[int, int],
+    limit: int,
+    count: int,
+    share: float,
+) -> list[tuple[int, int]]:
+    """Character spans of up to `count` more quotes of a long text, best first: the passages
+    outside the span `taken` that score at least `share` of the best passage anywhere in the
+    text (and more than nothing). Each span is chosen as `excerpt` chooses one, a passage and the
+    contiguous passages beside it that score nearly as well, within `limit` bytes, and no span
+    touches the span `taken` or another span, so every one is a separate byte range of the text
+    that `fetch` returns exactly."""
+    if not passages or not any(scores) or passages[-1].end_byte <= limit:
+        return []
+    floor = max(scores) * share
+    left = [
+        0 if p.end > taken[0] and p.start < taken[1] or s < floor else s
+        for p, s in zip(passages, scores, strict=True)
+    ]
+    spans: list[tuple[int, int]] = []
+    while len(spans) < count and any(left):
+        first, last = excerpt(text, passages, left, limit)
+        if last <= first:
+            break
+        spans.append((first, last))
+        left = [
+            0 if p.end > first and p.start < last else s
+            for p, s in zip(passages, left, strict=True)
+        ]
+    return spans
