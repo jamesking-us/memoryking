@@ -63,27 +63,30 @@ class RecordCases:
         position = self.store.db.execute(
             "SELECT min(position) FROM events WHERE tenant=?", (tenant,)
         ).fetchone()[0]
-        with self.store.transaction():
-            for number in range(keys):
-                for revision in range(1, revisions + 1):
-                    self.store.db.execute(
-                        "INSERT INTO experience_records VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                        (
-                            tenant,
-                            f"exp_{prefix}{number}_{revision}",
-                            "p",
-                            "owner",
-                            self.store.incarnation,
-                            "feedback",
-                            f"{prefix}{number}",
-                            revision,
-                            "{}",
-                            "h" * 64,
-                            "[]",
-                            "null",
-                            position,
-                        ),
-                    )
+        # Several short transactions: one of 12,000 inserts can outlast the five seconds a
+        # transaction's decision stays valid on a slow host.
+        for start in range(0, keys, 1000):
+            with self.store.transaction():
+                for number in range(start, min(start + 1000, keys)):
+                    for revision in range(1, revisions + 1):
+                        self.store.db.execute(
+                            "INSERT INTO experience_records VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                            (
+                                tenant,
+                                f"exp_{prefix}{number}_{revision}",
+                                "p",
+                                "owner",
+                                self.store.incarnation,
+                                "feedback",
+                                f"{prefix}{number}",
+                                revision,
+                                "{}",
+                                "h" * 64,
+                                "[]",
+                                "null",
+                                position,
+                            ),
+                        )
 
     def experience_capacity(self):
         return self.store.status(self.owner, "p")["capacity"]["experience_records"]
