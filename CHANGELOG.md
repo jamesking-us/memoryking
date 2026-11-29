@@ -4,6 +4,10 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 ## Unreleased
 
+## 0.4.0 (2026-11-29)
+
+Every item of phase 8 of the [roadmap](https://github.com/jamesking-us/memoryking/blob/main/docs/roadmap.md) is in this release. It changes what a briefing holds and in what order, and nothing else: there is no migration, no new setting and no change to what is stored. A briefing now quotes several matching passages of a long record, lists a later note that corrects an earlier one first, fits in more records when the question asks for a count or a total, and ranks a short statement before a long record in a store of short records. Install with `pip install memoryking==0.4.0`, then `memoryking setup claude-code --project my-app`; the local-daemon image is `ghcr.io/jamesking-us/memoryking:0.4.0`. On the 120 LongMemEval questions of the 0.3.0 run, which no setting was chosen on, MemoryKing now answered 109 correctly against 103 then (see below and the [record](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-29-t6b-29d9224.md)). The README also opens with what MemoryKing is, the commands to connect an agent and what to say to it first.
+
 ### Measured on questions that had no part in the tuning
 
 - On the 120 LongMemEval questions of the published run, which no setting was chosen on, MemoryKing with the four changes below answered 109 correctly, against 103 before them: 6 questions gained and none lost, which passes the one statistical test declared for the run, at its minimum. All six are questions whose answer is spread over several sessions (27 of 32 against 21). The earlier result was not run again, so day-to-day variation of the answering and grading model is inside the difference; the other products were not run again; and the run stores each chat turn as its own record, so it does not exercise the long-record quoting. The [record](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-11-29-t6b-29d9224.md) has the method and every figure.
