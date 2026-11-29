@@ -23,10 +23,11 @@ python3.12 -m venv .venv
 .venv/bin/memoryking setup claude-code --project my-app --register
 ```
 
-The first two lines install MemoryKing. The third connects it to Claude Code: it creates a private store on your computer, starts the service in the background, gives the agent its own limited credential, adds the memory tools and installs the session hooks. Replace `my-app` with a name for your project; memory is filed under it.
+The first two lines install MemoryKing. The third connects it to Claude Code, in whichever folder you open it: it creates a private store on your computer, starts the service in the background, gives the agent its own limited credential, adds the memory tools and installs the session hooks. Replace `my-app` with a name for your project; memory is filed under it.
 
 - **Codex:** use `codex` in place of `claude-code` and leave out `--register`.
 - **Any other host:** use `generic` and leave out `--register`; setup prints the command and the settings to give your host.
+- **Several projects:** to keep each project's memory apart, run the third line inside each project's folder with `--scope project` added, instead of once for everything.
 - **Windows:** the memory runs in WSL2 or Docker Desktop on the same computer; see [the Windows steps](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md#on-windows).
 
 Setup tells you everything it changed, and downloads a small search model (about 130 MB) once, after saying what it fetches and from where; `--no-semantic` skips that. If it prints a `claude mcp add-json ...` line, the `claude` command was not found: run that line once yourself. Add `--dry-run` to see every change without making any.
@@ -36,13 +37,13 @@ Setup tells you everything it changed, and downloads a small search model (about
 | Say to your agent | The memory tool this is for |
 | --- | --- |
 | "Remember that the deploy script needs the VPN." | `remember` saves the note with where it came from. |
-| In a later session: "What do you remember about deploying?" | `recall` searches memory and returns the matching notes with their sources. |
+| In a later session: "What do you remember about deploying?" | The briefing at the start of the session often holds the answer already; otherwise `recall` searches memory and returns the matching notes with their sources. |
 | "Save your progress so we can carry on tomorrow." | `save_progress` records the goal, what was tried and what comes next. |
 | "Pick up where we left off." | `resume` loads that saved state. |
 | "That is out of date: deploys no longer need the VPN. Correct it." | `correct` saves a replacement; agents see the new note and the old one is kept as history. |
 | "Whatever the project, I like dates as ISO 8601." | Kept as your own preference and shown to your agents in your other projects too. |
 
-The agent chooses the tool; these are the requests each one is made for. To check the service, or to undo the setup:
+The agent chooses the tool; these are the requests each one is made for. All six were tried in real Claude Code sessions and did what the table says, which shows they work, not that they always will. To check the service, or to undo the setup:
 
 ```sh
 .venv/bin/memoryking --profile default status
