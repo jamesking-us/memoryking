@@ -212,7 +212,7 @@ The bridge is a plain stdio MCP server, so any host that launches one works the 
 
 | Host | Where to configure | Shape |
 | --- | --- | --- |
-| Claude Code | `claude mcp add-json memoryking '{"type":"stdio","command":"/absolute/path/.venv/bin/python","args":["-m","memoryking.adapters.stdio","--socket","...","--credential","...","--project","demo","--profile","lean"],"alwaysLoad":true}'`, or the same entry in the `mcpServers` block of its settings or of a file passed with `--mcp-config`. | command and args; `alwaysLoad` (below) |
+| Claude Code | `claude mcp add-json --scope user memoryking '{"type":"stdio","command":"/absolute/path/.venv/bin/python","args":["-m","memoryking.adapters.stdio","--socket","...","--credential","...","--project","demo","--profile","lean"],"alwaysLoad":true}'`, or the same entry in the `mcpServers` block of its settings or of a file passed with `--mcp-config`. | command and args; `alwaysLoad` (below) |
 | Codex CLI | `$CODEX_HOME/config.toml` (`~/.codex/config.toml` when `CODEX_HOME` is not set): `[mcp_servers.memoryking]` with `command = "/absolute/path/.venv/bin/python"` and `args = ["-m", "memoryking.adapters.stdio", "--socket", "...", "--credential", "...", "--project", "demo", "--profile", "lean"]`. | command and args |
 | Grok and other hosts | The host's stdio MCP server setting; supply the same command and args. | command and args |
 

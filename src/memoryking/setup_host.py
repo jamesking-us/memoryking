@@ -372,7 +372,7 @@ def run(args: Any) -> int:
         print(json.dumps({"agent_profile": agent_profile, "store": profile["store"], "say": say}))
         return 0
     command = bridge_command(agent_profile, args.project, args.binding)
-    say["mcp"], printed = register(args, files, home, command)
+    say["mcp"], printed = register(args, files, home, command, cwd)
     if not HOOK_HOST.get(args.host):
         say["hooks"] = "not installed (no verified hook format for this host)"
     elif args.no_hooks:
@@ -392,7 +392,22 @@ def run(args: Any) -> int:
     return 0
 
 
-def register(args: Any, files: Files, home: Path, command: list[str]) -> tuple[str, list[str]]:
+def claude_scope(args: Any) -> str:
+    """Claude Code's MCP scope that matches where the hooks go: this user, or one directory."""
+    return "user" if getattr(args, "scope", "user") == "user" else "local"
+
+
+def claude_add(args: Any, command: list[str]) -> list[str]:
+    # Without a scope Claude Code registers a server for the directory the command runs in
+    # only, while the hooks of a user-scope setup run in every directory: the tools would be
+    # missing wherever the user opens another folder.
+    entry = json.dumps(mcp_entry(command))
+    return ["claude", "mcp", "add-json", "--scope", claude_scope(args), "memoryking", entry]
+
+
+def register(
+    args: Any, files: Files, home: Path, command: list[str], cwd: Path | None = None
+) -> tuple[str, list[str]]:
     """Register the bridge with the host; returns (summary line, lines for the user to run)."""
     if args.host == "codex":
         path = host_hooks.codex_dir(home) / "config.toml"
@@ -414,8 +429,11 @@ def register(args: Any, files: Files, home: Path, command: list[str]) -> tuple[s
             ]
         return f"{outcome} {path} (lean profile)", []
     if args.host == "claude-code":
-        add = ["claude", "mcp", "add-json", "memoryking", json.dumps(mcp_entry(command))]
-        manual = "run the command below (MemoryKing does not edit Claude Code's MCP file)"
+        add = claude_add(args, command)
+        scope = claude_scope(args)
+        where = "" if scope == "user" or cwd is None else f" in {cwd}"
+        manual = f"run the command below{where} (MemoryKing does not edit Claude Code's MCP file)"
+        covers = "for every folder you open" if scope == "user" else f"for {cwd or 'this folder'}"
         if not getattr(args, "register", False):
             return manual, [shlex.join(add)]
         if args.dry_run:
@@ -426,16 +444,30 @@ def register(args: Any, files: Files, home: Path, command: list[str]) -> tuple[s
         # Claude Code's own command registers it, so its file format is never edited here.
         try:
             done = subprocess.run(
-                [found, *add[1:]], capture_output=True, text=True, timeout=60, check=False
+                [found, *add[1:]],
+                capture_output=True,
+                text=True,
+                timeout=60,
+                check=False,
+                cwd=None if scope == "user" else cwd,
             )
         except (OSError, subprocess.SubprocessError):
             return "`claude mcp add-json` could not run; " + manual, [shlex.join(add)]
         if done.returncode == 0:
             return (
-                "registered with `claude mcp add-json` (undo: `claude mcp remove memoryking`)",
+                f"registered with `claude mcp add-json` {covers} "
+                f"(undo: `claude mcp remove memoryking -s {scope}`)",
                 [],
             )
         reason = (done.stderr or done.stdout).strip().splitlines()
+        if reason and "already exists" in reason[0]:
+            # Claude Code keeps the entry it has; it may name another project or store.
+            return (
+                f"already registered with Claude Code {covers}, left as it is; to replace it, "
+                f"run `claude mcp remove memoryking -s {scope}` and then the command below"
+                f"{where}",
+                [shlex.join(add)],
+            )
         return (
             "`claude mcp add-json` refused"
             + (f" ({reason[0][:120]})" if reason else "")
@@ -481,7 +513,9 @@ def remove(args: Any, files: Files, home: Path, cwd: Path) -> int:
         for number, path in enumerate(paths):
             undo(path, semantic, "hooks", extra=number > 0)
     if args.host == "claude-code":
-        done.append("run `claude mcp remove memoryking` to unregister the bridge")
+        done.append(
+            f"run `claude mcp remove memoryking -s {claude_scope(args)}` to unregister the bridge"
+        )
     files.save_removal()
     prefix = "[dry run] " if args.dry_run else ""
     print("\n".join(prefix + line for line in done))

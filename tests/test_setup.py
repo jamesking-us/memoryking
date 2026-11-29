@@ -178,7 +178,7 @@ class SetupTests(unittest.TestCase):
         original = b'{ "theme": "dark",\n  "hooks": {"Stop": []} }\n'
         (claude / "settings.json").write_bytes(original)
         done = self.mk("setup", "claude-code", "--project", "demo")
-        self.assertIn("claude mcp add-json memoryking ", done.stdout)
+        self.assertIn("claude mcp add-json --scope user memoryking ", done.stdout)
         self.assertIn('"alwaysLoad": true', done.stdout)  # the host would otherwise defer the tools
         settings = json.loads((claude / "settings.json").read_text())
         commands = [
@@ -324,18 +324,19 @@ class SetupTests(unittest.TestCase):
         self.assertIn("deadline_exceeded", done.stderr)
         self.assertLess(time.monotonic() - started, 10)
 
-    def fake_claude(self, exit_code=0):
-        """A `claude` executable that records its arguments, first on PATH."""
-        bin_dir = self.home / f"bin{exit_code}"
+    def fake_claude(self, exit_code=0, message="the config file is locked"):
+        """A `claude` executable that records its arguments and directory, first on PATH."""
+        bin_dir = self.home / f"bin{exit_code}{len(message)}"
         bin_dir.mkdir()
-        record = self.home / f"claude-args{exit_code}.json"
+        record = self.home / f"claude-args{exit_code}{len(message)}.json"
         script = bin_dir / "claude"
         script.write_text(
             f"#!{sys.executable}\n"
-            "import json, sys\n"
+            "import json, os, sys\n"
             f"json.dump(sys.argv[1:], open({str(record)!r}, 'w'))\n"
+            f"open({str(record) + '.cwd'!r}, 'w').write(os.getcwd())\n"
             f"if {exit_code}:\n"
-            "    sys.stderr.write('server already exists\\n')\n"
+            f"    sys.stderr.write({message + chr(10)!r})\n"
             f"sys.exit({exit_code})\n"
         )
         script.chmod(0o755)
@@ -345,17 +346,35 @@ class SetupTests(unittest.TestCase):
         env, record = self.fake_claude()
         plain = self.mk("setup", "claude-code", "--project", "demo", env=env)
         self.assertFalse(record.exists())
-        self.assertIn("claude mcp add-json memoryking ", plain.stdout)
+        self.assertIn("claude mcp add-json --scope user memoryking ", plain.stdout)
         done = self.mk("setup", "claude-code", "--project", "demo", "--register", env=env)
         arguments = json.loads(record.read_text())
-        self.assertEqual(["mcp", "add-json", "memoryking"], arguments[:3])
-        entry = json.loads(arguments[3])
-        self.assertEqual(4, len(arguments))
+        # the hooks of this setup run in every folder, so the tools are registered for the user
+        self.assertEqual(["mcp", "add-json", "--scope", "user", "memoryking"], arguments[:5])
+        entry = json.loads(arguments[5])
+        self.assertEqual(6, len(arguments))
         self.assertEqual("stdio", entry["type"])
         self.assertIn("default-agent", entry["args"])
         self.assertEqual("lean", entry["args"][entry["args"].index("--profile") + 1])
-        self.assertIn("registered with `claude mcp add-json`", done.stdout)
+        self.assertIn("registered with `claude mcp add-json` for every folder you open", done.stdout)
+        self.assertIn("claude mcp remove memoryking -s user", done.stdout)
         self.assertNotIn("run the command below", done.stdout)
+
+    def test_register_for_one_directory_runs_there_with_the_local_scope(self):
+        env, record = self.fake_claude()
+        project = self.home / "work" / "app"
+        project.mkdir(parents=True)
+        one = ("--scope", "project", "--cwd", str(project))
+        done = self.mk("setup", "claude-code", "--project", "demo", *one, "--register", env=env)
+        arguments = json.loads(record.read_text())
+        self.assertEqual(["mcp", "add-json", "--scope", "local", "memoryking"], arguments[:5])
+        self.assertEqual(str(project.resolve()), Path(str(record) + ".cwd").read_text())
+        self.assertIn(f"for {project.resolve()}", done.stdout)
+        plain = self.mk("setup", "claude-code", "--project", "demo", *one, env=env)
+        self.assertIn(f"run the command below in {project.resolve()}", plain.stdout)
+        self.assertIn("claude mcp add-json --scope local memoryking ", plain.stdout)
+        removed = self.mk("setup", "claude-code", "--project", "demo", *one, "--remove", env=env)
+        self.assertIn("claude mcp remove memoryking -s local", removed.stdout)
 
     def test_register_dry_run_and_a_refusal_do_not_hide_the_command(self):
         env, record = self.fake_claude()
@@ -363,17 +382,24 @@ class SetupTests(unittest.TestCase):
             "setup", "claude-code", "--project", "demo", "--register", "--dry-run", env=env
         )
         self.assertFalse(record.exists())
-        self.assertIn("would run: claude mcp add-json memoryking ", dry.stdout)
+        self.assertIn("would run: claude mcp add-json --scope user memoryking ", dry.stdout)
         refusing, _ = self.fake_claude(exit_code=1)
         done = self.mk("setup", "claude-code", "--project", "demo", "--register", env=refusing)
-        self.assertIn("refused (server already exists)", done.stdout)
-        self.assertIn("claude mcp add-json memoryking ", done.stdout)
+        self.assertIn("refused (the config file is locked)", done.stdout)
+        existing, _ = self.fake_claude(
+            exit_code=1, message="MCP server memoryking already exists in user config"
+        )
+        again = self.mk("setup", "claude-code", "--project", "demo", "--register", env=existing)
+        self.assertIn("already registered with Claude Code for every folder you open", again.stdout)
+        self.assertIn("claude mcp remove memoryking -s user", again.stdout)
+        self.assertNotIn("refused", again.stdout)
+        self.assertIn("claude mcp add-json --scope user memoryking ", done.stdout)
 
     def test_register_without_claude_on_the_path_prints_the_command(self):
         env = {**self.env, "PATH": "/usr/bin:/bin"}
         done = self.mk("setup", "claude-code", "--project", "demo", "--register", env=env)
         self.assertIn("`claude` is not on your PATH", done.stdout)
-        self.assertIn("claude mcp add-json memoryking ", done.stdout)
+        self.assertIn("claude mcp add-json --scope user memoryking ", done.stdout)
 
     def test_generic_prints_the_command_and_json_and_writes_no_host_file(self):
         done = self.mk("setup", "generic", "--project", "demo")

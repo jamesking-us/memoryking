@@ -539,11 +539,11 @@ def run(args: Any) -> int:
     command += ["--profile", "lean"]
     for pair in args.binding:
         command += ["--binding", pair]
-    say["mcp"], printed = setup_host.register(args, files, home, command)
+    say["mcp"], printed = setup_host.register(args, files, home, command, cwd)
     if printed:
         # Windows PowerShell 5.1 drops the inner quotes of a JSON argument; print the command
         # as Command Prompt reads it (also what `--register` runs, with no shell at all).
-        add = ["claude", "mcp", "add-json", "memoryking", json.dumps(setup_host.mcp_entry(command))]
+        add = setup_host.claude_add(args, command)
         printed = [
             "In Command Prompt (or run setup again with --register to have it done):",
             subprocess.list2cmdline(add),
