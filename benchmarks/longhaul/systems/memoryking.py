@@ -29,6 +29,12 @@ repository's `tools/evidence_recall.py` does, and `context_for` asks for a brief
 paragraphs in order (the way the hooks store a session: one long record, not one per turn), at
 most the hooks' text limit; `tools/context_coverage.py --unit session` uses it.
 
+`ingest = "hooks"` records what the save hooks record of a session: the whole session as one
+observation (source `claude-session`, as `sessions` stores it) and the user's own turns as one
+observation of their own (source `user-claude`, the turns as `User: text` paragraphs, newest
+kept within the hooks' limit). `ingest = "hookturns"` records the user's turns one observation
+each instead; `tools/context_coverage.py --unit hooks` and `--unit hookturns` use them.
+
 The source-trust rules, held captures and the review queue are left as setup leaves them.
 """
 
@@ -359,6 +365,9 @@ class MemoryKing:
                     self._capture_turns(s, cred, ms)
                 elif self.ingest == "sessions":
                     self._capture_whole(s, cred, ms)
+                elif self.ingest in {"hooks", "hookturns"}:
+                    self._capture_whole(s, cred, ms, source="claude-session")
+                    self._capture_user(s, cred, ms, joined=self.ingest == "hooks")
                 else:
                     self._capture_session(s, cred, scratch)
                     if self.user_scope:
@@ -379,7 +388,7 @@ class MemoryKing:
         finally:
             hooks.time = real_time
             shutil.rmtree(scratch, ignore_errors=True)
-        if self.ingest not in {"turns", "sessions"}:
+        if self.ingest not in {"turns", "sessions", "hooks", "hookturns"}:
             # Keep the clock honest for the agent's daemon: close the fake-clock store first.
             self._stop_inprocess()
         seconds = time.perf_counter() - started
@@ -427,7 +436,49 @@ class MemoryKing:
                 project=s.scope.project,
             )
 
-    def _capture_whole(self, s: Session, cred: Path, ms: int) -> None:
+    def _capture_user(self, s: Session, cred: Path, ms: int, joined: bool) -> None:
+        """The user's own turns, as the save hooks record them (`host_hooks.user_turns`): one
+        observation of `User: text` paragraphs, a turn cut to `USER_TURN_EACH` characters and the
+        newest kept within `USER_TURN_CHARS`; or, when not `joined`, one observation per turn."""
+        safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)[:80]
+        turns = [
+            f"User: {t.text[: host_hooks.USER_TURN_EACH]}"
+            for t in s.turns
+            if t.role == "user" and t.text.strip()
+        ]
+        if not joined:
+            for i, turn in enumerate(turns):
+                hooks.capture(
+                    turn,
+                    source="user-claude",
+                    event=f"{safe}-{ms}-u{i}",
+                    observed_ms=ms + i,
+                    socket=self.socket,
+                    credential=cred,
+                    project=s.scope.project,
+                )
+            return
+        kept: list[str] = []
+        used = 0
+        for turn in reversed(turns):
+            if used + len(turn) > host_hooks.USER_TURN_CHARS and kept:
+                break
+            kept.append(turn)
+            used += len(turn) + 2
+        if kept:
+            hooks.capture(
+                "\n\n".join(reversed(kept)).strip(),
+                source="user-claude",
+                event=f"{safe}-{ms}-user",
+                observed_ms=ms,
+                socket=self.socket,
+                credential=cred,
+                project=s.scope.project,
+            )
+
+    def _capture_whole(
+        self, s: Session, cred: Path, ms: int, source: str = "longmemeval"
+    ) -> None:
         """The session as one observation: `role: text` paragraphs, as long as the hooks allow."""
         safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)[:80]
         text = "\n\n".join(f"{t.role}: {t.text}" for t in s.turns if t.text.strip())
@@ -438,7 +489,7 @@ class MemoryKing:
             return
         hooks.capture(
             text,
-            source="longmemeval",
+            source=source,
             event=f"{safe}-{ms}",
             observed_ms=ms,
             socket=self.socket,
@@ -646,9 +697,7 @@ class MemoryKing:
         return removed > 0
 
     def _contains(self, observation: str, marker: str, scope: Scope, cred: Path) -> bool:
-        _, token, project = hooks.connection(
-            socket=self.socket, credential=cred, project=scope.project
-        )
+        _, token, project = hooks.connection(socket=self.socket, credential=cred, project=scope.project)
         context = request(self.socket, token, "context", {"project": project})
         found = request(
             self.socket,

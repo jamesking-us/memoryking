@@ -357,12 +357,16 @@ class DenseCases:
         chosen = self.receipt(result)["diagnostics"]["selected"]
         return [names.get(item["reference"], "other") for item in chosen]
 
-    def test_a_long_record_ranks_below_a_short_statement_that_matches_nearly_as_well(self):
+    def test_a_short_statement_scoring_over_half_of_a_long_record_is_ranked_first(self):
         config, names = self.long_records()
-        # the best match is long and keeps its place; the second long record, which matched
-        # better than the short statement, now follows it; nothing is dropped
+        # the best match is long and keeps its place; the second long record, which scored
+        # better than the short statement but not twice as well, now follows it; nothing is dropped
         self.assertEqual(self.ranked_names(config, names)[:3], ["best", "short", "long"])
+        self.assertEqual(len(self.ranked_names(config, names)), 4)
         with patch.object(retrieval_module, "LONG_RECORD_SHARE_PPM", 1_000_000):
+            self.assertEqual(self.ranked_names(config, names)[:3], ["best", "long", "short"])
+        # where most candidates are long (whole sessions as records) nothing is changed
+        with patch.object(retrieval_module, "LONG_RECORD_SHORT_PPM", 900_000):
             self.assertEqual(self.ranked_names(config, names)[:3], ["best", "long", "short"])
         # a briefing that names a count is ranked as before
         self.assertEqual(self.ranked_names(config, names, top_k=3), ["best", "long", "short"])
@@ -384,6 +388,8 @@ class DenseCases:
                 "over_bytes": retrieval_module.LONG_RECORD_BYTES,
                 "share_ppm": retrieval_module.LONG_RECORD_SHARE_PPM,
                 "kept": retrieval_module.LONG_RECORD_KEEP,
+                "needs_short_ppm": retrieval_module.LONG_RECORD_SHORT_PPM,
+                "short_ppm": 1_000_000,
                 "lowered": 0,
             },
         )
