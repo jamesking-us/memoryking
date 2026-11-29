@@ -14,7 +14,7 @@ The authority for the publishing commands is the section "Publishing a release" 
 - Nothing is published by a hosted workflow. Every step runs locally.
 - A version that has been uploaded to PyPI cannot be replaced. If anything is wrong after the upload, fix it in a new version.
 - Report each step as done, failed or not attempted. Do not call a release finished while a step is open.
-- The owner types or pipes every login and every consent: the PyPI token, the registry login, and cosign's question about Sigstore's terms and the permanent public record. A session never passes `--yes` or a token on their behalf.
+- The owner types or pipes every login and every consent: the registry login, and cosign's question about Sigstore's terms and the permanent public record. A session never passes `--yes` or a token on their behalf. The one exception is the PyPI token when the owner has put it in the environment variable `PYPI_API_TOKEN` on their machine (part B, step 1).
 
 ## Who can do what
 
@@ -52,7 +52,11 @@ Check out the tag, create the contributor environment, and run `python tools/bui
 
 **On Windows, build inside WSL2,** from a fresh clone made with `git -c core.autocrlf=false clone` and checked out at the tag, as an ordinary user. A build on Windows itself holds the same code but differs byte for byte, because the package metadata gets Windows line endings. For 0.2.0 the WSL2 build matched the Linux hashes exactly, and those are the files to upload.
 
-1. **PyPI.** From a throwaway environment that has `twine`: `twine upload dist/memoryking-X.Y.Z*`. The owner runs it and types `__token__` and the token when no token is configured on the machine. Then compare the hashes at `https://pypi.org/pypi/memoryking/X.Y.Z/json` with `SHA256SUMS`.
+1. **PyPI.** From a throwaway environment that has `twine`: `twine upload dist/memoryking-X.Y.Z*`.
+   - **When `PYPI_API_TOKEN` is set** in the owner's environment, the owner has chosen to let the session run the upload. Check that it is set by its length only, never print it, and ask the owner before uploading, since an upload is permanent. Twine does not read that name, so map it in the same command: in PowerShell, `$env:TWINE_USERNAME='__token__'; $env:TWINE_PASSWORD=$env:PYPI_API_TOKEN; python -m twine upload --non-interactive <wheel> <sdist>`.
+   - **Otherwise** the owner runs it and types `__token__` and the token.
+
+   Then compare the hashes at `https://pypi.org/pypi/memoryking/X.Y.Z/json` with `SHA256SUMS`.
 2. **Image.** `python tools/image_rehearsal.py --output tmp/image-X.Y.Z.json` builds the local-daemon image and proves it starts. Log in to the registry (with the GitHub CLI logged in with `write:packages`, `gh auth token | docker login ghcr.io -u <owner> --password-stdin` works; the owner runs it). Tag and push the image (`docker tag memoryking:local ghcr.io/jamesking-us/memoryking:X.Y.Z`, `docker push ...`) and note the digest that `docker push` prints. That digest is the one to sign and publish. The first time a package is pushed it starts private and must be made public in its settings on GitHub; check with an anonymous pull.
 3. **Signature.** `cosign sign ghcr.io/jamesking-us/memoryking@sha256:<digest>`. Keyless signing opens a browser or, from an agent's terminal, prints a URL and a device code; the owner signs in, and answers cosign's question about the terms and the permanent record. On Windows, `winget install --id Sigstore.Cosign` installs the program as `cosign-windows-amd64`. Then run the `cosign verify` command from `docs/deployment.md` against the digest and see it pass.
 4. **GitHub release** for the tag. Notes: the version's changelog section, then the install command, the image digest and the `cosign verify` line. Attach `SHA256SUMS`, `RELEASE.json`, the wheel and the sdist. Mark it as a pre-release only when the version is one.
