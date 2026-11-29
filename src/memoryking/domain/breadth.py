@@ -1,6 +1,6 @@
 """Questions that ask for a count or a total, which are answered by many records, not one.
 
-"How many pieces of jewelry did I acquire in the last two months?" is answered by a few short
+"How many plants did I repot over the spring?" is answered by a few short
 statements from different sessions, none of them the best match for the question. A text briefing
 for such a question spends its budget on breadth: a long record is first quoted briefly, so more
 records, and more sessions, fit before any is widened.

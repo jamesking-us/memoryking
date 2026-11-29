@@ -15,7 +15,7 @@ from memoryking.domain.breadth import wants_breadth
 class WordingTests(unittest.TestCase):
     def test_a_count_or_a_total_asks_for_breadth(self):
         for question in (
-            "How many pieces of jewelry did I acquire in the last two months?",
+            "How many plants did I repot over the spring?",
             "how many projects have I led",
             "What is the total number of books I read?",
             "How much did I spend on gifts in total?",
