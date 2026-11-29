@@ -423,6 +423,8 @@ T6-6. The record of a run states the SHA-256 of the sorted ids of its draw (`dra
 - **Exclusions.** Only harness faults, each listed with what was found and what was done; no question is asked twice. Nothing is excluded for a poor result, and the result is recorded whatever it is.
 - **Expected duration.** About three hours of ingest and indexing, then the calls.
 
+**Record of this stage:** [2026-11-29-t6b-29d9224.md](results/2026-11-29-t6b-29d9224.md).
+
 ## Analysis, fixed before any real run
 
 - **Primary:** `memoryking` against each other arm, per track, paired by task. A task's outcome in an arm is its pass rate over its repetitions; the comparison is an exact two-sided sign test (the exact McNemar test) on the tasks where the two arms differ, ties dropped, so repetitions of one task never count as independent tasks. Wilson 95% intervals for every pass rate (the intervals treat runs as independent and are too narrow when there are repetitions; say so). Holm correction across the comparisons of one track.
