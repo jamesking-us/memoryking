@@ -90,6 +90,12 @@ FURTHER_BYTES = 700  # longest of them
 FURTHER_SHARE = 0.5  # share of the best passage's score from which another passage is quoted
 TEXT_FIRST_BYTES = 600  # first allocation of a long record there, widened with what is left
 BREADTH_FIRST_BYTES = 300  # the same for a question that asks for a count (see domain.breadth)
+# A text briefing that names no count lowers the fused score of a record longer than this many
+# bytes to this share of itself, so a short statement that matches nearly as well comes before it;
+# the best-ranked record keeps its score. Set by measurement (docs/reference.md, Context coverage).
+LONG_RECORD_BYTES = 600
+LONG_RECORD_SHARE_PPM = 500_000
+LONG_RECORD_KEEP = 1
 NEIGHBOURS = 2  # turns on each side of a shown result that may fill what is left of a budget
 RERANK_WINDOW = 16  # fused candidates the cross-encoder reorders
 FILL_LIMIT = 32  # items a text briefing may hold when the caller names no count (the maximum)
@@ -1014,6 +1020,31 @@ class Retrieval:
         )
 
     @staticmethod
+    def _lower_long(
+        ranked: list[tuple[int, str, list[dict[str, Any]]]],
+    ) -> tuple[list[tuple[int, str, list[dict[str, Any]]]], int]:
+        """Fused score of each observation of more than `LONG_RECORD_BYTES`, except the best
+        `LONG_RECORD_KEEP` of the list, taken to `LONG_RECORD_SHARE_PPM` of itself.
+
+        A long record, such as a long answer of an assistant, matches a question by its topic
+        and tends to stand above the short statements that hold the facts a count or an ordering
+        needs, which then fall beyond what a budget holds. The order is only changed here: nothing
+        is dropped, an accepted claim and a short record keep their score, and the first record
+        of the list keeps its place, so the one long record that answers a question stays first."""
+        lowered = 0
+        out = ranked[:LONG_RECORD_KEEP]
+        for score, reference, group in ranked[LONG_RECORD_KEEP:]:
+            if (
+                len(group) == 1
+                and group[0]["authority"] == "observed_episode"
+                and group[0].get("source_bytes", 0) > LONG_RECORD_BYTES
+            ):
+                score = score * LONG_RECORD_SHARE_PPM // 1_000_000
+                lowered += 1
+            out.append((score, reference, group))
+        return out, lowered
+
+    @staticmethod
     def tier_sizes(count: int) -> list[int]:
         """How many of the rarest terms each conjunction keeps: all of them, then fewer.
 
@@ -1627,6 +1658,17 @@ class Retrieval:
                 (fused(score, reference), reference, group) for score, reference, group in ranked
             ]
             ranked.sort(key=rank_key)
+            if args.get("format") == "text" and args.get("top_k") is None:
+                ranked, lowered = self._lower_long(ranked)
+                ranked.sort(key=rank_key)
+                prior = {
+                    "over_bytes": LONG_RECORD_BYTES,
+                    "share_ppm": LONG_RECORD_SHARE_PPM,
+                    "kept": LONG_RECORD_KEEP,
+                    "lowered": lowered,
+                }
+            else:
+                prior = None
         time_trace, ranked = self._time_boost(understanding, window, ranked, observed, rank_key)
         historical = "recorded_position" in args or "valid_ms" in args
         salience_trace: dict[str, Any] = {"stage": "salience_v1"}
@@ -1812,6 +1854,8 @@ class Retrieval:
             )
             trace[-1]["metric"] = fusion["name"]
             trace[-1]["fusion"] = {k: v for k, v in fusion.items() if k != "name"}
+            if prior is not None:
+                trace[-1]["long_record_prior"] = prior
         # The rank stage stays last among the fixed stages; salience and the reranker
         # sit before it, in the order they ran.
         trace.insert(len(trace) - 1, time_trace)

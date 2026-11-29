@@ -309,6 +309,90 @@ class DenseCases:
         self.assertEqual(first["guidance"], again["guidance"])
         self.assertEqual(first["guidance"][0]["reference"], self.obs["observation"])
 
+    def long_records(self):
+        """Four records whose similarity to the query is 1.0 (long), 0.9 (long), 0.8 (short)
+        and 0.6 (short), none sharing a word with it, embedded with those vectors."""
+
+        def capture(name, text):
+            return self.store.capture(
+                self.owner,
+                self.ns,
+                name,
+                {
+                    "version": 1,
+                    "project": "p",
+                    "source": "fixture",
+                    "source_event": name,
+                    "text": text,
+                    "readers": None,
+                    "classification": "internal",
+                    "observed_at_ms": 1,
+                },
+            )["observation"]
+
+        ids = {
+            "best": capture("best", "Quarterly review notes. " * 40),
+            "long": capture("long", "Background reading notes. " * 40),
+            "short": capture("short", "A short statement about the review."),
+            "far": capture("far", "Something else entirely."),
+        }
+        vectors = {
+            ids["best"]: [1000000],
+            ids["long"]: [900000, 435890],
+            ids["short"]: [800000, 600000],
+            ids["far"]: [600000, 800000],
+            self.obs["observation"]: [0, 0, 1000000],
+        }
+        config = self.configure()
+        for _ in range(16):
+            job = self.claim_e(config)
+            if job["job"] is None:
+                break
+            self.complete_e(job, vector=(vectors[job["observation"]] + [0] * 384)[:384])
+        return config, {v: k for k, v in ids.items()}
+
+    def ranked_names(self, config, names, **extra):
+        """What a text briefing selected, best first (the receipt lists it in rank order)."""
+        result = self.run_r(args=self.dense_args(config, format="text", **extra))
+        chosen = self.receipt(result)["diagnostics"]["selected"]
+        return [names.get(item["reference"], "other") for item in chosen]
+
+    def test_a_long_record_ranks_below_a_short_statement_that_matches_nearly_as_well(self):
+        config, names = self.long_records()
+        # the best match is long and keeps its place; the second long record, which matched
+        # better than the short statement, now follows it; nothing is dropped
+        self.assertEqual(self.ranked_names(config, names)[:3], ["best", "short", "long"])
+        with patch.object(retrieval_module, "LONG_RECORD_SHARE_PPM", 1_000_000):
+            self.assertEqual(self.ranked_names(config, names)[:3], ["best", "long", "short"])
+        # a briefing that names a count is ranked as before
+        self.assertEqual(self.ranked_names(config, names, top_k=3), ["best", "long", "short"])
+
+    def test_the_long_record_rule_is_named_in_the_receipt_and_a_named_count_leaves_it_off(self):
+        config = self.configure()
+        self.drain(config)
+
+        def stage(result):
+            trace = self.receipt(result)["diagnostics"]["trace"]
+            return next(
+                s for s in trace if s.get("metric") == retrieval_module.DEFAULT_FUSION["name"]
+            )
+
+        text = stage(self.run_r(args=self.dense_args(config, format="text")))
+        self.assertEqual(
+            text["long_record_prior"],
+            {
+                "over_bytes": retrieval_module.LONG_RECORD_BYTES,
+                "share_ppm": retrieval_module.LONG_RECORD_SHARE_PPM,
+                "kept": retrieval_module.LONG_RECORD_KEEP,
+                "lowered": 0,
+            },
+        )
+        self.assertNotIn(
+            "long_record_prior",
+            stage(self.run_r(args=self.dense_args(config, format="text", top_k=3))),
+        )
+        self.assertNotIn("long_record_prior", stage(self.run_r(args=self.dense_args(config))))
+
     def test_a_long_capture_is_embedded_passage_by_passage_and_found_by_a_late_one(self):
         with patch("memoryking.adapters.embedding_store.EMBED_PASSAGES", True):
             self.passage_by_passage()
