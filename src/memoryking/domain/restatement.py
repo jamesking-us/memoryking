@@ -20,9 +20,11 @@ repeated inside other chatter is not a change, and a marker in one sentence says
 fact in another.
 
 `restated`: no marker is needed when both notes are one sentence of the shape `<subject> is
-<value>` (`is`, `are`, `was`, `equals`, `uses`, `to`) with the same subject (at least two content
-words, all equal) and values that differ on both sides: "The importer timeout is 60 seconds" and
-"The importer timeout is 30 seconds". A subject of one word is too general to call a restatement.
+<value>` (`is`, `are`, `equals`, `uses`) with the same subject (at least two content words, all
+equal) and values that differ on both sides and are of one kind: a single word each, or sharing a
+word such as the unit. "The importer timeout is 60 seconds" and "The importer timeout is 30
+seconds". A subject of one word is too general to call a restatement, and "the delimiter is a
+pipe" and "the delimiter is discussed in the weekly sync" are two statements, not two values.
 
 Content words are the words that are neither function words (`lexicon.STOP`) nor words that only
 say a note is a change (`now`, `correction`, `reminder`, ...). Notes that only add, repeat, name
@@ -73,7 +75,7 @@ _MARKER_WORDS = frozenset(
     "switched switching switch moved migrated changed changes changing change scratch wrong mistake forward "
     "today reminder note fyi remember".split()
 )
-_VERB = frozenset({"is", "are", "was", "were", "equals", "=", "uses", "use", "to"})
+_VERB = frozenset({"is", "are", "equals", "uses", "use"})  # the verbs of a `restated` note
 _SENTENCE_END = re.compile(r"[.!?]+(?:\s+|$)")
 
 
@@ -168,9 +170,12 @@ def replaces(older: str, newer: str) -> str | None:
     if _sentences(older) == 1 and _sentences(newer) == 1:
         left, right = _frame(older), _frame(newer)
         if left and right and len(left[0]) >= 2 and left[0] == right[0]:
-            if left[1] - right[1] and right[1] - left[1]:
-                if len(left[1]) <= MAX_VALUE_WORDS and len(right[1]) <= MAX_VALUE_WORDS:
-                    return RESTATED
+            a, b = left[1], right[1]
+            # Two values: one word each (a pipe, a tilde) or a shared unit (60 seconds, 30 seconds).
+            # Predicates that share nothing are two statements about one subject, not two values.
+            same_kind = (len(a) == 1 and len(b) == 1) or bool(a & b)
+            if a - b and b - a and same_kind and max(len(a), len(b)) <= MAX_VALUE_WORDS:
+                return RESTATED
     return None
 
 

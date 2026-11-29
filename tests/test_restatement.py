@@ -87,6 +87,20 @@ class RestatementRuleTests(unittest.TestCase):
             )
         )
 
+    def test_two_statements_about_one_subject_are_not_two_values(self):
+        self.assertIsNone(
+            replaces(
+                "Orders export: the column delimiter is a pipe, settled in the call.",
+                "The orders export column delimiter is discussed in the weekly sync.",
+            )
+        )
+        self.assertEqual(
+            RESTATED,
+            replaces(
+                "The orders export delimiter is a pipe.", "The orders export delimiter is a tilde."
+            ),
+        )
+
     def test_a_correction_inside_longer_chatter_replaces_the_statement_it_corrects(self):
         self.assertEqual(
             MARKED,

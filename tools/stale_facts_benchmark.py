@@ -308,7 +308,7 @@ def score(case: dict[str, Any], guidance: list[dict[str, Any]]) -> dict[str, Any
     first_current = current[0] if current else None
     first_stale = stale[0] if stale else None
     later = items[stale[0] - 1].get("may_be_replaced_by") if stale else None
-    refs = {items[n - 1]["reference"] for n in current}
+    refs = {items[n - 1].get("reference") for n in current}
     return {
         "stale_labelled": bool(later),
         "label_correct": bool(later) and any(r in refs for r in later["references"]),
