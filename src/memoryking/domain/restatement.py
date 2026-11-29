@@ -116,11 +116,33 @@ def _frame(text: str) -> tuple[frozenset[str], frozenset[str]] | None:
 _SPLIT = re.compile(r"(?i)\b(?:is|are|was|were|equals|uses?|to)\b|[:=]")
 
 
-def _value(sentence: str) -> frozenset[str]:
-    """The content words of one sentence after its last verb, colon or equals sign (none without
-    one, because then nothing says which word is a value)."""
-    found = list(_SPLIT.finditer(sentence))
-    return _content(sentence[found[-1].end() :]) if found else frozenset()
+@lru_cache(maxsize=512)
+def _statements(text: str) -> tuple[tuple[str, frozenset[str], frozenset[str], bool], ...]:
+    """The sentences of a note that can be restated: (sentence, content words, value words, names
+    an old value), each of at most `MAX_WORDS` and at least `MIN_WORDS` content words."""
+    found = []
+    for part in _parts(text):
+        content = _content(part)
+        if MIN_WORDS <= len(content) <= MAX_WORDS:
+            split = list(_SPLIT.finditer(part))
+            value = _content(part[split[-1].end() :]) if split else frozenset()
+            found.append((part, content, value, bool(_NAMES_OLD.search(part))))
+    return tuple(found)
+
+
+@lru_cache(maxsize=512)
+def _changes(text: str) -> tuple[tuple[frozenset[str], bool], ...]:
+    """The sentences of a note that mark themselves as a change: (content words, names what it
+    replaces). A sentence of nothing but the marker (`Correction.`) is read with the one after."""
+    parts = _parts(text)
+    found = []
+    for index, part in enumerate(parts):
+        if _MARKER.search(part):
+            content = _content(part)
+            if len(content) < 2 and index + 1 < len(parts):
+                content = content | _content(parts[index + 1])
+            found.append((content, bool(_NAMES_OLD.search(part))))
+    return tuple(found)
 
 
 def _marked(older: str, newer: str) -> bool:
@@ -130,28 +152,18 @@ def _marked(older: str, newer: str) -> bool:
     replace a note about that file), and the comparison is sentence to sentence, so that the same
     statement repeated inside other chatter is not a change. What the later sentence leaves out is
     at most one word and lies after the earlier sentence's verb (its value, not its subject: `the
-    refunds export` against `the customer export` is another thing). A sentence of nothing but the
-    marker (`Correction.`) is read with the one after it."""
-    before = [
-        (p, c) for p in _parts(older) if len(c := _content(p)) >= MIN_WORDS and len(c) <= MAX_WORDS
-    ]
-    parts = _parts(newer)
-    for index, part in enumerate(parts):
-        if not _MARKER.search(part):
-            continue
-        content = _content(part)
-        if len(content) < 2 and index + 1 < len(parts):
-            content = content | _content(parts[index + 1])
-        names = _NAMES_OLD.search(part) and not any(
-            _NAMES_OLD.search(p) and len(c & content) >= 2 for p, c in before
-        )  # a later sentence that names what it replaces, which the earlier note does not
-        for sentence, old in before:
+    refunds export` against `the customer export` is another thing)."""
+    before = _statements(older)
+    for content, says in _changes(newer):
+        # A later sentence that names what it replaces, which the earlier note does not.
+        names = says and not any(named and len(c & content) >= 2 for _, c, _, named in before)
+        for _, old, value, _ in before:
             dropped = old - content
             if len(old & content) < 2 or not content - old or len(dropped) > MAX_DROPPED:
                 continue
             # The later sentence either names the old value ("from 60 to 30", "not 60": then a
             # word it leaves out is incidental) or leaves out exactly that value.
-            if names or (dropped and dropped <= _value(sentence)):
+            if names or (dropped and dropped <= value):
                 return True
     return False
 
