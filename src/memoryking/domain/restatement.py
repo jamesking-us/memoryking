@@ -130,8 +130,21 @@ def _statements(text: str) -> tuple[tuple[str, frozenset[str], frozenset[str], b
     return tuple(found)
 
 
+# A scope named before the verb ("in staging the importer timeout is now 30"): a narrower thing.
+_SCOPE = re.compile(
+    r"(?i)^\W*(?:\w+\s*:\s*)?(?:only\s+)?(?:in|on|for|under|within|at)\s+(?:the\s+|a\s+|an\s+)?(\w+)"
+)
+_BEFORE_VERB = re.compile(r"(?i)\b(?:is|are|was|were|equals|uses?)\b")
+
+
+def _scopes(part: str) -> frozenset[str]:
+    head = _BEFORE_VERB.split(part, maxsplit=1)[0]
+    found = _SCOPE.match(head)
+    return frozenset({found.group(1).casefold()} - STOP) if found else frozenset()
+
+
 @lru_cache(maxsize=512)
-def _changes(text: str) -> tuple[tuple[frozenset[str], bool], ...]:
+def _changes(text: str) -> tuple[tuple[frozenset[str], bool, frozenset[str]], ...]:
     """The sentences of a note that mark themselves as a change: (content words, names what it
     replaces). A sentence of nothing but the marker (`Correction.`) is read with the one after."""
     parts = _parts(text)
@@ -141,7 +154,7 @@ def _changes(text: str) -> tuple[tuple[frozenset[str], bool], ...]:
             content = _content(part)
             if len(content) < 2 and index + 1 < len(parts):
                 content = content | _content(parts[index + 1])
-            found.append((content, bool(_NAMES_OLD.search(part))))
+            found.append((content, bool(_NAMES_OLD.search(part)), _scopes(part)))
     return tuple(found)
 
 
@@ -154,11 +167,13 @@ def _marked(older: str, newer: str) -> bool:
     at most one word and lies after the earlier sentence's verb (its value, not its subject: `the
     refunds export` against `the customer export` is another thing)."""
     before = _statements(older)
-    for content, says in _changes(newer):
+    for content, says, scopes in _changes(newer):
         # A later sentence that names what it replaces, which the earlier note does not.
         names = says and not any(named and len(c & content) >= 2 for _, c, _, named in before)
         for _, old, value, _ in before:
             dropped = old - content
+            if scopes - old:
+                continue  # it names a scope the earlier sentence lacks: a narrower thing
             if len(old & content) < 2 or not content - old or len(dropped) > MAX_DROPPED:
                 continue
             # The later sentence either names the old value ("from 60 to 30", "not 60": then a

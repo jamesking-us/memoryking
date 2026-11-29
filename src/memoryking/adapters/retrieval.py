@@ -62,6 +62,7 @@ from memoryking.domain.lexicon import score as bm25
 from memoryking.domain.local import Decision, LocalError, Released, is_user_project
 from memoryking.domain.passages import EXCERPT_BYTES, split
 from memoryking.domain.passages import excerpt as quote
+from memoryking.domain.provenance import is_third_party
 from memoryking.domain.restatement import WINDOW as RESTATEMENT_WINDOW
 from memoryking.domain.restatement import later_first
 from memoryking.domain.selectors import bindings
@@ -2021,6 +2022,7 @@ class Retrieval:
                 and item.get("excerpt_start_byte") == 0
                 and item.get("source_bytes") == len(item["text"].encode())
                 and item.get("selection_reason") != "neighbouring_turn"
+                and not is_third_party(item.get("source"))
                 and reference in positions
             ):
                 notes.append(

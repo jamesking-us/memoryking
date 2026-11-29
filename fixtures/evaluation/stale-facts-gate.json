@@ -1,5 +1,5 @@
 {
-  "measured": "90 cases (10 per variant) in `overall`, top 8, ranking lexical-v2, with a later note that states an earlier one again with another value listed before it and the earlier one labelled `may_be_replaced_by` (identical on repeated runs): current_returned 1.0 everywhere; current_first 0.8889 overall (capture 0.8: marked, plain, chatty and repeated 1.0, terse 0.0; memory_file 1.0; claim 1.0); stale_first 0.1111 overall. Before that rule (commit 51e395e) current_first was 0.5556 overall and capture 0.2. Written after the rule was fixed and reported apart from `overall`: four further correction wordings (changed_to, no_longer, actually, switched; 40 cases, current_first 1.0, before the rule 0.0) and five newer notes that correct nothing (compatible, adds_detail, other_entity, scoped: the older statement stays first and unlabelled in every case; scoped_marked, an update worded like a correction about one environment, is labelled in every case, which is the rule's known false link). Thresholds sit a few cases below the measurement and record what the code achieves, not what it should: a correction that shares only one word with the fact (terse) is still not linked.",
+  "measured": "90 cases (10 per variant) in `overall`, top 8, ranking lexical-v2, with a later note that states an earlier one again with another value listed before it and the earlier one labelled `may_be_replaced_by` (identical on repeated runs): current_returned 1.0 everywhere; current_first 0.8889 overall (capture 0.8: marked, plain, chatty and repeated 1.0, terse 0.0; memory_file 1.0; claim 1.0); stale_first 0.1111 overall. Before that rule (commit 51e395e) current_first was 0.5556 overall and capture 0.2. Written after the rule was fixed and reported apart from `overall`: four further correction wordings (changed_to, no_longer, actually, switched; 40 cases, current_first 1.0, before the rule 0.0) and five newer notes that correct nothing (compatible, adds_detail, other_entity, scoped, scoped_marked, an update worded like a correction about one environment named before the subject: the older statement stays first and unlabelled in every case; the scope rule was added after scoped_marked was seen to fail, so that variant is not a held-out result). Thresholds sit a few cases below the measurement and record what the code achieves, not what it should: a correction that shares only one word with the fact (terse) is still not linked.",
   "minimum": {
     "overall": {
       "current_returned_rate": 0.95,
@@ -48,6 +48,9 @@
     },
     "not_a_correction/scoped": {
       "old_first_rate": 0.9
+    },
+    "not_a_correction/scoped_marked": {
+      "old_first_rate": 0.9
     }
   },
   "maximum": {
@@ -70,6 +73,9 @@
       "wrong_label_rate": 0.1
     },
     "not_a_correction/scoped": {
+      "wrong_label_rate": 0.1
+    },
+    "not_a_correction/scoped_marked": {
       "wrong_label_rate": 0.1
     }
   }

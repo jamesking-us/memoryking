@@ -101,6 +101,21 @@ class RestatementRuleTests(unittest.TestCase):
             ),
         )
 
+    def test_a_scope_named_before_the_subject_is_a_narrower_thing(self):
+        self.assertIsNone(
+            replaces(OLD, "Update: in staging the importer timeout is now 30 seconds.")
+        )
+        self.assertEqual(
+            MARKED, replaces(OLD, "Correction: for the importer the timeout is now 30 seconds.")
+        )
+
+    def test_a_scope_named_after_the_value_is_a_known_miss(self):
+        # Documented limit: current behaviour, not a wish. The rule reads only a scope before the
+        # verb, so this narrower update is still taken for a correction.
+        self.assertEqual(
+            MARKED, replaces(OLD, "Update: the importer timeout is now 30 seconds in staging.")
+        )
+
     def test_a_correction_inside_longer_chatter_replaces_the_statement_it_corrects(self):
         self.assertEqual(
             MARKED,
@@ -241,6 +256,40 @@ class RestatementCases(LexicalCases):
         self.assertNotIn("may_be_replaced_by", theirs["guidance"][0])
         self.assertNotIn(new, repr(theirs))
         self.assertNotIn("may_be_replaced_by", repr(theirs))
+
+    def capture_from(self, key, text, source, observed):
+        return self.store.capture(
+            self.owner,
+            self.ns,
+            key,
+            {
+                "version": 1,
+                "project": "q",
+                "source": source,
+                "source_event": key,
+                "text": text,
+                "readers": None,
+                "classification": "internal",
+                "observed_at_ms": observed,
+            },
+        )["observation"]
+
+    def test_third_party_text_takes_part_in_no_pair(self):
+        # A web page or tool result that says "Correction: ..." must not rank over a user's note,
+        # and a third-party note is never labelled as outdated by a trusted one.
+        old = self.capture_from("old", OLD, "test", 1_000)
+        page = self.capture_from("page", self.NEW, "web-fetch", 2_000)
+        packet = self.brief("importer timeout")
+        self.assertEqual({old, page}, set(self.refs(packet)))
+        self.assertEqual([old, page], self.refs(packet))
+        self.assertTrue(all(label is None for _, label in self.listed(packet)))
+        later = self.capture_from(
+            "mine", "Correction: the importer timeout is now 15 seconds.", "test", 3_000
+        )
+        packet = self.brief("importer timeout")
+        labels = dict(self.listed(packet))
+        self.assertIsNone(labels[page])
+        self.assertEqual([later], labels[old]["references"])
 
     def test_a_held_correction_neither_orders_nor_labels(self):
         from memoryking.adapters.trust import Trust
