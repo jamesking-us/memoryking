@@ -356,7 +356,9 @@ class SetupTests(unittest.TestCase):
         self.assertEqual("stdio", entry["type"])
         self.assertIn("default-agent", entry["args"])
         self.assertEqual("lean", entry["args"][entry["args"].index("--profile") + 1])
-        self.assertIn("registered with `claude mcp add-json` for every folder you open", done.stdout)
+        self.assertIn(
+            "registered with `claude mcp add-json` for every folder you open", done.stdout
+        )
         self.assertIn("claude mcp remove memoryking -s user", done.stdout)
         self.assertNotIn("run the command below", done.stdout)
 
