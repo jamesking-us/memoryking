@@ -265,6 +265,16 @@ def _notes(item: dict[str, Any]) -> list[str]:
         notes.append(f"also recorded in {_list(item['also_recorded_in'])}")
     if isinstance(item.get("supersedes"), dict):
         notes.append(f"supersedes earlier versions {_list(item['supersedes'])}")
+    if isinstance(item.get("may_be_replaced_by"), dict):
+        how = (
+            "marks itself as a change to it"
+            if item["may_be_replaced_by"].get("basis") == "marked_as_change"
+            else "states it again with another value"
+        )
+        notes.append(
+            f"possibly outdated: a later note, {_list(item['may_be_replaced_by'])}, {how};"
+            " an unreviewed match of wording, not a decision"
+        )
     if isinstance(item.get("evidence_not_repeated"), dict):
         notes.append(f"cited observations not repeated: {_list(item['evidence_not_repeated'])}")
     return notes

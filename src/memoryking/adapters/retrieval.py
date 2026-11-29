@@ -62,6 +62,8 @@ from memoryking.domain.lexicon import score as bm25
 from memoryking.domain.local import Decision, LocalError, Released, is_user_project
 from memoryking.domain.passages import EXCERPT_BYTES, split
 from memoryking.domain.passages import excerpt as quote
+from memoryking.domain.restatement import WINDOW as RESTATEMENT_WINDOW
+from memoryking.domain.restatement import later_first
 from memoryking.domain.selectors import bindings
 from memoryking.domain.timeexpr import Understanding, in_ranges, resolve
 
@@ -1802,6 +1804,7 @@ class Retrieval:
             "evidence_not_repeated": 0,
             "below_floor": 0,
             "diversified": 0,
+            "may_be_replaced": 0,
         }
         if floor:
             # A caller that wants only what clearly matches (the prompt-time hook) names how
@@ -1959,6 +1962,7 @@ class Retrieval:
         matched = len(entries)
         entries = self._diversify(entries, count)
         entries = self._spread(entries, need, count)
+        entries = self._later_first(entries, positions, count, link, every)
         chosen = entries[offset:need]
         # Only a briefing that asked for no particular count, page, exact match, file or floor.
         if args is not None and args.get("format") == "text" and not floor and not offset:
@@ -1993,6 +1997,56 @@ class Retrieval:
         }
         self._label(who["tenant"], chosen)
         return [group for _, _, group in chosen], count, collapsed, matched
+
+    @staticmethod
+    def _later_first(
+        entries: list[tuple[int, str, list[dict[str, Any]]]],
+        positions: dict[str, int],
+        count: dict[str, int],
+        link: Callable[[dict[str, Any], str, list[str]], None],
+        every: dict[int, list[str]],
+    ) -> list[tuple[int, str, list[dict[str, Any]]]]:
+        """5. a later note that states a short earlier note again with another value (see
+        `domain.restatement`) is listed before it, and the earlier one says it may be outdated.
+        Both records are ones this reader may see (every entry was authorized before ranking);
+        nothing is hidden or dropped, and the label is a wording match, not a decision. The same
+        entries are compared whatever the page, so every page of one query has the same order,
+        and each record of a pair is a dependency of the other when either is shown."""
+        notes = []
+        for _, reference, group in entries[:RESTATEMENT_WINDOW]:
+            item = group[0]
+            if (
+                len(group) == 1
+                and item["authority"] == "observed_episode"
+                and item.get("excerpt_start_byte") == 0
+                and item.get("source_bytes") == len(item["text"].encode())
+                and item.get("selection_reason") != "neighbouring_turn"
+                and reference in positions
+            ):
+                notes.append(
+                    (
+                        reference,
+                        item["text"],
+                        item["observed_at_ms"],
+                        positions[reference],
+                        item.get("scope", "project"),
+                    )
+                )
+        if len(notes) < 2:
+            return entries
+        order, replaced = later_first(notes)
+        if not replaced:
+            return entries
+        by_reference = {e[1]: e for e in entries}
+        for reference, (later, basis) in replaced.items():
+            item = by_reference[reference][2][0]
+            link(item, "may_be_replaced_by", [later])
+            item["may_be_replaced_by"].update(basis=basis, review="unreviewed")
+            every.setdefault(id(by_reference[later][2][0]), []).append(reference)
+            count["may_be_replaced"] += 1
+        moved = iter(order)
+        listed = set(order)
+        return [by_reference[next(moved)] if e[1] in listed else e for e in entries]
 
     @staticmethod
     def _newest_revision_first(by_id: dict[str, dict[str, Any]], group_ids: set[str]) -> list[str]:
