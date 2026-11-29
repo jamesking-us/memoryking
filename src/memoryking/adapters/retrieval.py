@@ -33,6 +33,7 @@ from memoryking.application.store_core import StoreCore, Visibility
 from memoryking.contracts.canonical import canonical_bytes, canonical_hash
 from memoryking.domain.anchors import KINDS as ANCHOR_KINDS
 from memoryking.domain.anchors import anchors_in
+from memoryking.domain.breadth import wants_breadth
 from memoryking.domain.briefing import (
     COMPILER,
     CONFIGURATION,
@@ -88,6 +89,7 @@ FURTHER_COUNT = 3  # further passages of one long record a text briefing may quo
 FURTHER_BYTES = 700  # longest of them
 FURTHER_SHARE = 0.5  # share of the best passage's score from which another passage is quoted
 TEXT_FIRST_BYTES = 600  # first allocation of a long record there, widened with what is left
+BREADTH_FIRST_BYTES = 300  # the same for a question that asks for a count (see domain.breadth)
 NEIGHBOURS = 2  # turns on each side of a shown result that may fill what is left of a budget
 RERANK_WINDOW = 16  # fused candidates the cross-encoder reorders
 FILL_LIMIT = 32  # items a text briefing may hold when the caller names no count (the maximum)
@@ -158,14 +160,15 @@ def short_quote(
     scorer: Callable[[str], int],
     score: int,
     long_range: tuple[int, int],
+    size: int = TEXT_FIRST_BYTES,
 ) -> dict[str, Any] | None:
-    """The first `TEXT_FIRST_BYTES` of a long record's quote (its best passage), as a text and
-    byte range, or None when the quote is no longer than that already."""
+    """The first `size` bytes of a long record's quote (its best passage), as a text and byte
+    range, or None when the quote is no longer than that already."""
     passages = parts or split(full)
     scores = passage_scores
     if not parts:
         scores = [scorer(full[p.start : p.end]) for p in passages] if score else [0] * len(passages)
-    first, last = quote(full, passages, scores, TEXT_FIRST_BYTES)
+    first, last = quote(full, passages, scores, size)
     if (first, last) == long_range:
         return None
     start = len(full[:first].encode())
@@ -1001,6 +1004,16 @@ class Retrieval:
     )
 
     @staticmethod
+    def _breadth(args: dict[str, Any]) -> bool:
+        """Whether this is a text briefing, with no count named, for a question that asks for a
+        count or a total (see `domain.breadth`)."""
+        return (
+            args.get("format") == "text"
+            and args.get("top_k") is None
+            and wants_breadth(args["query"])
+        )
+
+    @staticmethod
     def tier_sizes(count: int) -> list[int]:
         """How many of the rarest terms each conjunction keeps: all of them, then fewer.
 
@@ -1429,6 +1442,9 @@ class Retrieval:
             if args.get("format") == "text" and args.get("top_k") is None
             else EXCERPT_BYTES
         )
+        # A question that asks for a count is answered by many short statements: a long record
+        # is first quoted more briefly still.
+        first_bytes = BREADTH_FIRST_BYTES if self._breadth(args) else TEXT_FIRST_BYTES
         for observation in considered:
             row = rows.get(observation)
             if row is None or not self.s._visible(who, row, at):
@@ -1496,7 +1512,14 @@ class Retrieval:
                     # made only for a record the packer takes short.
                     short = {
                         NARROW: partial(
-                            short_quote, full, parts, passage_scores, scorer, score, (first, last)
+                            short_quote,
+                            full,
+                            parts,
+                            passage_scores,
+                            scorer,
+                            score,
+                            (first, last),
+                            first_bytes,
                         )
                     }
                 if (
