@@ -506,7 +506,9 @@ class PassageCases(LexicalCases):
         from memoryking.adapters.trust import Trust
 
         target, _ = self.two_matching_places()
-        self.assertIn(target, [s["id"] for s in self.brief("zukatori quillbert", format="text")["sources"]])
+        self.assertIn(
+            target, [s["id"] for s in self.brief("zukatori quillbert", format="text")["sources"]]
+        )
         with self.store.transaction() as decision:
             Trust(self.store).hold(self.tenant_id(), "q", target, "scraper", decision.evaluated_ms)
         packet = self.brief("zukatori quillbert", format="text")

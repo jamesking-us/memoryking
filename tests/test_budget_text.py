@@ -233,7 +233,9 @@ class ShortFirstPackingTests(unittest.TestCase):
         self.assertEqual(["a", "b", "c"], [i["text"][0] for i in selected])
         self.assertNotIn("optional_group_budget", omitted)
 
-    def test_further_passages_take_room_before_a_record_is_widened_but_never_from_a_ranked_one(self):
+    def test_further_passages_take_room_before_a_record_is_widened_but_never_from_a_ranked_one(
+        self,
+    ):
         groups = [[self.item(c, 400, 100)] for c in "abcd"]
         groups.append(self.further("c", "x", 200))
         _, _, selected, _ = self.run_pack(groups, 1400)

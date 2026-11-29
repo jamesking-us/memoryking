@@ -185,7 +185,11 @@ def further_quotes(
         start = len(full[:first].encode())
         text = full[first:last]
         quotes.append(
-            {"text": text, "excerpt_start_byte": start, "excerpt_end_byte": start + len(text.encode())}
+            {
+                "text": text,
+                "excerpt_start_byte": start,
+                "excerpt_end_byte": start + len(text.encode()),
+            }
         )
     return sorted(quotes, key=lambda q: q["excerpt_start_byte"])
 
@@ -1492,7 +1496,11 @@ class Retrieval:
                             short_quote, full, parts, passage_scores, scorer, score, (first, last)
                         )
                     }
-                if quoted == TEXT_EXCERPT_BYTES and len(parts) > RESCUE_PASSAGES and any(passage_scores):
+                if (
+                    quoted == TEXT_EXCERPT_BYTES
+                    and len(parts) > RESCUE_PASSAGES
+                    and any(passage_scores)
+                ):
                     # Other passages that match, quoted beside it when the budget has room.
                     short[MORE] = partial(
                         further_quotes, full, parts, passage_scores, (first, last)

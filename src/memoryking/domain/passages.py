@@ -239,5 +239,8 @@ def further(
         if last <= first:
             break
         spans.append((first, last))
-        left = [0 if p.end > first and p.start < last else s for p, s in zip(passages, left, strict=True)]
+        left = [
+            0 if p.end > first and p.start < last else s
+            for p, s in zip(passages, left, strict=True)
+        ]
     return spans
