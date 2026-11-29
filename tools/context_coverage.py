@@ -156,7 +156,15 @@ def turn_figures(item: dict, context: str) -> dict:
     start = [lme.norm(t["content"])[: lme.PREFIX] in seen for t in turns]
     whole = [window_share(t["content"], seen) == 1.0 for t in turns]
     window = [lenient_hit(t["content"], seen) for t in turns]
+    by_role = {
+        role: [f for t, f in zip(turns, start, strict=True) if t["role"] == role]
+        for role in ("user", "assistant")
+    }
     return {
+        "user_turns": len(by_role["user"]),
+        "user_found": sum(by_role["user"]),
+        "assistant_turns": len(by_role["assistant"]),
+        "assistant_found": sum(by_role["assistant"]),
         "strict_all": bool(turns) and all(whole),
         "lenient_all": bool(turns) and all(window),
         "lenient_any": any(window),
@@ -252,7 +260,7 @@ def diagnose(item: dict, context: str, trace: dict) -> list[dict]:
 
 
 REPEATS = 3
-UNITS = {"turn": "turns", "session": "sessions"}
+UNITS = {"turn": "turns", "session": "sessions", "hooks": "hooks", "hookturns": "hookturns"}
 
 
 def timed(call, repeats: int = REPEATS) -> float:
@@ -385,6 +393,10 @@ def summarize(rows: list[dict], budget: int) -> dict:
         "lenient_any": mean(1.0 if r["lenient_any"] else 0.0 for r in scored),
         "found_in_part": sum(r["found_in_part"] for r in scored),
         "found_turns": sum(r["found_turns"] for r in scored),
+        "user_turns": sum(r.get("user_turns", 0) for r in scored),
+        "user_found": sum(r.get("user_found", 0) for r in scored),
+        "assistant_turns": sum(r.get("assistant_turns", 0) for r in scored),
+        "assistant_found": sum(r.get("assistant_found", 0) for r in scored),
         "chars_mean": mean(r["chars"] for r in rows),
         "budget_used": mean(r["chars"] / budget for r in rows),
         "items_mean": mean(r["items"] for r in rows),
@@ -476,8 +488,16 @@ def main() -> int:
         "--unit",
         choices=sorted(UNITS),
         default="turn",
-        help="what one observation is: a chat turn (default) or a whole session, as the hooks "
-        "store it; each has its own stores",
+        help="what one observation is: a chat turn (default); a whole session; `hooks`, what the "
+        "save hooks record of a session (the whole session and the user's turns as an "
+        "observation of their own); or `hookturns` (the same with one observation per user "
+        "turn); each has its own stores",
+    )
+    parser.add_argument(
+        "--only-in",
+        type=Path,
+        help="only the questions that have a store in this directory (to measure another unit "
+        "on the questions of an earlier one)",
     )
     parser.add_argument(
         "--stores",
@@ -501,7 +521,9 @@ def main() -> int:
     if bad:
         parser.error(f"only development seeds {DEVELOPMENT_SEEDS} are allowed, not {bad}")
     if args.stores is None:
-        args.stores = Path("/tmp/mk-ptwo" if args.unit == "turn" else "/tmp/mk-psess")
+        args.stores = Path(
+            {"turn": "/tmp/mk-ptwo", "session": "/tmp/mk-psess"}.get(args.unit, "/tmp/mk-phooks")
+        )
     data, digest = lme.load(args.data)
     args.stores.mkdir(parents=True, exist_ok=True)
     rows: dict[str, dict] = {}
@@ -512,6 +534,8 @@ def main() -> int:
         draws[str(seed)] = []
         for number, item in enumerate(chosen, 1):
             if args.cached_only and not (stores_path(args.stores, item) / "seeded").exists():
+                continue
+            if args.only_in and not stores_path(args.only_in, item).exists():
                 continue
             draws[str(seed)].append(item["question_id"])
             if item["question_id"] not in rows:

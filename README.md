@@ -81,7 +81,8 @@ A separate viewing service can also show a signed-in person only the memory that
 | Resume unfinished work | Checkpoints containing the objective, constraints, failed attempts, verification gaps and next actions, opened by a three-sentence "where this left off" summary. |
 | Work together | Handoffs bound to the recipient's current permissions. |
 | Follow a plan | Named plans with phases, prerequisites, completed steps and blockers; a step counts as done only with evidence, and the dashboard shows the same progress agents report. |
-| Keep context manageable | Focused briefings with explicit output budgets and links back to evidence. |
+| Keep context manageable | Focused briefings with explicit output budgets and links back to evidence. A briefing quotes the passages of a long record that match the question, not only one, and fits in more records when the question asks for a count or a total. |
+| Follow a fact that changed | Correct a memory and the replacement is what agents see. A later short note that restates an earlier one with a new value is listed first, and the earlier one is marked possibly outdated; nothing is deleted or rewritten. |
 | Avoid stale advice | Repository identity, applicability rules and freshness checks for guidance tied to code. |
 | Recover safely | Records of uncertain operations and history-aware backup/restore, so a restart does not silently authorize repeating an action. |
 | Understand what happened | A dashboard with capacity, task progress, a per-project timeline, a memory graph, on-demand briefings with their receipts, and retrieval history. |

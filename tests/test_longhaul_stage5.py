@@ -158,6 +158,71 @@ class RealModelTests(unittest.TestCase):
             system.close()
 
 
+class HookIngestTests(unittest.TestCase):
+    """`ingest = "hooks"` stores what the save hooks store of a session."""
+
+    def sources(self, ingest):
+        base = Path(tempfile.mkdtemp(dir="/tmp", prefix="mk-lhs5-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        scope = Scope("u", "p", "a")
+        turns = (
+            Turn("user", "my cat is called Mochi"),
+            Turn("assistant", "Nice name."),
+            Turn("user", "she is three years old"),
+        )
+        system = mk.create()
+        system.ingest = ingest
+        system.prepare(base / "s")
+        try:
+            system.seed([Session("one", scope, "2023-05-01T09:00:00Z", turns)])
+            with system.store.transaction():
+                rows = system.store.db.execute(
+                    "SELECT source, count(*) FROM observations GROUP BY source ORDER BY source"
+                ).fetchall()
+            texts = system.context_for("what is my cat called", scope, 4000)
+        finally:
+            system.close()
+        return {row[0]: row[1] for row in rows}, texts
+
+    def test_a_session_is_one_record_and_the_users_turns_are_one_record_of_their_own(self):
+        found, text = self.sources("hooks")
+        self.assertEqual(found, {"claude-session": 1, "user-claude": 1})
+        self.assertIn("Mochi", text)
+
+    def test_the_turn_variant_stores_one_record_per_user_turn(self):
+        found, _ = self.sources("hookturns")
+        self.assertEqual(found, {"claude-session": 1, "user-claude": 2})
+
+
+class CoverageRoleTests(unittest.TestCase):
+    def test_a_needed_turn_is_counted_by_who_said_it_and_found_in_either_record(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        import context_coverage as coverage
+
+        item = {
+            "answer_session_ids": ["s1"],
+            "haystack_session_ids": ["s0", "s1"],
+            "haystack_sessions": [
+                [{"role": "user", "content": "Nothing of note here at all."}],
+                [
+                    {"role": "user", "content": "I repotted three ferns on Monday.", "has_answer": True},
+                    {"role": "assistant", "content": "The ferns like indirect light and damp soil.", "has_answer": True},
+                ],
+            ],
+        }  # fmt: skip
+        # the user turn is in the briefing from the user's record, the assistant turn is not
+        got = coverage.turn_figures(item, "User: I repotted three ferns on Monday.")
+        self.assertEqual(
+            (got["user_turns"], got["user_found"], got["assistant_turns"], got["assistant_found"]),
+            (1, 1, 1, 0),
+        )
+        both = coverage.turn_figures(
+            item,
+            "User: I repotted three ferns on Monday.\n\nassistant: The ferns like indirect light and damp soil.",
+        )
+        self.assertEqual((both["user_found"], both["assistant_found"]), (1, 1))
+
+
 class RepeatedSessionIdTests(unittest.TestCase):
     def test_a_haystack_that_repeats_a_session_id_with_another_date_is_ingested(self):
         base = Path(tempfile.mkdtemp(dir="/tmp", prefix="mk-lhs5-"))
