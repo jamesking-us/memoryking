@@ -397,6 +397,32 @@ T6-6. The record of a run states the SHA-256 of the sorted ids of its draw (`dra
 
 **Record of this stage:** [2026-11-28-t6-83f6ff9.md](results/2026-11-28-t6-83f6ff9.md).
 
+## Stage T6b: the MemoryKing arm of stage T6 again, after the phase 8 briefing changes
+
+**Declared before the first call of this stage and not changed after any result is seen.** Commit under test and declaration time: **the product code is that of commit `29d9224dcdf6c830821b25f887a529b3948e2f1d` on `main`; this section was written 2026-11-29 18:30 UTC, after the owner's go-ahead for 240 calls and before any call, and it is the only change in the commit that follows that one, from which the run is started. Nothing in this section changes after it.**
+
+**Why this stage exists.** Since stage T6 four changes to what a briefing holds were made (roadmap items P8-1 to P8-4), each chosen on the development draws with no model answering. The question is whether the arm still answers the questions of the stage T6 draw, which was never used for tuning, at least as well as it did in stage T6.
+
+- **Data, draw, budget, reader, judge and prompts: exactly those of [stage T6](#stage-t6-track-t5-again-on-questions-nobody-has-used-four-arms-including-the-released-020)** (the same file and hash, draw seed 21, 120 questions, digest of the sorted ids `fe2b8db982720bde482edbee818929a7110bbeeba192fc2c3adf299d0094c473`, 12,000 characters, `claude -p --model sonnet` with the same flags, Claude Code CLI 2.1.332). The result file must state that digest or the run is void.
+- **One arm:** `memoryking_semantic` at the commit under test, fed and asked as in stage T6 (every chat turn one observation, so the two changes that act on such stores, P8-3 and P8-4, are what this run can show; P8-1 acts on whole sessions stored as one record and is not exercised). **120 questions x 2 calls = 240 model calls, the ceiling, none repeated.** The other three arms are not run again; any figure of theirs beside this run is stage T6's.
+- **How the ceiling is kept.** As in stage T6, with a ledger of its own (`/tmp/mk-lh-t7/real-t6/ledger.jsonl`) and `--call-cap 240`: a call announced and never answered is lost, counts against the 240 and is never asked again.
+- **Command.** `tools/longhaul_t6.py` runs only the four-arm stage, so the arm is started with the per-arm command that driver issues, from a clean checkout of the declaration commit, with `HF_HUB_DISABLE_XET=1`; the same command resumes it:
+
+  ```sh
+  python tools/longhaul_benchmark.py t5-run --arm memoryking_semantic --size 120 --seed 21 \
+    --budget-chars 12000 --reader-command "$READER" --judge-command "$READER" \
+    --ledger /tmp/mk-lh-t7/real-t6/ledger.jsonl --call-cap 240 \
+    --results /tmp/mk-lh-t7/real-t6/results --work /tmp/mk-lh-t7/real-t6/work --t6
+  ```
+
+- **Analysis, fixed in advance.**
+  1. Accuracy (judge verdicts; a reply that is not yes or no counts as wrong and is listed as unparsed) with a Wilson 95% interval, overall and by question type; evidence recall, any and all, overall and by type; characters of context; ingest and retrieval seconds.
+  2. **One test: this run against the stored per-question verdicts of the `memoryking_semantic` arm of stage T6 (commit `83f6ff9`), exact two-sided sign test paired by question**, ties dropped, a question with a lost call dropped. No correction, because nothing else is tested.
+  3. Evidence recall is compared question by question with the same stored arm and reported as counts gained and lost; it involves no model.
+- **What the design can and cannot show.** The stage T6 arm is not run again (that would be another 240 calls), so the comparison is between two runs made on different days: the reader and the judge are not deterministic, and a question whose retrieved evidence did not change can still flip. That variation is inside the difference and cannot be separated from the change by this design. With every other question tied, the commit must win at least 6 questions without losing one for the test to pass at 0.05 (8 with 1 loss, 10 with 2); a smaller difference in either direction is reported as not distinguishable, not as a gain, a loss or a tie. One draw, one reader, one judge, one repetition, turn-level records only: it says nothing about stores of whole sessions or about real work.
+- **Exclusions.** Only harness faults, each listed with what was found and what was done; no question is asked twice. Nothing is excluded for a poor result, and the result is recorded whatever it is.
+- **Expected duration.** About three hours of ingest and indexing, then the calls.
+
 ## Analysis, fixed before any real run
 
 - **Primary:** `memoryking` against each other arm, per track, paired by task. A task's outcome in an arm is its pass rate over its repetitions; the comparison is an exact two-sided sign test (the exact McNemar test) on the tasks where the two arms differ, ties dropped, so repetitions of one task never count as independent tasks. Wilson 95% intervals for every pass rate (the intervals treat runs as independent and are too narrow when there are repetitions; say so). Holm correction across the comparisons of one track.
