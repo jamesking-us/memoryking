@@ -221,7 +221,10 @@ class OperatorCommandTests(unittest.TestCase):
         finally:
             store_core.REINDEX_CALL_MS, lexical_index.BATCH_DOCUMENTS = original
         self.assertIn("Reindex started:", waited)
-        self.assertIn("Lexical    current (lexical-v2)", waited)
+        # The daemon's maintenance pass also advances the rebuild, so on a slow machine it can be
+        # finished before the second command starts; the progress lines exist only when it was not.
+        if "Reindex started: rebuilding" in waited:
+            self.assertIn("Lexical    current (lexical-v2)", waited)
         self.assertTrue(waited.rstrip().endswith("Reindex complete."), waited)
         status = self.cli("status", "--project", "demo", *common)
         self.assertIn("Lexical    current (lexical-v2)", status)
