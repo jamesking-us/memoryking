@@ -15,7 +15,7 @@ Think of it as a **shared project notebook with a save point**. It needs no mode
 
 ## Get started
 
-You need Python **3.12** (3.13 also works) and an agent: Claude Code, Codex, or any other host that starts MCP servers.
+You need an agent (Claude Code, Codex, or any other host that starts MCP servers) and either [uv](https://docs.astral.sh/uv/getting-started/installation/), which fetches Python for you, or Python **3.12** (3.13 also works).
 
 ### Ask your agent to set it up
 
@@ -24,22 +24,26 @@ Open your agent in your project's folder and paste this:
 ```text
 Set up MemoryKing (https://github.com/jamesking-us/memoryking) as your long-term memory.
 
-1. Find Python 3.12 or 3.13. If neither is installed, stop and tell me.
-2. Install it in its own environment, outside this project:
+1. Install it in its own environment, outside this project. If `uv` is installed:
+     uv tool install --python 3.12 memoryking
+   and write `memoryking` for the command below (if it is not found, use
+   `$(uv tool dir --bin)/memoryking`). Otherwise, if Python 3.12 or 3.13 is installed:
      python3.12 -m venv ~/.memoryking-venv
      ~/.memoryking-venv/bin/python -I -m pip install memoryking
-3. Preview the setup, from this folder, for the host you are running in: claude-code,
+   and write `~/.memoryking-venv/bin/memoryking` for it. If neither is available, stop
+   and tell me.
+2. Preview the setup, from this folder, for the host you are running in: claude-code,
    codex, or generic for anything else.
-     ~/.memoryking-venv/bin/memoryking setup <host> --dry-run
+     memoryking setup <host> --dry-run
    For claude-code add --register, so the memory tools are registered for me.
-4. If the preview shows nothing unexpected, run the same command without --dry-run, then:
-     ~/.memoryking-venv/bin/memoryking --profile default doctor
-5. Tell me in a few lines what was installed, which files were changed, how to undo it,
-   and that I need to restart you before memory is active.
+3. If the preview shows nothing unexpected, run the same command without --dry-run, then:
+     memoryking --profile default doctor
+4. Tell me in a few lines what was installed, which files were changed, how to undo it,
+   where the daily backups go, and that I need to restart you before memory is active.
 
 Do not edit your own settings files by hand: setup does that, and its --remove puts them
 back. On Windows the memory runs in WSL2 or Docker Desktop, so follow "On Windows" in
-docs/getting-started.md of that repository instead of steps 2 to 4.
+docs/getting-started.md of that repository instead of steps 1 to 3.
 ```
 
 The agent installs MemoryKing, previews what setup would change, runs the setup and its health check, and tells you what changed and how to undo it. Restart the agent when it asks, then paste this to check that memory works and to tell it how you want it used:
@@ -48,11 +52,18 @@ The agent installs MemoryKing, previews what setup would change, runs the setup 
 Check that MemoryKing is working: save a note that it was set up today, look it up again, and tell me what you found. From now on use it without being asked: save what I tell you and what fails as it comes up, and save your progress before we stop.
 ```
 
-Both prompts were tried in real Claude Code sessions from an empty home directory and did what they say, and sessions in two repositories then kept their memories apart; they have not been tried in Codex.
+The second prompt, and the first with the virtual-environment install in place of uv, were tried in real Claude Code sessions from an empty home directory and did what they say, and sessions in two repositories then kept their memories apart. The uv install was tried by hand, not through an agent, on Linux only (see below). Neither prompt has been tried in Codex.
 
 ### Or set it up yourself
 
-In a terminal on macOS or Linux:
+In a terminal, with uv:
+
+```sh
+uv tool install --python 3.12 memoryking
+memoryking setup claude-code --register
+```
+
+The first line installs MemoryKing in an environment of its own; if the second says `memoryking` is not found, run `uv tool update-shell` and open a new terminal. Without uv, install it with Python instead and put `~/.memoryking-venv/bin/` in front of `memoryking`:
 
 ```sh
 python3.12 -m venv ~/.memoryking-venv
@@ -60,14 +71,17 @@ python3.12 -m venv ~/.memoryking-venv
 ~/.memoryking-venv/bin/memoryking setup claude-code --register
 ```
 
-The first two lines install MemoryKing. The third connects it to Claude Code, in whichever folder you open it: it creates a private store on your computer, starts the service in the background, gives the agent its own limited credential, adds the memory tools and installs the session hooks. Each folder you open is its own project, named after the folder: two repositories never share a memory.
+The setup line connects MemoryKing to Claude Code, in whichever folder you open it: it creates a private store on your computer, starts the service in the background, gives the agent its own limited credential, adds the memory tools and installs the session hooks. Each folder you open is its own project, named after the folder: two repositories never share a memory.
 
 - **Codex:** use `codex` in place of `claude-code` and leave out `--register`.
 - **Any other host:** use `generic` and leave out `--register`; setup prints the command and the settings to give your host.
 - **Projects:** a project is the repository a session runs in (a worktree or a subfolder is the same project), or the folder itself outside a repository. It is made the first time you open the folder, and `memoryking --profile default folders` lists them and lets you point a folder at another project. To put every folder into one project instead, add `--project NAME` to the setup line.
+- **Backups:** setup also schedules a backup of the memory once a day, keeping the newest 14, and tells you where they go (`~/.memoryking/default/backups`). A backup on the same disk does not protect against losing the disk: add `--backup-dir DIR` to keep them on another disk, or `--no-backups` to turn them off.
 - **Windows:** the memory runs in WSL2 or Docker Desktop on the same computer; see [the Windows steps](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md#on-windows).
 
 Setup tells you everything it changed, and downloads a small search model (about 130 MB) once, after saying what it fetches and from where; `--no-semantic` skips that. If it prints a `claude mcp add-json ...` line, the `claude` command was not found: run that line once yourself. Add `--dry-run` to see every change without making any.
+
+The uv route was tried with uv 0.11.32 on Linux, from an empty home directory: install, setup, and the hooks and memory tools still working after `uv tool upgrade` and `uv cache clean`. It was not tried on macOS or Windows.
 
 ### Talk to it
 
@@ -82,14 +96,14 @@ Restart your agent after setup. From here a Claude Code or Codex session starts 
 | "That is out of date: deploys no longer need the VPN. Correct it." | `correct` saves a replacement; agents see the new note and the old one is kept as history. |
 | "Whatever the project, I like dates as ISO 8601." | Kept as your own preference and shown to your agents in your other projects too. |
 
-The agent chooses the tool; these are the requests each one is made for. All six were tried in real Claude Code sessions and did what the table says, which shows they work, not that they always will. To check the service, or to undo the setup:
+The agent chooses the tool; these are the requests each one is made for. All six were tried in real Claude Code sessions and did what the table says, which shows they work, not that they always will. To check the service, or to undo the setup (with the virtual-environment install, put `~/.memoryking-venv/bin/` in front of `memoryking`):
 
 ```sh
-~/.memoryking-venv/bin/memoryking --profile default status
-~/.memoryking-venv/bin/memoryking setup claude-code --remove
+memoryking --profile default status
+memoryking setup claude-code --remove
 ```
 
-`status` shows whether the service is running, and `~/.memoryking-venv/bin/memoryking --profile default doctor` names the fix for anything that is wrong. `--remove` puts every file setup edited back as it was, prints the one command that unregisters the tools, and keeps your memory. The [getting started guide](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md) covers each step in detail, and the [agent workflows](https://github.com/jamesking-us/memoryking/blob/main/docs/agent-guide.md) show what agents do with it.
+`status` shows whether the service is running, and `memoryking --profile default doctor` names the fix for anything that is wrong. `--remove` puts every file setup edited back as it was, prints the one command that unregisters the tools, and keeps your memory. The [getting started guide](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md) covers each step in detail, and the [agent workflows](https://github.com/jamesking-us/memoryking/blob/main/docs/agent-guide.md) show what agents do with it.
 
 ## How it measures up
 
