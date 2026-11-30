@@ -1305,6 +1305,17 @@ def main() -> int:
         action="store_true",
         help="Do not install or turn on semantic search even when its runtime is installed",
     )
+    setup.add_argument(
+        "--no-backups",
+        action="store_true",
+        help="Do not schedule local backups (by default a store gets one a day, the newest 14 "
+        "kept, in a directory beside it); removes the schedule from a profile that has one",
+    )
+    setup.add_argument(
+        "--backup-dir",
+        type=Path,
+        help="Keep scheduled backups here instead of beside the store, such as on another disk",
+    )
     setup.add_argument("--dry-run", action="store_true", help="Print every change, make none")
     setup.add_argument("--remove", action="store_true", help="Undo this host's registration")
     setup.add_argument(

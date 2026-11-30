@@ -48,7 +48,7 @@ The local profile uses one SQLite store per tenant, SQLite WAL with full synchro
 
 The shared profile uses native PostgreSQL, tenant-scoped transaction ordering and isolated migration/runtime/worker/backup roles. HTTP and MCP clients share the same authorization and domain rules, and the same store operations as the local profile, through the storage port above. Tenant-wide ordering simplifies correctness but can create contention; the current implementation has not met its proposed workload targets.
 
-An independent control tree records signing identity, recovery anchors and policy/deletion history. It is deliberately separate from ordinary content backups.
+An independent control tree records signing identity, recovery anchors and policy/deletion history. It is deliberately separate from ordinary content backups: the scheduled local backups that `setup` turns on by default hold content only, are written beside the store unless moved with `--backup-dir`, and so protect against a damaged store, not against losing the disk; the control tree needs its own independent copy for that.
 
 ## How an agent uses memory without being told
 

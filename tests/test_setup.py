@@ -21,7 +21,7 @@ def tree(root: Path) -> dict[str, bytes]:
     found = {}
     for path in sorted(root.rglob("*")):
         parts = path.relative_to(root).parts
-        if not path.is_file() or "store" in parts:
+        if not path.is_file() or "store" in parts or "backups" in parts:
             continue
         if "control" in parts and not path.name.endswith(".credential"):
             continue
@@ -119,7 +119,7 @@ class SetupTests(unittest.TestCase):
         (codex / "config.toml").write_bytes(original)
 
         first = self.mk("setup", "codex", "--project", "demo", "--task", "t1")
-        self.assertEqual(6, len([row for row in first.stdout.splitlines() if row.strip()]))
+        self.assertEqual(7, len([row for row in first.stdout.splitlines() if row.strip()]))
         self.assertIn("semantic search: skipped", first.stdout)
         self.assertIn("no expiry", first.stdout)
         block = (codex / "config.toml").read_text()
