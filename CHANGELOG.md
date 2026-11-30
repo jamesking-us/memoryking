@@ -4,6 +4,10 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 ## Unreleased
 
+### A briefing from whole sessions shows more of what was asked
+
+- When a session is stored as one long record, as the save hooks store it (with the user's turns of the session as a second record), a text briefing now spends less of its 12,000 characters on further quotes of the first records and more on the records after them, and a question that asks for a count quotes 500 bytes of each long record first instead of 300. On 106 development questions, with no model, the briefing shows every turn the answer needs for 90 questions instead of 85 (84.9% against 80.2%) and at least one for 100 instead of 98; on the 45 count-worded questions measured before, 40 instead of 35. A store that keeps each session as one record with no second record is unchanged on the same questions, and so are the 216 questions of the turn-by-turn store, question for question. Details and every setting tried: [Context coverage](https://github.com/jamesking-us/memoryking/blob/main/docs/reference.md#context-coverage).
+
 ### Documentation
 
 - The README's Get started section opens with a prompt to paste into your agent, which installs MemoryKing, previews the setup, runs it and its health check and says how to undo it, and a second prompt for the first session afterwards. Both were tried in real Claude Code sessions from an empty home directory; they have not been tried in Codex. The manual steps install into `~/.memoryking-venv`, the same place the prompt uses, so the commands work from any folder.
