@@ -82,6 +82,10 @@ HINTS: dict[str, str] = {
     "control_required": "Pass `--control PATH` or use `--profile NAME`.",
     "socket_required": "Pass `--socket PATH` or use `--profile NAME`.",
     "credential_required_path": "Pass `--credential FILE` or use `--profile NAME`.",
+    "per_folder_unsupported": "Setup without --project (a project per folder) needs the local store on macOS or Linux; on Windows and with the shared PostgreSQL profile, pass --project NAME.",
+    "folder_record_invalid": "The record of folders in the control directory (folders.json) is damaged; fix or remove it, then run `memoryking folders` to see what it holds.",
+    "folder_project_unavailable": "No project could be made for this folder: the agent credential is revoked, expired or replaced, or no free name was found; run `memoryking setup <host>` again.",
+    "folder_unknown": "No folder of that path is in the record; `memoryking folders` lists them.",
     "project_required": "Pass `--project NAME` or set `MEMORYKING_PROJECT`.",
     "tenant_required": "Pass the shared tenant name or set `MEMORYKING_TENANT`.",
     # Capacity and timing

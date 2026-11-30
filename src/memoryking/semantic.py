@@ -10,6 +10,7 @@ model, or after a failed download, search stays on keywords and says so.
 
 from __future__ import annotations
 
+import hashlib
 import importlib
 import importlib.metadata
 import os
@@ -143,3 +144,42 @@ def consent(name: str = MODEL) -> str:
 
 def fingerprint_of(name: str = MODEL) -> str:
     return fingerprint(model_manifest(name))
+
+
+def configure(socket: Any, token: str, project: str, state: str) -> dict[str, Any]:
+    """Create, enable or disable the project's semantic partition for the default model."""
+    from memoryking.adapters.local_client import request
+
+    context = request(socket, token, "context", {"project": project})
+    fp = fingerprint_of()
+
+    def call(action: str, extra: dict[str, Any], key: str | None = None) -> Any:
+        command: dict[str, Any] = {
+            "version": 1,
+            "incarnation": context["incarnation"],
+            "action": action,
+            "args": {"project": project, **extra},
+        }
+        if key:
+            command["key"] = key
+        return request(socket, token, "embedding", {"command": command})
+
+    try:
+        current = call("status", {"fingerprint": fp})
+    except LocalError as exc:
+        if exc.code != "embedding_partition_unavailable":
+            raise
+        current = {}
+    generation = int(current.get("generation") or 0)
+    if current.get("state") == state:
+        return {**current, "already": state}
+    if not current and state == "disabled":
+        return {"project": project, "already": "disabled"}
+    result: dict[str, Any] = call(
+        "configure",
+        {"model": MODEL, "state": state, "expected_generation": generation},
+        # The key names the project and the model: one owner credential configures every
+        # project of a store, and each project's first change is at generation 0.
+        key=f"{state}-{generation}-{hashlib.sha256(f'{project}|{fp}'.encode()).hexdigest()[:16]}",
+    )
+    return result

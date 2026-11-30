@@ -1263,7 +1263,7 @@ def hook_command(
     kind: str,
     *,
     host: str,
-    project: str,
+    project: str | None,
     profile: str | None,
     socket: Path | None,
     credential: Path | None,
@@ -1273,6 +1273,7 @@ def hook_command(
     launcher: list[str] | None = None,
     tools: str | None = None,
     preferences: bool = True,
+    user_level: bool = False,
 ) -> str:
     """The shell command a host runs; absolute paths so it works without the shell env.
 
@@ -1281,7 +1282,11 @@ def hook_command(
     parts = light(list(launcher) if launcher else [json.dumps(sys.executable), "-m", "memoryking"])
     if profile:
         parts += ["--profile", profile]
-    parts += ["hook", kind, "--host", host, "--project", project]
+    parts += ["hook", kind, "--host", host]
+    if project is None:  # the project is the session's folder
+        parts += ["--per-folder"] + ["--user-level"] * user_level
+    else:
+        parts += ["--project", project]
     if socket is not None:
         parts += ["--socket", json.dumps(str(socket))]
     if credential is not None:
@@ -1319,6 +1324,84 @@ def config_path(host: str, scope: str, cwd: Path, home: Path) -> Path:
         "codex": base / ".codex/hooks.json",
         "grok": base / ".grok/hooks/memoryking.json",
     }[host]
+
+
+def project_files(host: str, directory: Path, home: Path) -> list[Path]:
+    """The host settings files of `directory` that can hold hooks."""
+    files = [config_path(host, "project", directory, home)]
+    if host == "claude":
+        files.append(directory / ".claude/settings.local.json")
+    return files
+
+
+def _hook_commands(path: Path) -> list[str]:
+    """Every MemoryKing hook command line in a host settings file; none when it is missing
+    or unreadable."""
+    try:
+        if path.stat().st_size > 1_000_000:
+            return []
+        section = json.loads(path.read_text(encoding="utf-8")).get("hooks")
+    except (OSError, ValueError, AttributeError):
+        return []
+    found: list[str] = []
+    if isinstance(section, dict):
+        for groups in section.values():
+            for group in groups if isinstance(groups, list) else []:
+                if isinstance(group, dict) and _ours(group):
+                    found += [
+                        command_line(h)
+                        for h in group["hooks"]
+                        if isinstance(h, dict) and MARK in command_line(h)
+                    ]
+    return found
+
+
+def defers_to_directory(
+    host: str, cwd: Path, home: Path, argv: list[str], user_level: bool = False
+) -> bool:
+    """True when the hook running with `argv` is a user-level hook and the session's directory
+    has MemoryKing hooks of its own (in the repository the session is in, or a directory
+    between it and the repository root, or the host's project directory), so the directory's
+    hooks brief and save once.
+
+    A hook that setup installed for the user says so (`--user-level`). An older user-level
+    hook does not; it is recognized by its own command line being in the user's settings file
+    and not in the directory's. The user's own settings file is never "the directory's", even
+    for a session in the home directory."""
+    from memoryking import folders
+
+    mine = {p.resolve() for p in project_files(host, home, home)}
+    mine.add(config_path(host, "user", cwd, home).resolve())
+    root = folders.repository_root(cwd, home)
+    directories = [cwd.resolve()]
+    while directories[-1] != root and directories[-1].parent != directories[-1]:
+        directories.append(directories[-1].parent)
+    if os.environ.get("CLAUDE_PROJECT_DIR") and host == "claude":
+        directories.append(Path(os.environ["CLAUDE_PROJECT_DIR"]))
+    own: list[str] = []
+    for directory in dict.fromkeys(directories):
+        if directory == home.resolve():
+            continue
+        for path in project_files(host, directory, home):
+            if path.resolve() not in mine:
+                own += _hook_commands(path)
+    if not own:
+        return False
+    if user_level:
+        return True
+    if os.name == "nt":
+        return False
+    import shlex
+
+    def tail(command: str) -> bool:
+        try:
+            words = shlex.split(command)
+        except ValueError:
+            return False
+        return bool(argv) and words[-len(argv) :] == argv
+
+    user_file = config_path(host, "user", cwd, home)
+    return any(tail(c) for c in _hook_commands(user_file)) and not any(tail(c) for c in own)
 
 
 def _entries(
@@ -1394,7 +1477,7 @@ def install(
     *,
     host: str,
     scope: str,
-    project: str,
+    project: str | None,
     cwd: Path,
     home: Path,
     profile: str | None = None,
@@ -1434,6 +1517,7 @@ def install(
             launcher=launcher,
             tools=tools,
             preferences=preferences,
+            user_level=scope == "user",
         )
         for kind in KINDS
     }

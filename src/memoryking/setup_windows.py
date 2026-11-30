@@ -511,6 +511,8 @@ def check(spec: str, agent: str, project: str) -> str:
 def run(args: Any) -> int:
     if args.host != "claude-code":
         raise LocalError("host_unsupported")
+    if args.project is None:
+        raise LocalError("per_folder_unsupported")  # the record of folders needs the local store
     home = Path.home()
     cwd = (args.cwd or Path.cwd()).resolve()
     files = WindowsRecord(args.dry_run)
