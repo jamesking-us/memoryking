@@ -93,6 +93,34 @@ def t6_draw(data: list[dict], size: int = T6_SIZE, seed: int = T6_SEED) -> list[
     return chosen
 
 
+#: Stage T7 asks the questions of the stage T6 pool that the stage T6 draw did not take: all of them, no sampling.
+T7_SIZE = 112
+#: SHA-256 of the sorted ids of those 112 questions (`ids_digest`), pinned here so a different set is refused.
+T7_IDS_SHA256 = "2753ad94dcbdcd08bcb8ca5bc3745e505fffdf652e15922e21b12c2ebbdb7cdb"
+#: The same digest for the stage T6 draw (stage T6 and T6b record it); T7 must be disjoint from it.
+T6_IDS_SHA256 = "fe2b8db982720bde482edbee818929a7110bbeeba192fc2c3adf299d0094c473"
+
+
+def t7_draw(data: list[dict]) -> list[dict]:
+    """The stage T7 questions: the pool of 232 less the stage T6 draw (120), 112 questions in id order.
+    Reproducible from the data file and the stage T6 rule alone; refuses a pool, a stage T6 draw or a
+    result other than the declared ones (sizes and the pinned digests)."""
+    pool = t6_pool(data)
+    if len(pool) != T6_POOL:
+        raise ValueError(f"the pool of unused questions is {len(pool)}, not the declared {T6_POOL}")
+    taken = t6_draw(data)  # refuses a pool other than the declared one
+    if ids_digest(taken) != T6_IDS_SHA256:
+        raise ValueError("the stage T6 draw is not the one stage T6 recorded")
+    skip = {item["question_id"] for item in taken}
+    rest = sorted((i for i in pool if i["question_id"] not in skip), key=lambda i: i["question_id"])
+    if len(rest) != T7_SIZE or ids_digest(rest) != T7_IDS_SHA256:
+        raise ValueError(
+            f"the stage T7 questions are {len(rest)} with digest {ids_digest(rest)}, "
+            f"not the declared {T7_SIZE} with digest {T7_IDS_SHA256}"
+        )
+    return rest
+
+
 def _stratified(data: list[dict], size: int, seed: int, strict: bool = False) -> list[dict]:
     types: dict[str, list[dict]] = {}
     for item in data:

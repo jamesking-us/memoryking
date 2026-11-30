@@ -8,8 +8,9 @@ compile --generate-hashes` output). Network use: the npm and PyPI registries, pl
 `huggingface.co` when a product downloads an embedding model the first time it runs.
 
 Usage: install_systems.py [--root /tmp] [--force] [name ...]
-Names: mcp-memory, basic-memory, claude-mem, mcp-memory-service, mem0, graphiti, memoryking-0.2.0
-(default: all but memoryking-0.2.0, which only stage T6 uses; name it to install it)
+Names: mcp-memory, basic-memory, claude-mem, mcp-memory-service, mem0, graphiti, memoryking-0.2.0,
+memoryking-0.4.0 (default: all but the two released MemoryKings, which stages T6 and T7 use; name one to
+install it)
 """
 
 from __future__ import annotations
@@ -238,10 +239,11 @@ def install_graphiti(root: Path, force: bool) -> None:
     )
 
 
-def install_memoryking_released(root: Path, force: bool) -> None:
-    """MemoryKing 0.2.0 from PyPI (wheel and dependencies by hash) in a virtualenv of its own, so
-    stage T6 can run the released product through its own daemon, not this checkout's code."""
-    t = root / "mk-lh-memoryking-0.2.0"
+def install_memoryking_released(root: Path, force: bool, version: str = "0.2.0") -> None:
+    """A released MemoryKing from PyPI (wheel and dependencies by hash) in a virtualenv of its own, so
+    stages T6 (0.2.0) and T7 (0.4.0) can run the released product through its own daemon, not this
+    checkout's code."""
+    t = root / f"mk-lh-memoryking-{version}"
     if not fresh(t, force):
         return
     (t / "home").mkdir()
@@ -257,7 +259,7 @@ def install_memoryking_released(root: Path, force: bool) -> None:
             "--require-hashes",
             "--no-deps",
             "-r",
-            LOCKS / "memoryking-0.2.0.lock",
+            LOCKS / f"memoryking-{version}.lock",
         ],
         env=env,
     )
@@ -272,8 +274,9 @@ INSTALLERS = {
     "mem0": install_mem0,
     "graphiti": install_graphiti,
     "memoryking-0.2.0": install_memoryking_released,
+    "memoryking-0.4.0": lambda root, force: install_memoryking_released(root, force, "0.4.0"),
 }
-DEFAULT = [n for n in INSTALLERS if n != "memoryking-0.2.0"]
+DEFAULT = [n for n in INSTALLERS if not n.startswith("memoryking-0.")]
 
 
 def register(name: str, fn) -> None:
