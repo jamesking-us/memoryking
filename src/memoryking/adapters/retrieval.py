@@ -87,9 +87,9 @@ DEFAULT_FUSION: dict[str, Any] = {
 TEXT_EXCERPT_BYTES = 2500  # longest quote of one observation in a text briefing that names no count
 FURTHER_COUNT = 3  # further passages of one long record a text briefing may quote (measured)
 FURTHER_BYTES = 700  # longest of them
-FURTHER_SHARE = 0.5  # share of the best passage's score from which another passage is quoted
+FURTHER_SHARE = 0.3  # share of the best passage's score from which another passage is quoted
 TEXT_FIRST_BYTES = 600  # first allocation of a long record there, widened with what is left
-BREADTH_FIRST_BYTES = 300  # the same for a question that asks for a count (see domain.breadth)
+BREADTH_FIRST_BYTES = 500  # the same for a question that asks for a count (see domain.breadth)
 # A text briefing that names no count, over candidates of which at least this share (a quarter) are
 # short records, halves the fused score of every record longer than LONG_RECORD_BYTES, except the
 # best LONG_RECORD_KEEP of the list: a short statement whose score is more than half of a long
