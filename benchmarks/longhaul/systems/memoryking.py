@@ -223,7 +223,9 @@ class MemoryKing:
         if self.semantic:
             # where `memoryking semantic enable` installed the model: the daemon finds an installed,
             # verified model there without a flag
-            env["MEMORYKING_MODELS"] = os.environ.get("LONGHAUL_MEMORYKING_MODELS", "/tmp/mk-models")
+            env["MEMORYKING_MODELS"] = os.environ.get(
+                "LONGHAUL_MEMORYKING_MODELS", "/tmp/mk-models"
+            )
         return env
 
     # -------------------------------------------------------------- lifecycle
@@ -365,6 +367,11 @@ class MemoryKing:
                     self._capture_turns(s, cred, ms)
                 elif self.ingest == "sessions":
                     self._capture_whole(s, cred, ms)
+                elif self.ingest.startswith("parts"):
+                    size, with_user = self._parts_shape()
+                    self._capture_parts(s, cred, ms, size)
+                    if with_user:
+                        self._capture_user(s, cred, ms, joined=True)
                 elif self.ingest in {"hooks", "hookturns"}:
                     self._capture_whole(s, cred, ms, source="claude-session")
                     self._capture_user(s, cred, ms, joined=self.ingest == "hooks")
@@ -388,7 +395,12 @@ class MemoryKing:
         finally:
             hooks.time = real_time
             shutil.rmtree(scratch, ignore_errors=True)
-        if self.ingest not in {"turns", "sessions", "hooks", "hookturns"}:
+        if self.ingest not in {
+            "turns",
+            "sessions",
+            "hooks",
+            "hookturns",
+        } and not self.ingest.startswith("parts"):
             # Keep the clock honest for the agent's daemon: close the fake-clock store first.
             self._stop_inprocess()
         seconds = time.perf_counter() - started
@@ -419,6 +431,34 @@ class MemoryKing:
             credential=cred,
             project=s.scope.project,
         )
+
+    def _parts_shape(self) -> tuple[int, bool]:
+        """`parts4k` is parts of about 4 KiB; `parts4ku` the same plus the user's turns as an
+        observation of their own, the way the save hooks record them."""
+        found = re.fullmatch(r"parts(\d+)k(u?)", self.ingest)
+        if not found:
+            raise ValueError(f"unknown ingest {self.ingest}")
+        return int(found.group(1)) * 1024, bool(found.group(2))
+
+    def _capture_parts(self, s: Session, cred: Path, ms: int, size: int) -> None:
+        """The whole conversation of a session in parts split at turn boundaries
+        (`host_hooks.split_parts`): the turns are read from a transcript with the product's own
+        reader and scrubbed as the hook does, each part is an observation, in order."""
+        safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)[:80]
+        pieces, _ = host_hooks._pieces(transcript_lines(s))
+        turns = [
+            host_hooks.scrub(p)[0] for p in pieces if not p.startswith(host_hooks.TOOL_ERROR_PREFIX)
+        ]
+        for i, part in enumerate(host_hooks.split_parts(turns, size)):
+            hooks.capture(
+                part,
+                source="claude-session",
+                event=f"{safe}-{ms}-p{i}",
+                observed_ms=ms + i,
+                socket=self.socket,
+                credential=cred,
+                project=s.scope.project,
+            )
 
     def _capture_turns(self, s: Session, cred: Path, ms: int) -> None:
         safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)[:80]
@@ -476,9 +516,7 @@ class MemoryKing:
                 project=s.scope.project,
             )
 
-    def _capture_whole(
-        self, s: Session, cred: Path, ms: int, source: str = "longmemeval"
-    ) -> None:
+    def _capture_whole(self, s: Session, cred: Path, ms: int, source: str = "longmemeval") -> None:
         """The session as one observation: `role: text` paragraphs, as long as the hooks allow."""
         safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)[:80]
         text = "\n\n".join(f"{t.role}: {t.text}" for t in s.turns if t.text.strip())
@@ -587,7 +625,9 @@ class MemoryKing:
                         "model": status.get("model"),
                     }
             time.sleep(1.0)
-        raise RuntimeError(f"the semantic index of {project} was not complete after {timeout:.0f}s: {last}")
+        raise RuntimeError(
+            f"the semantic index of {project} was not complete after {timeout:.0f}s: {last}"
+        )
 
     def context_for(self, query: str, scope: Scope, budget_chars: int) -> str:
         if self.server is None:
@@ -616,7 +656,9 @@ class MemoryKing:
     def _receipt_diagnostics(self, packet: dict, scope: Scope, cred: Path) -> dict:
         """The briefing's own receipt (its diagnostics hold the retrieval trace), read back through the
         socket by the credential that asked."""
-        _, token, project = hooks.connection(socket=self.socket, credential=cred, project=scope.project)
+        _, token, project = hooks.connection(
+            socket=self.socket, credential=cred, project=scope.project
+        )
         context = request(self.socket, token, "context", {"project": project})
         answer = request(
             self.socket,
@@ -639,7 +681,11 @@ class MemoryKing:
         `dense` with its availability (and the fusion of the two channels), or the reason it was left
         out (`no_model_loaded`, `project_not_enabled`, `query_embedding_failed`)."""
         fusion = next(
-            (t["fusion"] for t in diagnostics.get("trace") or [] if t.get("stage") == "rank" and "fusion" in t),
+            (
+                t["fusion"]
+                for t in diagnostics.get("trace") or []
+                if t.get("stage") == "rank" and "fusion" in t
+            ),
             None,
         )
         for stage in diagnostics.get("trace") or []:
@@ -697,7 +743,9 @@ class MemoryKing:
         return removed > 0
 
     def _contains(self, observation: str, marker: str, scope: Scope, cred: Path) -> bool:
-        _, token, project = hooks.connection(socket=self.socket, credential=cred, project=scope.project)
+        _, token, project = hooks.connection(
+            socket=self.socket, credential=cred, project=scope.project
+        )
         context = request(self.socket, token, "context", {"project": project})
         found = request(
             self.socket,

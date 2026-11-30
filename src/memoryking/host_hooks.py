@@ -71,6 +71,8 @@ HOSTS = ("claude", "codex", "grok")
 KINDS = ("session-start", "pre-compact", "session-end", "prompt")
 TAIL_BYTES = 262_144
 TAIL_CHARS = 16_384
+PART_CHARS = 4_096  # a part of a session's conversation, in characters (see `split_parts`)
+PART_MAX = 16_384  # a single turn longer than this is cut into pieces of at most this
 USER_TURN_CHARS = 8_000  # the user's own turns kept per hook capture
 USER_TURN_EACH = 4_000
 STATE_CHARS = 2_000
@@ -405,6 +407,51 @@ def user_turns(
         replaced += count
         used += len(text) + 2
     return "\n\n".join(reversed(kept)).strip(), replaced
+
+
+def _cut_at(text: str, limit: int) -> int:
+    """Where to cut `text` so the first piece is at most `limit` characters: after the last
+    blank line, else line end, else sentence end, else space in the second half of the
+    window; a hard cut only when there is none."""
+    window = text[:limit]
+    floor = limit // 2
+    for marker in ("\n\n", "\n", ". ", " "):
+        at = window.rfind(marker)
+        if at >= floor:
+            return at + len(marker)
+    return limit
+
+
+def split_parts(turns: list[str], size: int = PART_CHARS, longest: int = PART_MAX) -> list[str]:
+    """Group consecutive turns into parts of at most `size` characters, split at turn
+    boundaries and joined by a blank line, in order. A turn longer than `size` is a part of its
+    own; one longer than `longest` is cut at a paragraph, line, sentence or word boundary into
+    pieces of at most `longest`, so every part fits a capture and no text is dropped."""
+    parts: list[str] = []
+    current: list[str] = []
+    used = 0
+    for turn in turns:
+        turn = turn.strip()
+        if not turn:
+            continue
+        while len(turn) > longest:
+            at = _cut_at(turn, longest)
+            if current:
+                parts.append("\n\n".join(current))
+                current, used = [], 0
+            parts.append(turn[:at].strip())
+            turn = turn[at:].strip()
+        if current and used + len(turn) > size:
+            parts.append("\n\n".join(current))
+            current, used = [], 0
+        current.append(turn)
+        used += len(turn) + 2
+        if len(current) == 1 and len(turn) > size:  # an over-long turn stands alone
+            parts.append("\n\n".join(current))
+            current, used = [], 0
+    if current:
+        parts.append("\n\n".join(current))
+    return [p for p in parts if p.strip()]
 
 
 def transcript_tail(path: str | Path | None, limit: int = TAIL_CHARS) -> str:
