@@ -6,14 +6,14 @@ Use the [agent guide](agent-guide.md) for workflows and [deployment guide](deplo
 
 | Interface | Entry point | Scope |
 | --- | --- | --- |
-| Local CLI | `python -m memoryking` / `memoryking` | Initialization, serving, status, doctor, credentials, capture and recall, host hooks (`hook`, `hooks install`), `influence` (where an observation went), `health` (is memory paying for itself), `trust` (hold captures from untrusted sources), `vault` (Markdown export and import), dashboard sign-in, JSON requests and offline recovery. |
+| Local CLI | `python -m memoryking` / `memoryking` | Initialization, serving, status, doctor, credentials, `folders` (which folder is which project), capture and recall, host hooks (`hook`, `hooks install`), `influence` (where an observation went), `health` (is memory paying for itself), `trust` (hold captures from untrusted sources), `vault` (Markdown export and import), dashboard sign-in, JSON requests and offline recovery. |
 | Memory tool adapter | `memoryking.memory_tool.MemoryTool` | Anthropic's `memory_20250818` file commands answered from a project: notes as versioned observations, `claims/` as proposals, every write receipted. |
 | Markdown vault | `memoryking vault export\|import` | The project as `<project>/<source>/<name>.md` files with provenance blocks, for hand editing and portability; import captures versions and proposals. |
 | pytest plugin | `pytest -p memoryking.pytest_plugin` | Records failing tests as observations when the environment names a store. |
 | Python client | `memoryking.sdk.LocalClient` | Local Unix-socket client bound to identity/project/history. |
 | Shared CLI/client | `python -m memoryking.shared`, `memoryking.shared_sdk.SharedClient` | PostgreSQL operators and authenticated HTTP requests. |
 | Framework adapters | `memoryking.integrations.<name>` | Lean tools in the shape of OpenAI-compatible function calling, the Claude Agent SDK, the OpenAI Agents SDK, LangChain/LangGraph (with a `BaseStore`) and LlamaIndex (with a memory block); the framework is imported lazily and never installed. See the [agent guide](agent-guide.md#using-memoryking-from-agent-frameworks). |
-| MCP stdio | `memoryking mcp` / `python -m memoryking.adapters.stdio` | The lean tool set by default, or the nine full tools with `--profile full`; starts the daemon when the store profile allows it. |
+| MCP stdio | `memoryking mcp` / `python -m memoryking.adapters.stdio` | The lean tool set by default, or the nine full tools with `--profile full`; starts the daemon when the store profile allows it. `--project NAME` binds one project; `--per-folder` (what `setup` without `--project` writes) binds the session's folder, see below. |
 | Shared MCP | `/v1/tenants/{tenant}/projects/{project}/mcp[?profile=full]` | Authenticated Streamable HTTP transport; lean by default. |
 | Reference agent | `python -m memoryking.reference_agent --help` | Create-file/readback task harness, checkpoint/recovery, the local recording provider or a policy adapter. |
 | Provider adapters | `memoryking.providers.adapter(policy, name, model)` | Anthropic, OpenAI-compatible and Vertex AI dispatch for `AuthorizedConversation`, built from the daemon's egress policy. |
@@ -716,6 +716,10 @@ Why a fact the assistant stated ranks below near-miss user text: the lexical ran
 Limits are 32 ordered phases, 256 steps, 64 prerequisite ids per step, 16 evidence references per step, 32 lesson references and the checkpoint's 128 distinct dependencies. The working request limit stays 128 KiB, so the maximal fields cannot all be used at once. Plan revisions are never retired, because completion evidence is checked against every earlier revision, so they count toward the tenant's 4,096 live checkpoints and a plan's history is bounded by that capacity. A read verifies the available history up to that capacity; a historical revision the reader cannot open conservatively makes the affected completion `unknown`. A listing inspects at most 64 task streams per page, returns at most 50 plans and stops before the page exceeds 96 KiB; continue an opaque cursor even when a page is empty. A changed frontier, authorization or history invalidates the cursor; restart the listing.
 
 The dashboard shows the agent-reported lifecycle separately from computed progress. Percent complete is not an estimate of elapsed time, cost or remaining effort. Nothing advances a plan automatically; agents call the plan commands with recorded results.
+
+## Projects per folder
+
+`memoryking setup HOST` without `--project` files memory by folder ([design](design.md#each-folder-is-its-own-project)); with `--project NAME` everything is one project, as before. The hook and the bridge take `--per-folder` in place of `--project`, and the user-level hooks also carry `--user-level`. `memoryking --profile default folders [list|point FOLDER PROJECT|remove FOLDER] [--json]` lists the record in the control directory (`folders.json`), points a folder at a named project (granting the agent on it with the owner's authority, making the project when new) or forgets a folder's entry (the project and its memory stay). Limits: the local profile on macOS and Linux; on Windows and with the shared PostgreSQL profile setup without `--project` stops with `per_folder_unsupported`. The record holds at most 1,000 folders. The error codes `per_folder_unsupported`, `folder_record_invalid`, `folder_project_unavailable` and `folder_unknown` are in [error codes](error-codes.md).
 
 ## Troubleshooting
 
