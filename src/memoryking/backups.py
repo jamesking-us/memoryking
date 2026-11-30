@@ -125,7 +125,7 @@ def check(directory: Path | None, every: str | None, now_ms: int) -> tuple[str, 
     if directory is None:
         return (
             "warn",
-            "no backup directory configured; `serve --backup-dir DIR --backup-every 1d` schedules them",
+            "no backup directory configured; `memoryking setup HOST` schedules them (unless run with --no-backups), or `serve --backup-dir DIR --backup-every 1d`",
         )
     backups = existing(directory)
     if not backups:

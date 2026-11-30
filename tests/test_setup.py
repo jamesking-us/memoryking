@@ -21,7 +21,7 @@ def tree(root: Path) -> dict[str, bytes]:
     found = {}
     for path in sorted(root.rglob("*")):
         parts = path.relative_to(root).parts
-        if not path.is_file() or "store" in parts:
+        if not path.is_file() or "store" in parts or "backups" in parts:
             continue
         if "control" in parts and not path.name.endswith(".credential"):
             continue
@@ -119,7 +119,7 @@ class SetupTests(unittest.TestCase):
         (codex / "config.toml").write_bytes(original)
 
         first = self.mk("setup", "codex", "--project", "demo", "--task", "t1")
-        self.assertEqual(6, len([row for row in first.stdout.splitlines() if row.strip()]))
+        self.assertEqual(7, len([row for row in first.stdout.splitlines() if row.strip()]))
         self.assertIn("semantic search: skipped", first.stdout)
         self.assertIn("no expiry", first.stdout)
         block = (codex / "config.toml").read_text()
@@ -377,6 +377,26 @@ class SetupTests(unittest.TestCase):
         self.assertIn("claude mcp add-json --scope local memoryking ", plain.stdout)
         removed = self.mk("setup", "claude-code", "--project", "demo", *one, "--remove", env=env)
         self.assertIn("claude mcp remove memoryking -s local", removed.stdout)
+
+    def test_the_users_own_files_name_the_full_path_and_a_directorys_file_the_bare_name(self):
+        bin_dir = Path(sys.executable).parent
+        if not (bin_dir / "memoryking").exists():
+            self.skipTest("no memoryking script beside this Python")
+        # `memoryking` on PATH is this installation, as after a tool install
+        env = {**self.env, "PATH": f"{bin_dir}:{self.env['PATH']}"}
+        own = self.mk("setup", "claude-code", "--project", "demo", "--dry-run", env=env)
+        # a host started outside a shell may not have that directory on its PATH
+        self.assertIn(json.dumps({"command": sys.executable})[1:-1], own.stdout)
+        self.assertNotIn('"command": "memoryking"', own.stdout)
+        self.assertNotIn("memoryking-hook ", own.stdout)
+        project = self.home / "work" / "shared"
+        project.mkdir(parents=True)
+        one = ("--scope", "project", "--cwd", str(project))
+        shared = self.mk("setup", "claude-code", "--project", "demo", *one, "--dry-run", env=env)
+        # a directory's file may be committed, so it names nothing of this machine
+        self.assertIn('"command": "memoryking"', shared.stdout)
+        self.assertIn("memoryking-hook ", shared.stdout)
+        self.assertNotIn(sys.executable, shared.stdout)
 
     def test_register_dry_run_and_a_refusal_do_not_hide_the_command(self):
         env, record = self.fake_claude()
