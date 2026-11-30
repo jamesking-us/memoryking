@@ -158,7 +158,9 @@ class FolderTests(unittest.TestCase):
                     out[kind] = hook["command"]
         return out
 
-    def run_hook(self, kind: str, directory: Path, extra: dict | None = None, commands=None):
+    def run_hook(
+        self, kind: str, directory: Path, extra: dict | None = None, commands=None, env=None
+    ):
         command = (commands or self.settings_commands())[kind]
         event = {
             "hook_event_name": {"prompt": "UserPromptSubmit", "session-end": "SessionEnd"}.get(
@@ -174,7 +176,7 @@ class FolderTests(unittest.TestCase):
             input=json.dumps(event),
             capture_output=True,
             text=True,
-            env=self.env,
+            env=env or self.env,
             cwd=self.home,
             timeout=60,
         )
@@ -562,6 +564,22 @@ class FolderTests(unittest.TestCase):
             alpha, [("recall", {"query": "note"})], {**self.env, "CLAUDE_PROJECT_DIR": str(beta)}
         )
         self.assertIn("kiwi", found["content"][0]["text"])
+        self.assertEqual({"alpha", "beta"}, set(self.projects().values()))
+
+    def test_a_hook_stays_with_the_folder_the_host_started_the_session_in(self):
+        alpha, beta = self.repo("alpha"), self.repo("beta")
+        self.setup_in(alpha)
+        self.say(alpha, "We settled on the quince ledger format for the harbour export.")
+        asked = {"prompt": "Which quince ledger format did we settle on for the harbour export?"}
+        # the session started in alpha and a command moved to beta: the hook stays with alpha,
+        # where the memory tools of that session are
+        started = {**self.env, "CLAUDE_PROJECT_DIR": str(alpha)}
+        moved = self.run_hook("prompt", beta, asked, env=started)
+        self.assertIn("quince", moved.stdout, moved.stderr)
+        self.assertEqual({"alpha"}, set(self.projects().values()))
+        # a session that starts in beta is beta's
+        own = self.run_hook("prompt", beta, asked)
+        self.assertNotIn("quince", own.stdout)
         self.assertEqual({"alpha", "beta"}, set(self.projects().values()))
 
     # --- a new folder seen twice at once ---------------------------------------------

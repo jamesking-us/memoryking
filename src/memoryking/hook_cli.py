@@ -205,7 +205,12 @@ def folder_project(args: argparse.Namespace, event: dict[str, Any], timeout: flo
     if args.relay or args.socket is None or not isinstance(args.credential, Path):
         raise LocalError("per_folder_unsupported")
     record = folders.Folders.for_credential(args.socket, args.credential)
-    return record.project_for(folders.repository_root(event["cwd"]), timeout=timeout)
+    # The directory the host started the session in, when it says so, as the bridge uses: a
+    # command that moves to another repository mid-session must not move the hooks to that
+    # repository's project while the memory tools stay with this one.
+    started_in = os.environ.get("CLAUDE_PROJECT_DIR") if args.host == "claude" else None
+    folder = folders.repository_root(started_in or event["cwd"])
+    return record.project_for(folder, timeout=timeout)
 
 
 def run(args: argparse.Namespace) -> int:
