@@ -57,6 +57,7 @@ from types import SimpleNamespace
 from memoryking import __version__, hooks, host_hooks, reviewing, setup_host
 from memoryking.adapters.local_ipc import Server, request
 from memoryking.adapters.local_store import LocalStore
+from memoryking.domain.local import LocalError
 
 from .. import gen
 from .base import HostConfig, Scope, SeedReport, Session
@@ -375,6 +376,8 @@ class MemoryKing:
                 elif self.ingest in {"hooks", "hookturns"}:
                     self._capture_whole(s, cred, ms, source="claude-session")
                     self._capture_user(s, cred, ms, joined=self.ingest == "hooks")
+                elif self.ingest == "hooktail":
+                    self._capture_tail(s, cred, scratch, ms)
                 else:
                     self._capture_session(s, cred, scratch)
                     if self.user_scope:
@@ -431,6 +434,38 @@ class MemoryKing:
             credential=cred,
             project=s.scope.project,
         )
+
+    def _capture_tail(self, s: Session, cred: Path, scratch: Path, ms: int) -> None:
+        """What the save hooks stored of a session before they kept it in parts: the newest
+        `TAIL_CHARS` characters of the conversation as one observation and the user's own turns
+        as another. The product's own readers do the work (`_tail`, `user_turns`, with the
+        index of tool results the hook builds); only the final capture calls are written here,
+        the old `save` having been replaced by the hook that keeps the whole session."""
+        safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)
+        transcript = scratch / f"{safe}.jsonl"
+        transcript.write_text(transcript_lines(s))
+        quotes = (host_hooks.third_party_index(transcript), [])
+        text, _ = host_hooks._tail(transcript, part="conversation", quotes=quotes)
+        turns, _ = host_hooks.user_turns(transcript, quotes=quotes)
+        for body, source, event in (
+            (text, "claude-session", hooks.event_id("claude-session", text, s.id)),
+            (turns, "user-claude", hooks.event_id("user-claude", turns, s.id)),
+        ):
+            if not body.strip():
+                continue
+            try:
+                hooks.capture(
+                    body,
+                    source=source,
+                    event=event,
+                    socket=self.socket,
+                    credential=cred,
+                    project=s.scope.project,
+                    observed_ms=ms,
+                )
+            except LocalError as exc:  # the same session twice in a haystack, on another day
+                if exc.code != "idempotency_conflict":
+                    raise
 
     def _parts_shape(self) -> tuple[int, bool]:
         """`parts4k` is parts of about 4 KiB; `parts4ku` the same plus the user's turns as an

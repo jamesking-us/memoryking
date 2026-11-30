@@ -143,10 +143,13 @@ class HostHookTests(unittest.TestCase):
         first = host_hooks.save(event, "pre-compact", task="retry-fix", **self.where)
         again = host_hooks.save(event, "pre-compact", task="retry-fix", **self.where)
         self.assertTrue(first["captured"])
-        self.assertEqual(first["observation"], again["observation"])
         self.assertEqual(first["source"], "claude-compact")
-        self.assertEqual(first["checkpoint"], again["checkpoint"])
-        self.assertEqual(again["revision"], 1)
+        self.assertEqual(first["revision"], 1)
+        # A second run over the same transcript has nothing new to capture, so it adds
+        # no record and no checkpoint.
+        self.assertFalse(again["captured"])
+        self.assertEqual(again["reason"], "nothing_new")
+        self.assertNotIn("checkpoint", again)
         # The briefing at the next session start cites what was saved.
         text = host_hooks.session_start(
             event, query="retry deadline", task="retry-fix", **self.where
@@ -320,12 +323,15 @@ class HostHookTests(unittest.TestCase):
         self._agent_checkpoint("retry-fix")
         compact = self._event("PreCompact", trigger="auto")
         first = host_hooks.save(compact, "pre-compact", task="retry-fix", **self.where)
+        with self.transcript.open("a") as stream:  # the session goes on, then ends
+            stream.write(json.dumps(CLAUDE_LINES[2]).replace("Tests pass", "Tests all pass") + "\n")
         ended = host_hooks.save(
             self._event("SessionEnd"), "session-end", task="retry-fix", **self.where
         )
         again = host_hooks.save(compact, "pre-compact", task="retry-fix", **self.where)
         self.assertEqual((first["revision"], ended["revision"]), (1, 2))
-        self.assertEqual(again["checkpoint"], first["checkpoint"])
+        self.assertFalse(again["captured"])
+        self.assertNotIn("checkpoint", again)
         text = host_hooks.session_start(
             self._event("SessionStart"), query="retry", task="retry-fix", **self.where
         )

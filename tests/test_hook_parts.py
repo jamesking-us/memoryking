@@ -1,0 +1,518 @@
+"""The save hooks keep a whole session, in parts, each turn once (roadmap P9-5).
+
+Transcripts are written here in the shape Claude Code writes them, with invented sentences, and
+replayed through the real hook code against a real local store."""
+
+import io
+import json
+import os
+import re
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from memoryking import hook_cli, hook_cursor, hook_spool, host_hooks
+from memoryking.adapters.local_ipc import Server
+from memoryking.adapters.local_store import LocalStore
+from memoryking.adapters.retrieval import Retrieval
+
+SECRET = "sk-" + "a1B2c3D4e5F6g7H8i9J0k1L2"
+
+
+def line(role, text):
+    if role == "user":
+        return {"type": "user", "message": {"role": "user", "content": text}}
+    return {
+        "type": "assistant",
+        "message": {"role": "assistant", "content": [{"type": "text", "text": text}]},
+    }
+
+
+def turn(n, width=600):
+    """An invented turn: a marker that appears once in a transcript, then filler."""
+    who = "user" if n % 2 == 0 else "assistant"
+    body = f"Ledger entry {n:04d} about the kiln at Harrow Quay. " + "Slate and tin. " * (
+        width // 15
+    )
+    return line(who, body)
+
+
+class PartsCase(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(dir="/tmp", prefix="mk-parts-")
+        self.root = Path(self.temp.name)
+        self.credential_file = LocalStore.initialize(self.root / "db", self.root / "ctl")
+        self.store = LocalStore(self.root / "db", self.root / "ctl")
+        self.server = Server(self.store)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+        self.where = {
+            "socket": self.server.path,
+            "credential": self.credential_file,
+            "project": "demo",
+        }
+        self.transcript = self.root / "transcript.jsonl"
+
+    def tearDown(self):
+        self.server.shutdown()
+        self.thread.join(timeout=5)
+        self.server.server_close()
+        self.store.close()
+        self.temp.cleanup()
+
+    def write(self, lines, mode="w"):
+        with self.transcript.open(mode) as stream:
+            for item in lines:
+                stream.write(json.dumps(item) + "\n")
+
+    def event(self, session="sess-one", **extra):
+        return {
+            "host": "claude",
+            "session": session,
+            "transcript": str(self.transcript),
+            "trigger": "auto",
+            **extra,
+        }
+
+    def stored(self, like="claude-%"):
+        rows = self.store.db.execute(
+            "SELECT * FROM observations WHERE source LIKE ? AND deleted=0 ORDER BY position",
+            (like,),
+        ).fetchall()
+        retrieval = Retrieval(self.store)
+        return [(r["source"], r["source_event"], retrieval._blob(r).decode("utf-8")) for r in rows]
+
+    def conversation(self):
+        return [t for s, _, t in self.stored() if s in {"claude-session", "claude-compact"}]
+
+    def count(self, marker):
+        return sum(text.count(marker) for text in self.conversation())
+
+    def save(self, kind="session-end", **extra):
+        return host_hooks.save(
+            self.event(**extra.pop("event", {})), kind, **{**self.where, **extra}
+        )
+
+
+class WholeSessionTests(PartsCase):
+    def test_a_session_far_longer_than_the_old_tail_is_stored_whole_in_parts_and_once(self):
+        lines = [turn(n) for n in range(120)]  # about 80 KiB of conversation
+        self.write(lines)
+        first = self.save()
+        self.assertTrue(first["captured"])
+        self.assertGreater(first["parts"], 10)
+        parts = self.conversation()
+        self.assertEqual(len(parts), first["parts"])
+        for n in range(120):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+        # Parts end at turn boundaries and none is far above the part size.
+        for text in parts:
+            self.assertLessEqual(len(text), host_hooks.PART_CHARS + 700)
+            self.assertTrue(text.startswith(("User: ", "Assistant: ")))
+        # A second run on the same transcript adds nothing.
+        before = len(self.stored("%"))
+        again = self.save()
+        self.assertFalse(again["captured"])
+        self.assertEqual(again["reason"], "nothing_new")
+        self.assertEqual(len(self.stored("%")), before)
+
+    def test_a_pre_compaction_capture_then_a_session_end_store_each_turn_once(self):
+        self.write([turn(n) for n in range(30)])
+        compact = self.save("pre-compact")
+        self.write([turn(n) for n in range(30, 55)], "a")
+        ended = self.save("session-end")
+        self.assertTrue(compact["captured"] and ended["captured"])
+        self.assertEqual(ended["from"], compact["to"])
+        for n in range(55):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+        self.assertTrue(any(s == "claude-compact" for s, _, _ in self.stored()))
+        self.assertTrue(any(s == "claude-session" for s, _, _ in self.stored()))
+
+    def test_a_line_still_being_written_is_taken_by_the_next_run(self):
+        self.write([turn(0), turn(1)])
+        half = json.dumps(turn(2))
+        with self.transcript.open("a") as stream:
+            stream.write(half[:40])
+        self.save()
+        self.assertEqual(self.count("Ledger entry 0002 "), 0)
+        with self.transcript.open("a") as stream:
+            stream.write(half[40:] + "\n")
+        self.save()
+        self.assertEqual(self.count("Ledger entry 0002 "), 1)
+        self.assertEqual(self.count("Ledger entry 0001 "), 1)
+
+    def test_one_turn_longer_than_a_capture_is_cut_into_pieces_and_all_of_it_stays(self):
+        words = " ".join(f"word{n:05d}" for n in range(9000))  # 90 KB, more than a capture holds
+        self.write([line("user", "Start."), line("assistant", words), line("user", "Thanks.")])
+        self.save()
+        text = "\n".join(self.conversation())
+        for n in (0, 4500, 8999):
+            self.assertEqual(text.count(f"word{n:05d}"), 1)
+        self.assertNotIn("[truncated]", text)
+        self.assertGreater(len(self.conversation()), 7)
+
+    def test_the_parts_have_a_key_of_their_own_and_none_is_the_old_kind(self):
+        self.write([turn(n) for n in range(8)])
+        self.save()
+        keys = [k for s, k, _ in self.stored() if s == "claude-session"]
+        self.assertTrue(keys)
+        for key in keys:
+            self.assertRegex(key, r"^hp-[0-9a-f]{16}-[0-9a-f]+-[0-9a-f]{12}$")
+        self.assertEqual(len({k.split("-")[1] for k in keys}), 1)
+
+
+class CursorTests(PartsCase):
+    def test_a_transcript_rewritten_by_a_compaction_does_not_store_a_session_twice(self):
+        self.write([turn(n) for n in range(40)])
+        self.save("pre-compact")
+        # The host rewrites the file: a summary replaces the first turns, the rest is kept.
+        summary = line("user", "Summary of the earlier conversation: the kiln.")
+        self.write([summary] + [turn(n) for n in range(25, 40)] + [turn(n) for n in range(40, 48)])
+        ended = self.save("session-end")
+        self.assertTrue(ended.get("rewritten"))
+        for n in range(48):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+
+    def test_a_transcript_replaced_by_an_unrelated_one_is_captured_from_its_start(self):
+        self.write([turn(n) for n in range(10)])
+        self.save("pre-compact")
+        self.write([line("user", "A different matter entirely, the harbour tide table.")])
+        ended = self.save("session-end")
+        self.assertTrue(ended["captured"])
+        self.assertTrue(ended["rewritten"])
+        self.assertEqual(self.count("harbour tide table"), 1)
+
+    def test_a_lost_cursor_stores_nothing_twice_for_what_it_captures_again(self):
+        self.write([turn(n) for n in range(30)])
+        self.save()
+        stored = len(self.stored())
+        for path in (self.root / "ctl" / hook_cursor.DIRECTORY).glob("*.json"):
+            path.unlink()
+        self.save()
+        self.assertEqual(len(self.stored()), stored)
+
+    def test_two_sessions_have_their_own_cursors(self):
+        self.write([turn(n) for n in range(6)])
+        self.save(event={"session": "alpha"})
+        again = self.save(event={"session": "beta"})
+        self.assertTrue(again["captured"])  # beta's first capture: a keyed part of its own
+
+    def test_without_a_place_for_a_cursor_the_hook_takes_the_newest_window(self):
+        blocker = self.root / "ctl" / hook_cursor.DIRECTORY
+        blocker.write_text("not a directory")
+        self.write([turn(n) for n in range(10)])
+        result = self.save()
+        self.assertTrue(result["captured"])
+        self.assertTrue(result["stateless"])
+        self.assertEqual(self.save()["parts"], result["parts"])  # replays, nothing new stored
+        self.assertEqual(self.count("Ledger entry 0003 "), 1)
+
+    def test_two_hooks_of_one_session_at_once_store_each_turn_once(self):
+        self.write([turn(n) for n in range(60)])
+        results = []
+
+        def run(kind):
+            results.append(self.save(kind))
+
+        threads = [threading.Thread(target=run, args=(k,)) for k in ("pre-compact", "session-end")]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        for n in range(60):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+
+    def test_a_lock_that_is_never_released_does_not_stop_a_capture_and_replays_cover_it(self):
+        self.write([turn(n) for n in range(6)])
+        cursor = hook_cursor.Cursor(
+            self.root / "ctl" / hook_cursor.DIRECTORY,
+            hook_cursor.session_key("claude", "sess-one", str(self.transcript)),
+        )
+        cursor.lock_file.touch()
+        with patch.object(hook_cursor, "LOCK_WAIT", 0.2):
+            started = time.monotonic()
+            result = self.save()
+        self.assertLess(time.monotonic() - started, 5)
+        self.assertTrue(result["captured"])
+
+
+class DeadlineTests(PartsCase):
+    def test_a_run_that_runs_out_of_time_stores_what_it_reached_and_the_next_run_goes_on(self):
+        self.write([turn(n) for n in range(90)])
+        clock = {"calls": 0}
+        real = time.monotonic
+
+        def monotonic():
+            clock["calls"] += 1
+            return real() + (0 if clock["calls"] < 40 else 10_000)
+
+        with patch.object(host_hooks.time, "monotonic", monotonic):
+            first = self.save(budget=60)
+        self.assertTrue(first["captured"])
+        self.assertGreater(first["remaining"], 0)
+        stored = self.conversation()
+        self.assertGreater(len(stored), 0)
+        self.assertLess(self.count("Ledger entry 0089 "), 1)
+        second = self.save()
+        self.assertNotIn("remaining", second)
+        for n in range(90):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+
+    def test_no_time_at_all_stores_nothing_and_loses_nothing(self):
+        self.write([turn(n) for n in range(12)])
+        first = self.save(budget=-1)
+        self.assertFalse(first["captured"])
+        self.save()
+        for n in range(12):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+
+    def test_a_transcript_read_in_several_windows_is_stored_whole(self):
+        self.write([turn(n) for n in range(40)])
+        with patch.object(host_hooks, "RUN_BYTES", 5_000):
+            result = self.save()
+        self.assertTrue(result["captured"])
+        for n in range(40):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+
+    def test_a_line_longer_than_a_window_is_read_whole(self):
+        big = "Quarry log " + "granite and chalk. " * 700
+        self.write([line("user", "Begin."), line("assistant", big), line("user", "End marker.")])
+        with patch.object(host_hooks, "RUN_BYTES", 4_000):
+            self.save()
+        self.assertEqual(self.count("End marker."), 1)
+        self.assertEqual(self.count("Quarry log"), 1)
+
+    def test_a_store_that_fails_halfway_leaves_the_cursor_after_the_last_stored_part(self):
+        self.write([turn(n) for n in range(30)])
+        real = host_hooks.hooks.capture
+        calls = {"n": 0}
+
+        def flaky(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 4:
+                raise host_hooks.LocalError("capacity_exceeded")
+            return real(*args, **kwargs)
+
+        with patch.object(host_hooks.hooks, "capture", flaky):
+            with self.assertRaises(host_hooks.LocalError):
+                self.save()
+        self.save()
+        for n in range(30):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+
+
+class SafetyTests(PartsCase):
+    def test_a_secret_is_replaced_in_every_part_and_never_stored(self):
+        lines = []
+        for n in range(30):
+            lines.append(turn(n))
+        lines[7] = line("user", f"Use the key {SECRET} for the harbour office, entry 7.")
+        lines[22] = line("assistant", f"The deploy token_value={SECRET} was set, entry 22.")
+        self.write(lines)
+        result = self.save()
+        self.assertGreaterEqual(result["redacted"], 2)
+        for _, _, text in self.stored():
+            self.assertNotIn(SECRET, text)
+        self.assertIn("redacted before capture", "\n".join(self.conversation()))
+
+    def test_tool_inputs_are_never_read_and_successful_tool_results_never_stored(self):
+        call = {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "type": "tool_use",
+                        "id": "t1",
+                        "name": "Bash",
+                        "input": {"command": "echo INPUT-MARKER-SEVEN"},
+                    }
+                ],
+            },
+        }
+        ok = {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [
+                    {"type": "tool_result", "tool_use_id": "t1", "content": "RESULT-MARKER-NINE"}
+                ],
+            },
+        }
+        bad = {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "tool_result",
+                        "tool_use_id": "t2",
+                        "is_error": True,
+                        "content": "ERROR-MARKER-ELEVEN: no such cask",
+                    }
+                ],
+            },
+        }
+        self.write([line("user", "Open the cask."), call, ok, bad, line("assistant", "Done.")])
+        self.save()
+        everything = "\n".join(t for _, _, t in self.stored("%"))
+        self.assertNotIn("INPUT-MARKER-SEVEN", everything)
+        self.assertNotIn("RESULT-MARKER-NINE", everything)
+        tool = [t for s, _, t in self.stored() if s == "claude-tool"]
+        self.assertEqual(len(tool), 1)
+        self.assertIn("ERROR-MARKER-ELEVEN", tool[0])
+        self.assertNotIn("ERROR-MARKER-ELEVEN", "\n".join(self.conversation()))
+
+    def test_text_copied_from_a_tool_goes_to_the_third_party_record_in_every_part(self):
+        copied = "The ferry table lists departures at dawn dusk and midnight from pier nine"
+        call = {
+            "type": "assistant",
+            "message": {
+                "role": "assistant",
+                "content": [{"type": "tool_use", "id": "t1", "name": "Read", "input": {}}],
+            },
+        }
+        ok = {
+            "type": "user",
+            "message": {
+                "role": "user",
+                "content": [{"type": "tool_result", "tool_use_id": "t1", "content": copied}],
+            },
+        }
+        lines = [turn(n) for n in range(14)] + [call, ok]
+        lines += [line("assistant", f"I read it: {copied}.")] + [turn(n) for n in range(20, 30)]
+        self.write(lines)
+        self.save()
+        self.assertNotIn("dawn dusk and midnight", "\n".join(self.conversation()))
+        tool = "\n".join(t for s, _, t in self.stored() if s == "claude-tool")
+        self.assertIn("dawn dusk and midnight", tool)
+
+    def test_the_users_own_turns_are_kept_once_and_only_the_new_ones_each_run(self):
+        self.write([turn(n) for n in range(10)])
+        first = self.save("pre-compact")
+        self.write([turn(n) for n in range(10, 20)], "a")
+        second = self.save("session-end")
+        users = [t for _, _, t in self.stored("user-claude")]
+        self.assertEqual(len(users), 2)
+        for n in range(0, 20, 2):
+            self.assertEqual(sum(t.count(f"Ledger entry {n:04d} ") for t in users), 1, n)
+        for n in range(1, 20, 2):
+            self.assertEqual(sum(t.count(f"Ledger entry {n:04d} ") for t in users), 0, n)
+        self.assertIn("user_observation", first)
+        self.assertIn("user_observation", second)
+
+    def test_a_preference_is_captured_once_across_runs(self):
+        self.write(
+            [
+                line("assistant", "Should the changelog use dotted dates from now on?"),
+                line("user", "Yes, always use dotted dates in every project I work on."),
+            ]
+        )
+        self.save("pre-compact")
+        self.write([turn(n) for n in range(6)], "a")
+        self.save("session-end")
+        said = [t for s, _, t in self.stored("user-claude%") if "preference" in s]
+        self.assertLessEqual(len(said), 2)
+
+
+class BriefingTests(PartsCase):
+    def test_the_start_briefing_shows_how_the_last_session_ended_across_its_parts(self):
+        lines = [turn(n, 200) for n in range(40)]
+        lines.append(line("assistant", "FINAL-CONCLUSION: the kiln door must stay shut."))
+        self.write(lines)
+        self.save()
+        packet = host_hooks.session_start(self.event(), **self.where)
+        self.assertIn("FINAL-CONCLUSION", packet)
+        self.assertIn("Ledger entry 0039", packet)  # more than the last short part
+
+
+class RemainderTests(PartsCase):
+    def test_a_session_end_that_ran_out_of_time_hands_the_rest_to_a_worker_that_stores_it(self):
+        self.write([turn(n) for n in range(40)])
+        argv = [
+            "hook",
+            "session-end",
+            "--host",
+            "claude",
+            "--socket",
+            str(self.where["socket"]),
+            "--credential",
+            str(self.credential_file),
+            "--project",
+            "demo",
+        ]
+        raw = json.dumps(
+            {
+                "session_id": "sess-one",
+                "transcript_path": str(self.transcript),
+                "hook_event_name": "SessionEnd",
+                "prompt_id": "p",
+                "cwd": str(self.root),
+            }
+        )
+        with (
+            patch.object(host_hooks, "SESSION_END_SECONDS", -1),
+            patch.object(hook_spool, "_worker") as worker,
+            patch("sys.stdin", io.StringIO(raw)),
+        ):
+            self.assertEqual(0, hook_cli.main(argv))
+        self.assertEqual(1, worker.call_count)  # the host's deadline does not decide
+        self.assertEqual(0, len(self.conversation()))
+        records = sorted((self.root / "ctl" / hook_spool.DIRECTORY).glob("*.json"))
+        self.assertEqual(1, len(records))
+        # What the worker does: the same capture, from the cursor, with no host deadline.
+        self.assertEqual(0, hook_cli.main([*argv, "--spool", str(records[0])]))
+        for n in range(40):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+        self.assertEqual([], sorted((self.root / "ctl" / hook_spool.DIRECTORY).glob("*.json")))
+
+
+class RelayShapeTests(PartsCase):
+    def test_a_credential_that_is_not_a_path_keeps_its_cursor_in_the_state_directory(self):
+        where = hook_cursor.directory(object(), {"XDG_STATE_HOME": str(self.root / "state")})
+        self.assertEqual(where, self.root / "state" / "memoryking" / hook_cursor.DIRECTORY)
+        windows = hook_cursor.directory(None, {"LOCALAPPDATA": str(self.root / "local")})
+        self.assertEqual(windows, self.root / "local" / "MemoryKing" / hook_cursor.DIRECTORY)
+
+
+class CursorFileTests(unittest.TestCase):
+    def test_a_damaged_cursor_is_ignored_and_pruning_removes_only_old_files(self):
+        with tempfile.TemporaryDirectory(dir="/tmp") as temp:
+            where = Path(temp) / "cursors"
+            cursor = hook_cursor.Cursor(where, "k" * 32)
+            cursor.file.write_text("{not json")
+            self.assertEqual(cursor.load(), {})
+            cursor.file.write_text(json.dumps({"v": 1, "offset": "x", "anchor": "", "tail": []}))
+            self.assertEqual(cursor.load(), {})
+            old = where / "old.json"
+            old.write_text("{}")
+            past = time.time() - 200 * 86_400
+            os.utime(old, (past, past))
+            cursor.prune()
+            self.assertFalse(old.exists())
+            self.assertTrue(cursor.file.exists())
+
+
+class SplitTests(unittest.TestCase):
+    def test_parts_split_at_turn_boundaries_and_keep_every_character(self):
+        turns = [f"User: turn {n} " + "x" * 300 for n in range(20)]
+        parts = host_hooks.split_parts(turns, 1000)
+        self.assertTrue(all(len(p) <= 1000 for p in parts))
+        self.assertEqual("\n\n".join(parts), "\n\n".join(turns))
+        for part in parts:
+            self.assertTrue(part.startswith("User: turn "))
+
+    def test_a_turn_longer_than_the_size_is_a_part_of_its_own_and_a_huge_one_is_cut(self):
+        turns = ["User: short", "User: " + "a" * 2500, "User: tail", "User: " + "b " * 3000]
+        parts = host_hooks.split_parts(turns, 1000, 4000)
+        self.assertIn("User: short", parts)
+        self.assertIn("User: " + "a" * 2500, parts)
+        self.assertEqual(re.sub(r"\s", "", "".join(parts)), re.sub(r"\s", "", "".join(turns)))
+        self.assertTrue(all(len(p) <= 4000 for p in parts))
+
+
+if __name__ == "__main__":
+    unittest.main()

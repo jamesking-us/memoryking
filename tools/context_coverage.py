@@ -265,7 +265,8 @@ UNITS = {
     "session": "sessions",
     "hooks": "hooks",
     "hookturns": "hookturns",
-    "hooktail": "hook",  # the save hook as installed: its own code over a transcript
+    "hooktail": "hooktail",  # the hooks before parts: newest 16 KiB and the user's turns
+    "hookproduct": "hook",  # the hooks as built now, run over a transcript
     **{f"parts{size}{user}": f"parts{size}k{user}" for size in (1, 2, 4, 8) for user in ("", "u")},
 }
 

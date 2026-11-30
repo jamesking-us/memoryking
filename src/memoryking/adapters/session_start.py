@@ -23,7 +23,7 @@ from memoryking.adapters.corrections import Corrections
 from memoryking.adapters.token_count import counter
 from memoryking.domain.briefing import budget_scope, pack
 from memoryking.domain.local import Decision, LocalError, is_user_project
-from memoryking.domain.provenance import is_third_party, without_tool_errors
+from memoryking.domain.provenance import HOOK_PART, is_third_party, without_tool_errors
 from memoryking.domain.selectors import bindings
 
 if TYPE_CHECKING:
@@ -253,7 +253,12 @@ def start(
                 entry["retirement_requested"] = True
             recent.append((row["position"], entry))
         # 3b. How the newest session captured by a host hook ended: its last text, which is
-        # where the agent states what it concluded (a failed approach, a finding).
+        # where the agent states what it concluded (a failed approach, a finding). A session the
+        # hooks stored in parts ends in a part that may be short, so the parts before it (the same
+        # session, newest first) are shown too, each cited by itself, until about
+        # SESSION_TAIL_BYTES of the end are on the page.
+        ended: str | None = None
+        covered = 0
         for row in db.execute(
             retrieval.SCOPE
             + "(o.source LIKE ? OR o.source LIKE ?) ORDER BY o.position DESC,o.id DESC LIMIT 17",
@@ -262,8 +267,17 @@ def start(
             found = observation(row["id"])
             if found is None or row["id"] in seen or not SESSION_SOURCE.match(found[0]["source"]):
                 continue
+            part = HOOK_PART.match(found[0]["source_event"] or "")
+            if ended is not None and (part is None or part.group(1) != ended):
+                continue
             seen.add(row["id"])
-            entry = _episode(retrieval, found[0], "last_session", SESSION_TAIL_BYTES, tail=True)
+            entry = _episode(
+                retrieval,
+                found[0],
+                "last_session",
+                max(SESSION_TAIL_BYTES - covered, 400),
+                tail=True,
+            )
             # Sessions captured before tool errors were stored apart hold them in their text.
             entry["text"] = without_tool_errors(entry["text"])
             if not entry["text"].strip():
@@ -271,7 +285,10 @@ def start(
             if found[1]:
                 entry["retirement_requested"] = True
             recent.append((row["position"], entry))
-            break
+            covered += len(entry["text"].encode())
+            if part is None or covered >= SESSION_TAIL_BYTES:
+                break
+            ended = part.group(1)
         # 3c. The newest observations of the user's own scope (what they told any of their
         # agents, in any project), when this agent acts for a user.
         scope_project = s.user_scope(who, "read", at)
