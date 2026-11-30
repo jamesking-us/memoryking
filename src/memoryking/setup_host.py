@@ -39,6 +39,10 @@ CODEX_BEGIN = (
 )
 CODEX_END = "# <<< memoryking setup codex"
 DURATIONS = {"m": 60_000, "h": 3_600_000, "d": 86_400_000}
+BACKUP_FIELDS = ("backup_dir", "backup_every", "backup_keep")
+BACKUP_EVERY = "1d"
+BACKUP_KEEP = 14  # the daemon's own default retention
+FIRST_BACKUP_SECONDS = 20.0
 
 
 def sha(data: bytes) -> str:
@@ -192,21 +196,106 @@ def codex_with(text: str, block: str) -> str:
 # --- Steps --------------------------------------------------------------------------
 
 
+def backup_dir_problem(directory: Path, store: Path, control: Path) -> bool:
+    """A backup directory may not be, hold or lie inside the store or control directory."""
+    here = directory.resolve()
+    for other in (store.resolve(), control.resolve()):
+        if here == other or other in here.parents or here in other.parents:
+            return True
+    return False
+
+
+def default_backup_dir(values: dict[str, Any], home: Path, name: str) -> Path:
+    """`backups` beside `store` and `control` when they share a parent (what setup creates),
+    else under the profile's name in ~/.memoryking."""
+    store, control = Path(values["store"]), Path(values["control"])
+    if store.name == "store" and control.name == "control" and store.parent == control.parent:
+        return store.parent / "backups"
+    return home / ".memoryking" / name / "backups"
+
+
+SAME_DISK = (
+    "A backup on the same disk does not protect against losing the disk: `--backup-dir DIR` "
+    "keeps them elsewhere. The control directory is not part of a backup and needs a copy of "
+    "its own (deployment guide, Backup and recovery)."
+)
+
+
+def apply_backups(
+    values: dict[str, Any], args: Any, home: Path, name: str, had: dict[str, Any] | None
+) -> str:
+    """Set the scheduled-backup fields in `values` (a profile's settings) and return the line
+    for the summary. `had` is the profile as it was, or None for a store setup creates.
+
+    A new store, and a profile with no backup directory, gets daily backups with the daemon's
+    default retention in a directory beside the store; settings already there are kept, and
+    `--backup-dir` changes only the directory. `--no-backups` removes the setting (backups
+    already made stay)."""
+    old = {f: had[f] for f in BACKUP_FIELDS if had and f in had}
+    if getattr(args, "no_backups", False):
+        for field in BACKUP_FIELDS:
+            values.pop(field, None)
+        if "backup_dir" in old:
+            return (
+                "turned off (--no-backups): the schedule was removed from the profile and "
+                f"the backups already in {old['backup_dir']} stay"
+            )
+        return "off (--no-backups): no scheduled backups"
+    if args.backup_dir is not None:
+        values["backup_dir"] = str(Path(args.backup_dir).resolve())
+    elif "backup_dir" not in values:
+        values["backup_dir"] = str(default_backup_dir(values, home, name))
+    if backup_dir_problem(
+        Path(values["backup_dir"]), Path(values["store"]), Path(values["control"])
+    ):
+        raise LocalError("backup_requires_new_external_directory")
+    values.setdefault("backup_every", BACKUP_EVERY)
+    values.setdefault("backup_keep", BACKUP_KEEP)
+    what = (
+        f"a backup every {values['backup_every']} into {values['backup_dir']}, the newest "
+        f"{values['backup_keep']} kept"
+    )
+    if had is None:
+        return f"on: {what}. {SAME_DISK}"
+    if "backup_dir" not in old:
+        return f"turned on for this existing profile, which had none: {what}. {SAME_DISK}"
+    if old == {f: values[f] for f in BACKUP_FIELDS}:
+        return f"already on: {what}. {SAME_DISK}"
+    return f"on, settings updated: {what}. {SAME_DISK}"
+
+
+def wait_first_backup(directory: Path) -> bool:
+    """Wait for the daemon's first scheduled backup (it makes one as soon as it starts)."""
+    from memoryking import backups
+
+    deadline = time.monotonic() + FIRST_BACKUP_SECONDS
+    while not backups.existing(directory):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.2)
+    return True
+
+
 def ensure_store(
     name: str, args: Any, home: Path, config: Path, say: dict[str, str]
 ) -> tuple[dict[str, Any], bool]:
     """The profile's resolved settings, creating store and profile when `name` is new."""
     known = profiles.load(config)
+    store_only = getattr(args, "store_only", False)  # the Windows store side keeps its settings
     if name in known:
         profile = profiles.resolve(name, config)
         wanted = {**known[name], "autostart": True}
         if args.dashboard_port is not None:
             wanted["dashboard_port"] = args.dashboard_port
+        if not store_only:
+            say["backups"] = apply_backups(wanted, args, home, name, known[name])
         say["store"] = f"existing profile {name} at {profile['store']}"
         if wanted != known[name]:
             if not args.dry_run:
                 profiles.save(name, wanted, config)
-            say["store"] = f"existing profile {name}, updated (autostart, dashboard port)"
+            say["store"] = f"existing profile {name}, updated (autostart, dashboard port, backups)"
+            for field in BACKUP_FIELDS:
+                profile.pop(field, None)
             profile.update(wanted)
         return profile, False
     base = (args.data_dir or home / ".memoryking" / name).resolve()
@@ -217,6 +306,8 @@ def ensure_store(
     values: dict[str, Any] = {"store": str(store), "control": str(control), "autostart": True}
     if args.dashboard_port is not None:
         values["dashboard_port"] = args.dashboard_port
+    if not store_only:
+        say["backups"] = apply_backups(values, args, home, name, None)
     if not args.dry_run:
         LocalStore.initialize(store, control)
         profiles.save(name, values, config)
@@ -351,6 +442,7 @@ def run(args: Any) -> int:
     store_only = getattr(args, "store_only", False)
     if store_only:
         refuse_foreign_filesystem(args.data_dir or home / ".memoryking" / name)
+    before = profiles.load(config).get(name, {})
     profile, created = ensure_store(name, args, home, config, say)
     control = Path(profile["control"])
     credential = control / f"{args.principal}.credential"
@@ -362,13 +454,29 @@ def run(args: Any) -> int:
             "credential": str(credential),
             "autostart": True,
         }
+        # The agent profile starts the daemon on demand (hooks, bridge), so it carries the
+        # schedule too: whichever profile starts the daemon, backups keep running.
+        wanted.update({f: profile[f] for f in BACKUP_FIELDS if f in profile})
         if known.get(agent_profile) != wanted:
             profiles.save(agent_profile, wanted, config)
     store_line = say["store"]
     if args.dry_run:
         say["store"] = store_line + ("; would start the daemon" if created else "")
     else:
+        if (
+            not created
+            and not store_only
+            and any(profile.get(f) != before.get(f) for f in BACKUP_FIELDS)
+        ):
+            daemon.stop(profile)  # a running daemon reads the schedule when it starts
         started = daemon.ensure(name, config)
+        if "backup_dir" in profile and not store_only:
+            made = wait_first_backup(Path(profile["backup_dir"]))
+            say["backups"] += (
+                " The first backup is made."
+                if made
+                else " The first backup is still being made; `memoryking doctor` shows it."
+            )
         say["store"] = (
             store_line
             + "; daemon "
@@ -553,6 +661,13 @@ def remove(args: Any, files: Files, home: Path, cwd: Path) -> int:
         "The store, the agent credential and the daemon are kept: `memoryking credential "
         "revoke` withdraws the credential, `memoryking stop` stops the daemon."
     )
+    kept = profiles.load(profiles.config_path()).get(args.profile or "default", {})
+    if "backup_dir" in kept:
+        print(
+            f"Scheduled backups are kept too, with their setting and the backups in "
+            f"{kept['backup_dir']}: a setup run with --no-backups turns the "
+            "schedule off."
+        )
     return 0
 
 
@@ -643,6 +758,7 @@ def summary(args: Any, say: dict[str, str], printed: list[str], files: Files) ->
     prefix = "[dry run] " if args.dry_run else ""
     lines = [
         f"{prefix}store and daemon: {say['store']}",
+        f"{prefix}scheduled backups: {say['backups']}",
         f"{prefix}agent credential: {say['credential']}",
         f"{prefix}MCP bridge: {say['mcp']}",
         f"{prefix}session hooks: {say['hooks']}",
