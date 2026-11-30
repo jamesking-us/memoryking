@@ -364,6 +364,14 @@ cannot drift from what the service says. Codes are grouped by their first word.
 | `feedback_scope_mismatch` | Feedback must match the task and run of the referenced briefing. |
 | `feedback_use_required` | State whether the memory was used and how useful it was. |
 
+## folder
+
+| Code | What to do |
+| --- | --- |
+| `folder_project_unavailable` | No project could be made for this folder: the agent credential is revoked, expired or replaced, or no free name was found; run `memoryking setup <host>` again. |
+| `folder_record_invalid` | The record of folders in the control directory (folders.json) is damaged; fix or remove it, then run `memoryking folders` to see what it holds. |
+| `folder_unknown` | No folder of that path is in the record; `memoryking folders` lists them. |
+
 ## git
 
 | Code | What to do |
@@ -696,6 +704,12 @@ cannot drift from what the service says. Codes are grouped by their first word.
 | --- | --- |
 | `owner_busy_or_unsafe` | Another process owns the store, or the lock file is not private. |
 | `owner_closed` | The store was closed; open it again. |
+
+## per
+
+| Code | What to do |
+| --- | --- |
+| `per_folder_unsupported` | Setup without --project (a project per folder) needs the local store on macOS or Linux; on Windows and with the shared PostgreSQL profile, pass --project NAME. |
 
 ## plan
 

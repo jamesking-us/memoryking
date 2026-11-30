@@ -26,19 +26,13 @@ import time
 from pathlib import Path
 from typing import Any
 
-from memoryking import daemon, host_hooks, profiles, session_bindings
+from memoryking import daemon, folders, host_hooks, profiles, session_bindings
 from memoryking.adapters.local_files import atomic, private_dir
 from memoryking.adapters.local_ipc import request
 from memoryking.adapters.local_store import LocalStore
 from memoryking.domain.local import LocalError
+from memoryking.folders import NEEDED
 
-# What the lean tools need, and why. `review` is not here: it is only for chat review.
-NEEDED = {
-    "capture": "remember, correct, propose, forget and feedback write memory",
-    "read": "recall, resume, fetch and recent read it",
-    "checkpoint": "save_progress writes task progress",
-    "handoff": "hand_off passes a task to another principal",
-}
 HOOK_HOST = {"claude-code": "claude", "codex": "codex"}
 CODEX_BEGIN = (
     "# >>> memoryking setup codex: managed block; undo with `memoryking setup codex --remove`"
@@ -72,14 +66,14 @@ def mcp_entry(command: list[str]) -> dict[str, Any]:
     }
 
 
-def bridge_command(agent_profile: str, project: str, bindings: list[str]) -> list[str]:
+def bridge_command(agent_profile: str, project: str | None, bindings: list[str]) -> list[str]:
+    """The bridge's command; without a project, the project is the session's folder."""
     command = [
         *launcher(),
         "mcp",
         "--store-profile",
         agent_profile,
-        "--project",
-        project,
+        *(["--project", project] if project else ["--per-folder"]),
         "--profile",
         "lean",
     ]
@@ -294,6 +288,27 @@ def ensure_credential(
     )
 
 
+def ensure_folder(
+    profile: dict[str, Any], args: Any, path: Path, folder: Path, say: dict[str, str]
+) -> str:
+    """Per-folder setup: record when the agent's access ends, then connect this folder first
+    (the owner's grant of the agent on its project, as for every later folder). Returns the
+    folder's project."""
+    expires = int(time.time() * 1000) + duration_ms(args.expires) if args.expires else None
+    record = folders.Folders(Path(profile["control"]), Path(profile["socket"]), args.principal)
+    record.configure(expires)
+    project = record.project_for(folder, revive=True)
+    if record.token and (not path.exists() or path.read_text(encoding="utf-8") != record.token):
+        atomic(path, record.token.encode())
+    say["credential"] = (
+        f"issued {path.name} ({', '.join(NEEDED)}; "
+        + (f"expires in {args.expires}" if args.expires else "no expiry")
+        + f"); it is granted on a project when a folder is first opened. {folder} is project "
+        f"{project}"
+    )
+    return project
+
+
 def hook_changes(args: Any, agent_profile: str, home: Path, cwd: Path) -> tuple[Path, str]:
     result = host_hooks.install(
         host=HOOK_HOST[args.host],
@@ -364,11 +379,25 @@ def run(args: Any) -> int:
                 else "already running"
             )
         )
-    ensure_credential(profile, args, credential, args.dry_run, say)
+    per_folder = args.project is None
+    project = args.project
+    if per_folder:
+        if store_only:
+            raise LocalError("per_folder_unsupported")
+        folder = folders.repository_root(cwd)
+        if args.dry_run:
+            say["credential"] = (
+                f"would issue {credential.name}: {', '.join(NEEDED)}, granted on a project of "
+                f"its own for each folder when it is first opened; {folder} first"
+            )
+        else:
+            project = ensure_folder(profile, args, credential, folder, say)
+    else:
+        ensure_credential(profile, args, credential, args.dry_run, say)
     if store_only:
         # The store side of a Windows setup: the host is configured on the Windows side,
         # which reaches this store through `memoryking relay --profile AGENT_PROFILE`.
-        guarded_semantic(name, args, profile, say)
+        guarded_semantic(name, args, profile, say, project)
         print(json.dumps({"agent_profile": agent_profile, "store": profile["store"], "say": say}))
         return 0
     command = bridge_command(agent_profile, args.project, args.binding)
@@ -386,7 +415,7 @@ def run(args: Any) -> int:
             else "; the prompt-time recall hook recalls for each prompt (turn it off with "
             "--no-prompt-hook, or MEMORYKING_PROMPT_HOOK=off in the host's environment)"
         )
-    guarded_semantic(name, args, profile, say)
+    guarded_semantic(name, args, profile, say, project)
     files.save()
     summary(args, say, printed, files)
     return 0
@@ -420,8 +449,9 @@ def register(
             return (
                 f"existing entry kept, not written: [mcp_servers.memoryking] already exists in {path}"
             ), [
-                "The hooks installed now belong to project "
-                f"{args.project} and this store, but the existing MCP entry was left as it is "
+                "The hooks installed now belong to "
+                + (f"project {args.project}" if args.project else "each folder's project")
+                + " and this store, but the existing MCP entry was left as it is "
                 "and may point at another project or store.",
                 "To make it match, set its command and args to the following, or delete "
                 "that [mcp_servers.memoryking] table and run this setup again:",
@@ -526,10 +556,12 @@ def remove(args: Any, files: Files, home: Path, cwd: Path) -> int:
     return 0
 
 
-def guarded_semantic(name: str, args: Any, profile: dict[str, Any], say: dict[str, str]) -> None:
+def guarded_semantic(
+    name: str, args: Any, profile: dict[str, Any], say: dict[str, str], project: str | None = None
+) -> None:
     """The semantic step, which never stops the rest of setup."""
     try:
-        semantic_step(name, args, profile, say)
+        semantic_step(name, args, profile, say, project)
     except (LocalError, OSError) as exc:  # the rest of setup stands; semantic search can be retried
         code = exc.code if isinstance(exc, LocalError) else type(exc).__name__
         say["semantic"] = (
@@ -538,7 +570,13 @@ def guarded_semantic(name: str, args: Any, profile: dict[str, Any], say: dict[st
         )
 
 
-def semantic_step(name: str, args: Any, profile: dict[str, Any], say: dict[str, str]) -> None:
+def semantic_step(
+    name: str,
+    args: Any,
+    profile: dict[str, Any],
+    say: dict[str, str],
+    project: str | None = None,
+) -> None:
     """Turn semantic search on; say what it did, and what to run if it could not.
 
     This is the one place `setup` fetches anything: the pinned model, with what is fetched
@@ -549,6 +587,7 @@ def semantic_step(name: str, args: Any, profile: dict[str, Any], say: dict[str, 
     from memoryking.__main__ import semantic_configure
 
     retry = "`memoryking semantic enable` retries"
+    where = f"project {project}" if project else "each folder's project when it is first opened"
     if args.no_semantic or os.environ.get("MEMORYKING_SEMANTIC") == "off":
         say["semantic"] = (
             "skipped (--no-semantic): search uses keywords; `memoryking semantic enable` "
@@ -563,7 +602,7 @@ def semantic_step(name: str, args: Any, profile: dict[str, Any], say: dict[str, 
         if semantic.verified():
             say["semantic"] = (
                 f"the local model {semantic.MODEL} is already installed and verified; nothing "
-                f"would be downloaded, and search would be turned on for project {args.project}"
+                f"would be downloaded, and search would be turned on for {where}"
             )
         else:
             say["semantic"] = (
@@ -580,17 +619,22 @@ def semantic_step(name: str, args: Any, profile: dict[str, Any], say: dict[str, 
                 f"Setup is otherwise complete; {retry} when that is fixed"
             )
             return
+    if project is None:
+        say["semantic"] = (
+            "the model is installed; each folder's project turns it on when first opened"
+        )
+        return
     socket = Path(profile["socket"])
     token = (Path(profile["control"]) / "owner.credential").read_text(encoding="utf-8").strip()
     if (
-        request(socket, token, "status", {"project": args.project}).get("semantic", {}).get("model")
+        request(socket, token, "status", {"project": project}).get("semantic", {}).get("model")
         != semantic.MODEL
     ):
         daemon.stop(profile)  # the daemon loads an installed model when it starts
         daemon.ensure(name)
-    semantic_configure(argparse.Namespace(socket=socket), token, args.project, "experimental")
+    semantic_configure(argparse.Namespace(socket=socket), token, project, "experimental")
     say["semantic"] = (
-        f"on for project {args.project} with {semantic.MODEL}; indexing runs in the background "
+        f"on for project {project} with {semantic.MODEL}; indexing runs in the background "
         "and `memoryking status` shows its progress"
     )
 
@@ -606,7 +650,8 @@ def summary(args: Any, say: dict[str, str], printed: list[str], files: Files) ->
     ]
     if "environment" in say:  # Windows: the per-user relay variables
         lines.append(f"{prefix}user environment: {say['environment']}")
-    lines.append(f"undo: memoryking setup {args.host} --project {args.project} --remove")
+    which = f" --project {args.project}" if args.project else ""
+    lines.append(f"undo: memoryking setup {args.host}{which} --remove")
     for path, text in files.pending:
         printed = [*printed, f"--- {path} would contain:", text.rstrip("\n")]
     print("\n".join(lines + [""] * bool(printed) + printed))

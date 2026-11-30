@@ -18,6 +18,8 @@ import atexit
 import json
 import os
 import sys
+import threading
+import time
 from pathlib import Path
 from typing import Any
 
@@ -88,6 +90,18 @@ def add_hook_arguments(hk: argparse.ArgumentParser) -> None:
     hk.add_argument("--socket", type=Path)
     hk.add_argument("--credential", type=Path)
     hk.add_argument("--project", help="Default: MEMORYKING_PROJECT")
+    hk.add_argument(
+        "--per-folder",
+        action="store_true",
+        help="The project is the folder the session runs in (its repository), made the first "
+        "time it is seen; instead of --project",
+    )
+    hk.add_argument(
+        "--user-level",
+        action="store_true",
+        help="This hook is installed for the user, not for a directory: it stays silent in a "
+        "directory that has hooks of its own (written by `memoryking setup --per-folder`)",
+    )
     hk.add_argument("--task", help="Resume this task at start; checkpoint it before loss")
     hk.add_argument(
         "--query", help="Briefing query at session start; default: the query-free session start"
@@ -167,6 +181,38 @@ def autostart(args: Any) -> None:
         daemon.ensure(args.profile, args.config)
 
 
+def silent(args: argparse.Namespace, raw: str, argv: list[str]) -> bool:
+    """True when this user-level hook must say and save nothing because the session's
+    directory has MemoryKing hooks of its own, which then brief and save once. Any trouble
+    deciding means not silent, as before."""
+    try:
+        from memoryking import host_hooks
+
+        if args.host is None:
+            return False
+        event = host_hooks.read_event(raw)
+        return host_hooks.defers_to_directory(
+            args.host, Path(event["cwd"]), Path.home(), argv, args.user_level
+        )
+    except (LocalError, OSError, ValueError, KeyError):
+        return False
+
+
+def folder_project(args: argparse.Namespace, event: dict[str, Any], timeout: float = 10.0) -> str:
+    """The project of the folder the session runs in, made when it is new."""
+    from memoryking import folders
+
+    if args.relay or args.socket is None or not isinstance(args.credential, Path):
+        raise LocalError("per_folder_unsupported")
+    record = folders.Folders.for_credential(args.socket, args.credential)
+    # The directory the host started the session in, when it says so, as the bridge uses: a
+    # command that moves to another repository mid-session must not move the hooks to that
+    # repository's project while the memory tools stay with this one.
+    started_in = os.environ.get("CLAUDE_PROJECT_DIR") if args.host == "claude" else None
+    folder = folders.repository_root(started_in or event["cwd"])
+    return record.project_for(folder, timeout=timeout)
+
+
 def run(args: argparse.Namespace) -> int:
     """The `hook` command once its connection is resolved; never fails unless --strict."""
     from memoryking import host_hooks
@@ -176,21 +222,47 @@ def run(args: argparse.Namespace) -> int:
         if raw is None:
             raw = "" if sys.stdin.isatty() else platform_support.read_stdin_text()
         payload = host_hooks.read_event(raw)
+        project = args.project
+        remaining = args.deadline if args.deadline is not None else host_hooks.PROMPT_DEADLINE
+        if args.per_folder:
+            if args.kind == "prompt":
+                # The prompt hook has a hard deadline, grant included: what is not done by
+                # then is left for the next hook, and this prompt gets nothing added.
+                started = time.monotonic()
+                found: dict[str, Any] = {}
+
+                def make() -> None:
+                    try:
+                        found["project"] = folder_project(args, payload, remaining)
+                    except Exception as exc:
+                        found["error"] = exc
+
+                worker = threading.Thread(target=make, daemon=True)
+                worker.start()
+                worker.join(remaining)
+                if worker.is_alive():
+                    raise LocalError("deadline_exceeded")
+                if "error" in found:
+                    raise found["error"]
+                project = found["project"]
+                remaining = max(0.1, remaining - (time.monotonic() - started))
+            else:
+                project = folder_project(args, payload)
         where = {
             "socket": args.socket,
             "credential": args.credential,
-            "project": args.project,
+            "project": project,
             "profile": args.profile,
             "config": args.config,
         }
         if args.kind == "prompt":
-            chosen = {
+            chosen: dict[str, Any] = {
                 key: value
                 for key, value in (
                     ("budget", args.budget),
                     ("limit", args.limit),
                     ("floor", args.floor),
-                    ("deadline", args.deadline),
+                    ("deadline", remaining if args.per_folder else args.deadline),
                     ("third_party", args.third_party),
                 )
                 if value is not None
@@ -261,12 +333,17 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         profiles.apply(args, args.profile, args.config)
+        words = list(sys.argv[1:] if argv is None else argv)
+        if args.per_folder and (args.project or args.relay):
+            raise LocalError("invalid_request" if args.project else "per_folder_unsupported")
+        if not args.spool:
+            args.stdin_text = "" if sys.stdin.isatty() else platform_support.read_stdin_text()
+            if silent(args, args.stdin_text, words):
+                return 0
         if args.relay:
             attach_relay(args)
         else:
-            if hook_spool.eligible(args) and hook_spool.hand_off(
-                args, list(sys.argv[1:] if argv is None else argv)
-            ):
+            if hook_spool.eligible(args) and hook_spool.hand_off(args, words):
                 return 0  # a worker does the capture; see `hook_spool`
             autostart(args)
     except LocalError as exc:

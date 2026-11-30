@@ -158,7 +158,9 @@ def hand_off(args: Any, argv: list[str]) -> bool:
     from memoryking.adapters.local_files import atomic, private_dir
 
     try:
-        raw = "" if sys.stdin.isatty() else platform_support.read_stdin_text()
+        raw = getattr(args, "stdin_text", None)
+        if raw is None:
+            raw = "" if sys.stdin.isatty() else platform_support.read_stdin_text()
         args.stdin_text = raw  # the hook does the work itself if the hand-off fails
         if len(raw) > MAX_EVENT:
             return False
@@ -252,15 +254,19 @@ def finish(args: Any, record: Path, started_with: list[str]) -> int:
         os.close(handle)
     if body is None:
         return 1
-    event_args = {
-        "socket": args.socket,
-        "credential": args.credential,
-        "project": args.project,
-        "profile": args.profile,
-        "config": args.config,
-    }
     try:
         event = host_hooks.read_event(body["event"])
+        event_args = {
+            "socket": args.socket,
+            "credential": args.credential,
+            "project": args.project,
+            "profile": args.profile,
+            "config": args.config,
+        }
+        if args.per_folder:
+            from memoryking import hook_cli
+
+            event_args["project"] = hook_cli.folder_project(args, event)
         host_hooks.save(
             event,
             "session-end",

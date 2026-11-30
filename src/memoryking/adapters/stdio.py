@@ -33,14 +33,17 @@ __all__ = ["INPUT_LIMIT", "LEAN_VALIDATORS", "StdioBridge", "main"]
 class StdioBridge:
     def __init__(
         self,
-        client: LocalClient,
+        client: LocalClient | Callable[[], LocalClient],
         profile: str = "lean",
         chat_review: bool = False,
         restart: Callable[[], bool] | None = None,
     ):
         if profile not in mcp_common.PROFILES:
             raise LocalError("invalid_request")
-        self.client = client
+        # A callable builds the client on the first tool call: with one setup for every
+        # folder, the project is the session's folder, and is made when first used.
+        self._client = client if isinstance(client, LocalClient) else None
+        self._open = None if isinstance(client, LocalClient) else client
         self.profile = profile
         self.chat_review = chat_review
         # Called when the daemon is gone; True when it started it again, so a call that
@@ -48,6 +51,13 @@ class StdioBridge:
         self.restart = restart
         self.initialized = False
         self.ready = False
+
+    @property
+    def client(self) -> LocalClient:
+        if self._client is None:
+            assert self._open is not None
+            self._client = self._open()
+        return self._client
 
     def tools(self) -> list[dict[str, Any]]:
         return mcp_common.catalog(self.profile, self.chat_review)
@@ -122,6 +132,10 @@ class StdioBridge:
 
     def run(self, name: str, arguments: dict[str, Any]) -> dict[str, Any]:
         """One tool call as an MCP result; a refusal is a result marked as an error."""
+        try:
+            self.client  # noqa: B018 - opens the folder's project on first use
+        except LocalError as exc:
+            return mcp_common.refusal(exc)
         result = mcp_common.run_tool(
             self.client, self.profile, name, arguments, chat_review=self.chat_review
         )
@@ -175,7 +189,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", type=Path, help="Default: the store profile's socket")
     parser.add_argument("--credential", type=Path, help="Default: the store profile's credential")
-    parser.add_argument("--project", required=True)
+    parser.add_argument("--project", help="The project; with --per-folder, omit it")
+    parser.add_argument(
+        "--per-folder",
+        action="store_true",
+        help="The project is the folder the session runs in (CLAUDE_PROJECT_DIR when the host "
+        "sets it, else this process's directory); `memoryking folders` lists and changes them",
+    )
     parser.add_argument(
         "--relay",
         default=os.environ.get("MEMORYKING_RELAY"),
@@ -245,7 +265,25 @@ def main(argv: list[str] | None = None) -> int:
             def restart() -> bool:
                 return bool(daemon.ensure(name)["started"])
 
-        client = LocalClient(args.socket, args.credential, args.project, bindings=bindings)
+        if args.per_folder == bool(args.project):
+            raise LocalError("project_required" if not args.per_folder else "invalid_request")
+        client: Any
+        if args.per_folder:
+            if args.relay:
+                raise LocalError("per_folder_unsupported")
+            from memoryking import folders
+
+            record = folders.Folders.for_credential(args.socket, args.credential)
+
+            def client() -> LocalClient:
+                folder = folders.repository_root(
+                    os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd()
+                )
+                project = record.project_for(folder)
+                return LocalClient(args.socket, args.credential, project, bindings=bindings)
+
+        else:
+            client = LocalClient(args.socket, args.credential, args.project, bindings=bindings)
         StdioBridge(client, args.profile, args.allow_chat_review, restart).serve(
             sys.stdin.buffer, sys.stdout.buffer
         )

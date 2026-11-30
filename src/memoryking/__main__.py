@@ -1010,39 +1010,7 @@ def semantic_configure(args: Any, token: str, project: str, state: str) -> dict[
     """Create, enable or disable the project's semantic partition for the default model."""
     from memoryking import semantic
 
-    context = request(args.socket, token, "context", {"project": project})
-    fp = semantic.fingerprint_of()
-
-    def call(action: str, extra: dict[str, Any], key: str | None = None) -> Any:
-        command: dict[str, Any] = {
-            "version": 1,
-            "incarnation": context["incarnation"],
-            "action": action,
-            "args": {"project": project, **extra},
-        }
-        if key:
-            command["key"] = key
-        return request(args.socket, token, "embedding", {"command": command})
-
-    try:
-        current = call("status", {"fingerprint": fp})
-    except LocalError as exc:
-        if exc.code != "embedding_partition_unavailable":
-            raise
-        current = {}
-    generation = int(current.get("generation") or 0)
-    if current.get("state") == state:
-        return {**current, "already": state}
-    if not current and state == "disabled":
-        return {"project": project, "already": "disabled"}
-    result: dict[str, Any] = call(
-        "configure",
-        {"model": semantic.MODEL, "state": state, "expected_generation": generation},
-        # The key names the project and the model: one owner credential configures every
-        # project of a store, and each project's first change is at generation 0.
-        key=f"{state}-{generation}-{hashlib.sha256(f'{project}|{fp}'.encode()).hexdigest()[:16]}",
-    )
-    return result
+    return semantic.configure(args.socket, token, project, state)
 
 
 def semantic_command(args: Any) -> int:
@@ -1289,7 +1257,12 @@ def main() -> int:
         help="Connect a host in one idempotent run: store, daemon, agent credential, MCP, hooks",
     )
     setup.add_argument("host", choices=("claude-code", "codex", "generic"))
-    setup.add_argument("--project", required=True, help="The project the agent works in")
+    setup.add_argument(
+        "--project",
+        help="One project for every folder (as before). Omit it and each folder, meaning the "
+        "repository a session runs in, is its own project, made when first opened "
+        "(local store on macOS and Linux)",
+    )
     setup.add_argument("--principal", default="agent", help="Agent principal (default agent)")
     setup.add_argument(
         "--data-dir", type=Path, help="Where a new store lives; default ~/.memoryking/NAME"
@@ -1479,6 +1452,28 @@ def main() -> int:
                 "--user", help="Administrators only: purge this user's scope without reading it"
             )
             sub.add_argument("--yes", action="store_true", help="Confirm: this cannot be undone")
+    fld = commands.add_parser(
+        "folders",
+        help="The project of each folder (a session's repository): list them, point a folder "
+        "at a named project, or forget a folder",
+    )
+    fld_commands = fld.add_subparsers(dest="folders_command")
+    for name, text in (
+        ("list", "Every folder and its project (the default)"),
+        ("point", "Point a folder at a named project; the agent is granted on it if needed"),
+        ("remove", "Forget a folder's entry; its project and memory stay"),
+    ):
+        sub = fld_commands.add_parser(name, help=text)
+        sub.add_argument("--socket", type=Path)
+        sub.add_argument("--credential", type=Path)
+        sub.add_argument("--json", action="store_true")
+        if name != "list":
+            sub.add_argument("folder", type=Path, help="A directory inside the repository")
+        if name == "point":
+            sub.add_argument("project", help="The project to use for it (made if new)")
+    fld.add_argument("--socket", type=Path)
+    fld.add_argument("--credential", type=Path)
+    fld.add_argument("--json", action="store_true")
     summ = commands.add_parser(
         "summarize", help="Derive a 'where this left off' summary of a task, with its own receipt"
     )
@@ -2186,6 +2181,10 @@ def main() -> int:
                 print(json.dumps(result))
         elif args.command == "user":
             return user_command(args)
+        elif args.command == "folders":
+            from memoryking import folders
+
+            return folders.command(args)
         elif args.command in {"save-progress", "resume"}:
             result = lean_command(args)
             if args.json:
