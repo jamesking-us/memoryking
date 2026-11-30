@@ -121,7 +121,7 @@ NEIGHBOUR_OF = "_neighbour_of"  # carried by a neighbouring turn until packing, 
 FURTHER = "further_passage"  # selection reason of another quote of a record already shown
 MORE = "_more"  # a long quote's other passages (a function making them) until the page is made
 NARROW = "_narrow"  # a long quote's short form (a text and byte range, or a function making them)
-FURTHER_FIRST = 4  # ranked records whose further passages follow them at once (measured)
+FURTHER_FIRST = 2  # ranked records whose further passages follow them at once (measured)
 WIDE_FIRST = 2  # ranked records that keep their long quote; the rest start short (measured)
 
 

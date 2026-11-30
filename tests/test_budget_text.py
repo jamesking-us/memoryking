@@ -237,12 +237,19 @@ class ShortFirstPackingTests(unittest.TestCase):
         self,
     ):
         groups = [[self.item(c, 400, 100)] for c in "abcd"]
-        groups.append(self.further("c", "x", 200))
+        groups.append(self.further("b", "x", 200))
         _, _, selected, _ = self.run_pack(groups, 1400)
         sizes = {i["text"][0]: len(i["text"]) for i in selected}
         self.assertEqual({"a", "b", "c", "d", "x"}, set(sizes))
         self.assertEqual(200, sizes["x"])
         self.assertEqual(400, sizes["a"])
+
+    def test_only_the_two_best_ranked_records_take_further_passages_at_once(self):
+        groups = [[self.item(c, 400, 100)] for c in "abcd"]
+        groups.append(self.further("c", "x", 200))
+        _, _, selected, _ = self.run_pack(groups, 1400)
+        sizes = {i["text"][0]: len(i["text"]) for i in selected}
+        self.assertEqual({"a", "b", "c", "d"}, set(sizes))
 
     def test_nothing_changes_for_quotes_without_a_short_form(self):
         groups = [[self.item(c, 400)] for c in "abcd"]
