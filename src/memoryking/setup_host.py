@@ -49,11 +49,17 @@ def sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def launcher() -> list[str]:
-    """`memoryking` when that name on PATH is this installation, else this Python explicitly."""
+def launcher(portable: bool = True) -> list[str]:
+    """This Python by its full path, or `memoryking` when the command may be shared and that
+    name on PATH is this installation.
+
+    `portable` is for a directory's own host file, which a team may commit: a bare name works
+    on every machine that has MemoryKing on PATH. A file of the user's own gets the full path,
+    because the host is not always started from a shell (a desktop app, an editor) and its
+    PATH may lack the install directory; a hook that is not found fails without a word."""
     mine = Path(sys.executable).parent / "memoryking"
     found = shutil.which("memoryking")
-    if found and mine.exists() and Path(found).resolve() == mine.resolve():
+    if portable and found and mine.exists() and Path(found).resolve() == mine.resolve():
         return ["memoryking"]
     return [sys.executable, "-m", "memoryking"]
 
@@ -70,10 +76,12 @@ def mcp_entry(command: list[str]) -> dict[str, Any]:
     }
 
 
-def bridge_command(agent_profile: str, project: str | None, bindings: list[str]) -> list[str]:
+def bridge_command(
+    agent_profile: str, project: str | None, bindings: list[str], portable: bool = True
+) -> list[str]:
     """The bridge's command; without a project, the project is the session's folder."""
     command = [
-        *launcher(),
+        *launcher(portable),
         "mcp",
         "--store-profile",
         agent_profile,
@@ -411,7 +419,7 @@ def hook_changes(args: Any, agent_profile: str, home: Path, cwd: Path) -> tuple[
         task=args.task,
         binding=args.binding,
         write=False,
-        launcher=launcher_parts(),
+        launcher=launcher_parts(args.scope == "project"),
         tools="mcp",
         prompts=not args.no_prompt_hook,
         preferences=not getattr(args, "no_user_preferences", False),
@@ -419,9 +427,9 @@ def hook_changes(args: Any, agent_profile: str, home: Path, cwd: Path) -> tuple[
     return Path(result["path"]), json.dumps(result["config"], indent=2) + "\n"
 
 
-def launcher_parts() -> list[str]:
+def launcher_parts(portable: bool = True) -> list[str]:
     """The launcher as shell words for a hook command (the Python path quoted)."""
-    parts = launcher()
+    parts = launcher(portable)
     return parts if parts == ["memoryking"] else [json.dumps(parts[0]), *parts[1:]]
 
 
@@ -508,7 +516,9 @@ def run(args: Any) -> int:
         guarded_semantic(name, args, profile, say, project)
         print(json.dumps({"agent_profile": agent_profile, "store": profile["store"], "say": say}))
         return 0
-    command = bridge_command(agent_profile, args.project, args.binding)
+    command = bridge_command(
+        agent_profile, args.project, args.binding, getattr(args, "scope", "user") == "project"
+    )
     say["mcp"], printed = register(args, files, home, command, cwd)
     if not HOOK_HOST.get(args.host):
         say["hooks"] = "not installed (no verified hook format for this host)"
