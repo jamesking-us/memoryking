@@ -2,6 +2,8 @@
 
 This guide takes you from an installed package to an agent that remembers, with one command. No model account, Docker or Node installation is needed for this route.
 
+To have your agent do these steps for you, paste the prompt under [Ask your agent to set it up](../README.md#ask-your-agent-to-set-it-up) in the README; it runs the same commands, with a preview first.
+
 ## 1. Install
 
 Use Python 3.12 (3.13 also works for the core install); the reference patch is recorded in [`.python-version`](../.python-version). The local service is exercised on macOS. Linux containers are exercised separately. On Windows, follow [the Windows path](#on-windows) below instead.

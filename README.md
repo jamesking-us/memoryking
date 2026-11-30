@@ -15,12 +15,49 @@ Think of it as a **shared project notebook with a save point**. It needs no mode
 
 ## Get started
 
-You need Python **3.12** (3.13 also works) and an agent: Claude Code, Codex, or any other host that starts MCP servers. In a terminal on macOS or Linux, in a folder you will keep:
+You need Python **3.12** (3.13 also works) and an agent: Claude Code, Codex, or any other host that starts MCP servers.
+
+### Ask your agent to set it up
+
+Open your agent in your project's folder and paste this:
+
+```text
+Set up MemoryKing (https://github.com/jamesking-us/memoryking) as your long-term memory.
+
+1. Find Python 3.12 or 3.13. If neither is installed, stop and tell me.
+2. Install it in its own environment, outside this project:
+     python3.12 -m venv ~/.memoryking-venv
+     ~/.memoryking-venv/bin/python -I -m pip install memoryking
+3. Preview the setup. Use this folder's name as the project name, and the host you are
+   running in: claude-code, codex, or generic for anything else.
+     ~/.memoryking-venv/bin/memoryking setup <host> --project <name> --dry-run
+   For claude-code add --register, so the memory tools are registered for me.
+4. If the preview shows nothing unexpected, run the same command without --dry-run, then:
+     ~/.memoryking-venv/bin/memoryking --profile default doctor
+5. Tell me in a few lines what was installed, which files were changed, how to undo it,
+   and that I need to restart you before memory is active.
+
+Do not edit your own settings files by hand: setup does that, and its --remove puts them
+back. On Windows the memory runs in WSL2 or Docker Desktop, so follow "On Windows" in
+docs/getting-started.md of that repository instead of steps 2 to 4.
+```
+
+The agent installs MemoryKing, previews what setup would change, runs the setup and its health check, and tells you what changed and how to undo it. Restart the agent when it asks, then paste this to check that memory works and to tell it how you want it used:
+
+```text
+Check that MemoryKing is working: save a note that it was set up today, look it up again, and tell me what you found. From now on use it without being asked: save what I tell you and what fails as it comes up, and save your progress before we stop.
+```
+
+Both prompts were tried in real Claude Code sessions from an empty home directory and did what they say; they have not been tried in Codex.
+
+### Or set it up yourself
+
+In a terminal on macOS or Linux:
 
 ```sh
-python3.12 -m venv .venv
-.venv/bin/python -I -m pip install memoryking
-.venv/bin/memoryking setup claude-code --project my-app --register
+python3.12 -m venv ~/.memoryking-venv
+~/.memoryking-venv/bin/python -I -m pip install memoryking
+~/.memoryking-venv/bin/memoryking setup claude-code --project my-app --register
 ```
 
 The first two lines install MemoryKing. The third connects it to Claude Code, in whichever folder you open it: it creates a private store on your computer, starts the service in the background, gives the agent its own limited credential, adds the memory tools and installs the session hooks. Replace `my-app` with a name for your project; memory is filed under it.
@@ -32,7 +69,9 @@ The first two lines install MemoryKing. The third connects it to Claude Code, in
 
 Setup tells you everything it changed, and downloads a small search model (about 130 MB) once, after saying what it fetches and from where; `--no-semantic` skips that. If it prints a `claude mcp add-json ...` line, the `claude` command was not found: run that line once yourself. Add `--dry-run` to see every change without making any.
 
-**Now restart your agent and talk to it.** From here a Claude Code or Codex session starts with a short briefing from memory and is saved before its context is shortened and when it ends, so you do not have to ask. To use memory on purpose, say what you want in plain words:
+### Talk to it
+
+Restart your agent after setup. From here a Claude Code or Codex session starts with a short briefing from memory and is saved before its context is shortened and when it ends, so you do not have to ask. To use memory on purpose, say what you want in plain words:
 
 | Say to your agent | The memory tool this is for |
 | --- | --- |
@@ -46,11 +85,11 @@ Setup tells you everything it changed, and downloads a small search model (about
 The agent chooses the tool; these are the requests each one is made for. All six were tried in real Claude Code sessions and did what the table says, which shows they work, not that they always will. To check the service, or to undo the setup:
 
 ```sh
-.venv/bin/memoryking --profile default status
-.venv/bin/memoryking setup claude-code --project my-app --remove
+~/.memoryking-venv/bin/memoryking --profile default status
+~/.memoryking-venv/bin/memoryking setup claude-code --project my-app --remove
 ```
 
-`status` shows whether the service is running, and `.venv/bin/memoryking --profile default doctor` names the fix for anything that is wrong. `--remove` puts every file setup edited back as it was, prints the one command that unregisters the tools, and keeps your memory. The [getting started guide](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md) covers each step in detail, and the [agent workflows](https://github.com/jamesking-us/memoryking/blob/main/docs/agent-guide.md) show what agents do with it.
+`status` shows whether the service is running, and `~/.memoryking-venv/bin/memoryking --profile default doctor` names the fix for anything that is wrong. `--remove` puts every file setup edited back as it was, prints the one command that unregisters the tools, and keeps your memory. The [getting started guide](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md) covers each step in detail, and the [agent workflows](https://github.com/jamesking-us/memoryking/blob/main/docs/agent-guide.md) show what agents do with it.
 
 ## How it measures up
 
@@ -144,11 +183,11 @@ The core runs locally **without a model account, GPU or paid API**. A shared Pos
 
 ## Try the example without an agent
 
-To watch saving and resuming with no agent and no model, run the example from a checkout, with the same `.venv`:
+To watch saving and resuming with no agent and no model, run the example from a checkout, with the same environment:
 
 ```sh
 git clone https://github.com/jamesking-us/memoryking.git
-.venv/bin/python memoryking/examples/remember_and_resume.py
+~/.memoryking-venv/bin/python memoryking/examples/remember_and_resume.py
 ```
 
 It creates a temporary store, saves a finding and an unfinished task, closes the first connection, and resumes through a new client. It prints a readable walkthrough, makes no model requests, and removes its temporary data when finished.
