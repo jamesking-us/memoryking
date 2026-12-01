@@ -6,6 +6,21 @@ To have your agent do these steps for you, paste the prompt under [Ask your agen
 
 ## 1. Install
 
+The shortest route needs one tool, [uv](https://docs.astral.sh/uv/getting-started/installation/), which also fetches Python 3.12 when the computer has none and keeps MemoryKing in an environment of its own:
+
+```sh
+uv tool install --python 3.12 memoryking
+memoryking --version
+```
+
+This puts the `memoryking` command in uv's tool directory (`uv tool dir --bin`, usually `~/.local/bin`); if the command is not found, `uv tool update-shell` adds that directory to your shell's `PATH` (open a new terminal afterwards). The commands in this guide are written for the manual route below: with uv, leave out `.venv/bin/` (`memoryking setup claude-code`) and write `memoryking` for `.venv/bin/python -m memoryking`.
+
+The hooks and the memory tools that setup writes call `memoryking` by name, or, when you ran it by its full path because the command is not on your `PATH`, the full path of the tool's own Python inside uv's tool directory. Neither points into uv's cache, so `uv cache clean` does not affect them, and `uv tool upgrade memoryking` keeps them working: run `memoryking --profile default stop` afterwards so that the next use starts the service on the new version. `pipx install memoryking` works the same way.
+
+What was tried: uv 0.11.32 on Linux (x86_64), from an empty home directory. It installed the released 0.4.0 package both with a Python 3.12 present and with none (uv fetched its own), `memoryking setup` ran with a stand-in `claude` command, and the hooks, the memory tools and the service started on demand all answered after `uv tool upgrade` (to a newer build made locally) and after `uv cache clean`. pipx 1.19.2 was tried the same way for install and upgrade. macOS and Windows were not tried; on Windows follow [the Windows path](#on-windows) below.
+
+### Or with a virtual environment
+
 Use Python 3.12 (3.13 also works for the core install); the reference patch is recorded in [`.python-version`](../.python-version). The local service is exercised on macOS. Linux containers are exercised separately. On Windows, follow [the Windows path](#on-windows) below instead.
 
 ```sh
@@ -15,23 +30,38 @@ python3.12 -m venv .venv
 git clone https://github.com/jamesking-us/memoryking.git && cd memoryking
 ```
 
-This installs the released package from PyPI (`0.4.0`). The checkout is for the examples and tools in this guide; the installed service itself does not need it. To pin the wheel by hash, use the `install` line from the release's `RELEASE.json` on the [release page](https://github.com/jamesking-us/memoryking/releases). To build from source instead, install the locks and the checkout as the [contributing guide](../CONTRIBUTING.md) describes, or use the [release wheel or container image](deployment.md#release-build).
+This installs the released package from PyPI (`0.5.0`). The checkout is for the examples and tools in this guide; the installed service itself does not need it. To pin the wheel by hash, use the `install` line from the release's `RELEASE.json` on the [release page](https://github.com/jamesking-us/memoryking/releases). To build from source instead, install the locks and the checkout as the [contributing guide](../CONTRIBUTING.md) describes, or use the [release wheel or container image](deployment.md#release-build).
 
 ## 2. Connect your agent
 
 ```sh
-.venv/bin/memoryking setup claude-code --project my-app
+.venv/bin/memoryking setup claude-code
 ```
 
 Use `codex` instead of `claude-code` for Codex, or `generic` for any other host that launches MCP servers over stdio. In one run this:
 
 1. creates a store under `~/.memoryking/default` (and a profile named `default`) if you have none, and starts the service in the background; from then on the bridge and the command line start it again whenever it is not running, so you never run `serve` yourself;
-2. issues one agent credential, `agent`, with the capabilities the memory tools use and no expiry: `capture` (remember, correct, propose, forget, feedback), `read` (recall, resume, fetch, recent), `checkpoint` (save_progress) and `handoff` (hand_off). It has no `review` or `admin`, so the agent cannot approve its own proposals or change policy;
+2. issues one agent credential, `agent`, with the capabilities the memory tools use and no expiry: `capture` (remember, correct, propose, forget, feedback), `read` (recall, resume, fetch, recent), `checkpoint` (save_progress) and `handoff` (hand_off). It has no `review` or `admin`, so the agent cannot approve its own proposals or change policy. The credential is granted on a project when a folder is first opened (see [Projects](#projects-one-per-folder)), the folder you run setup in first;
 3. registers the small ("lean") MCP tool set with the host. For Codex that is a marked block in `config.toml` under `CODEX_HOME` (`~/.codex` when that is not set); an existing `[mcp_servers.memoryking]` entry is kept, and setup says so and prints the command to use instead. For Claude Code the command to register it (`claude mcp add-json --scope user memoryking '{...}'`) is printed for you to run, because MemoryKing does not edit Claude Code's MCP file (add `--register` and, when the `claude` command is on your PATH, setup runs that command for you). The tools are registered where the hooks are: for your user, so they are there in every folder you open, or, with `--scope project`, for that one directory (`--scope local`, run in it). Claude Code keeps an entry it already has, and setup then says so and how to replace it. Before 0.4.0 the command named no scope, so Claude Code registered the tools only for the directory setup was run in; run setup again to have them everywhere. It sets `alwaysLoad` so Claude Code keeps the memory tools in every prompt instead of listing them by name only and loading one when the model searches for it (a model that never searches would never save anything); for `generic` it prints the command and the `mcpServers` JSON;
-4. installs the session hooks (Claude Code and Codex) so a session starts briefed and saves before compaction and at its end without the model having to decide anything. The start briefing opens with a short note that names the memory tools and says to save an instruction, a decision, a fact it was told or a failed approach as soon as it has one, followed by what memory holds: the user's own recent words, how the last session ended, pins and constraints. The hooks run as the same agent as the tools, in your home directory's host settings (for Codex, `CODEX_HOME`) rather than in the project's shared file. Because that file is per user, the hooks apply to every project you open on that host and save into `--project`; add `--scope project` to put them in this directory's host file instead, or `--no-hooks` to skip them. To keep several projects' memory apart, use `--scope project` in each project's directory and no user-wide setup beside it: a user-wide setup also runs in those directories, so a session there would be briefed from, and saved into, both projects;
-5. downloads and turns on the semantic-search model (see [step 6](#6-semantic-search-already-on); `--no-semantic` skips it) and prints a short summary, including the command that undoes it.
+4. installs the session hooks (Claude Code and Codex) so a session starts briefed and saves before compaction and at its end without the model having to decide anything. The start briefing opens with a short note that names the memory tools and says to save an instruction, a decision, a fact it was told or a failed approach as soon as it has one, followed by what memory holds: the user's own recent words, how the last session ended, pins and constraints. The hooks run as the same agent as the tools, in your home directory's host settings (for Codex, `CODEX_HOME`) rather than in the project's shared file. Because that file is per user, the hooks apply to every folder you open on that host; each folder is its own project (see [Projects](#projects-one-per-folder)). With `--project NAME` instead, they all save into that one project. Add `--scope project` to put the hooks in this directory's host file instead, or `--no-hooks` to skip them. A user-wide hook stays silent in a directory that has hooks of its own, so a directory set up with `--scope project` is briefed and saved once, by its own hooks, whether or not a user-wide setup exists;
+5. schedules local backups of a store it creates: one a day, the newest 14 kept, in `~/.memoryking/default/backups` beside the store, and waits for the first. The summary says so, and that a backup on the same disk does not protect against losing the disk: `--backup-dir DIR` puts them elsewhere (another disk or a synced folder), and `--no-backups` leaves them off. Running setup again on a profile that has no backups, such as one made by hand, turns them on and says so; settings already there are kept. The control directory is not part of a backup and needs a copy of its own (see [Backup and recovery](deployment.md#backup-and-recovery), which also covers restoring);
+6. downloads and turns on the semantic-search model (see [step 6](#6-semantic-search-already-on); `--no-semantic` skips it) and prints a short summary, including the command that undoes it.
 
-Run it again and nothing changes. `--dry-run` prints every change, including the exact file contents, without making any. `memoryking setup claude-code --project my-app --remove` puts every file it edited back byte for byte (and deletes the ones it created); it keeps the store and the credential, and `memoryking --profile default stop` stops the service. Setup refuses, before creating anything, a location whose socket path would exceed the 100-byte limit (`--data-dir` chooses another).
+Run it again and nothing changes. `--dry-run` prints every change, including the exact file contents, without making any. `memoryking setup claude-code --remove` (with the same `--project NAME` if you used one) puts every file it edited back byte for byte (and deletes the ones it created); it keeps the store, the credential, the scheduled backups and their setting (and says so), and `memoryking --profile default stop` stops the service. Setup refuses, before creating anything, a location whose socket path would exceed the 100-byte limit (`--data-dir` chooses another).
+
+### Projects: one per folder
+
+Setup without `--project` files memory by folder. A session's folder is the repository it runs in: every worktree and subdirectory of a repository is the same folder, found by looking for `.git` upward (no `git` command is needed), and outside a repository it is the directory itself. The first time a folder is seen, by the session-start or prompt hook, a save hook or the memory tools, it gets a project named after it (`my-app`), and the agent is granted on that project with exactly the capabilities above. A folder never joins an existing project by name: if `my-app` is already a project of another folder, or one you made with `--project`, or holds records, the new project is `my-app-` and six characters taken from the folder's path. Which folder is which project is kept in `folders.json` in the profile's control directory (`~/.memoryking/default/control`), next to the credentials, not in the memory itself.
+
+```sh
+.venv/bin/memoryking --profile default folders                          # list folders and projects
+.venv/bin/memoryking --profile default folders point ~/work/api shared  # use project "shared" for it
+.venv/bin/memoryking --profile default folders remove ~/work/api        # forget the entry
+```
+
+`point` is the one way a folder joins a project that exists: it grants the agent on it (making it when new). `remove` forgets the entry only; the project, its memory and the agent's access stay, and the folder gets a new project, under a new name, the next time a session opens it (point it back to keep the old one). Which folder the memory tools use: the bridge takes the directory Claude Code names in `CLAUDE_PROJECT_DIR`, and otherwise the directory the host started it in; the hooks use the `cwd` the host sends them.
+
+Limits: this is for the local store on macOS and Linux with Claude Code, Codex or a host that starts the tools in the session's folder. On Windows, and with the shared PostgreSQL profile, `--project NAME` stays required and setup without it stops with `per_folder_unsupported`. A prompt hook that cannot make a folder's project within its 1.5 second limit adds nothing that once and the next hook finishes it. Setup with `--project NAME` behaves exactly as before and is how to turn per-folder projects off.
 
 Restart the host, ask it to "remember that the deploy script needs the VPN", and later ask what it remembers. To check the service:
 
@@ -51,10 +81,10 @@ uv venv --seed --python 3.12 .venv
 .venv\Scripts\memoryking setup claude-code --project my-app
 ```
 
-Setup says what it found and which one it uses. If you have both WSL2 and Docker Desktop, it asks you to choose by running it again with `--backend wsl:Ubuntu` (your distro's name) or `--backend docker --image memoryking:local` ([the image](deployment.md#windows)). It installs the same MemoryKing version on that side (with its search libraries), creates the store there, downloads the search model there after saying what it fetches (`--no-semantic` skips it), writes the Claude Code hooks and prints the MCP command to run, then checks the whole path and ends with one line:
+On Windows `--project` is required (one project for every folder; per-folder projects are not available there). Setup says what it found and which one it uses. If you have both WSL2 and Docker Desktop, it asks you to choose by running it again with `--backend wsl:Ubuntu` (your distro's name) or `--backend docker --image memoryking:local` ([the image](deployment.md#windows)). It installs the same MemoryKing version on that side (with its search libraries), creates the store there, downloads the search model there after saying what it fetches (`--no-semantic` skips it), writes the Claude Code hooks and prints the MCP command to run, then checks the whole path and ends with one line:
 
 ```text
-MemoryKing works: wsl:Ubuntu, project my-app, version 0.4.0 on both sides
+MemoryKing works: wsl:Ubuntu, project my-app, version 0.5.0 on both sides
 ```
 
 `--dry-run` shows every change first, and `--remove` undoes the Windows side. `.venv\Scripts\memoryking doctor` reports the back end, both versions and the next step when something is wrong. The [deployment guide](deployment.md#windows) covers upgrades, removal and what is not supported.
@@ -114,7 +144,7 @@ There is nothing to install or switch on: semantic search comes with the install
 
 Setup says what it is about to download before it does: the model's name, size (about 130 MB), licence, host and pinned revision. It fetches the model once into `~/.memoryking/models`, checks every file against a pinned SHA-256 (a file that does not match is discarded, so a damaged model can never be loaded), restarts the service so it loads the model, and switches the project on. Indexing runs in the background and `memoryking status` shows its progress on the `Semantic` line. That one download is the only network request MemoryKing makes; nothing is fetched afterwards, and nothing about your memory is sent anywhere. The model runs on your CPU.
 
-- **Skip it:** `memoryking setup <host> --project P --no-semantic` downloads nothing and leaves search by keywords (`MEMORYKING_SEMANTIC=off` does the same). `--dry-run` says what would be downloaded and downloads nothing.
+- **Skip it:** `memoryking setup <host> --no-semantic` downloads nothing and leaves search by keywords (`MEMORYKING_SEMANTIC=off` does the same). `--dry-run` says what would be downloaded and downloads nothing.
 - **If the download fails** (no network, the host refuses, a checksum does not match), setup still finishes. It says that semantic search is off and why, and that `memoryking semantic enable` retries. Search works by keywords in the meantime.
 - **If the libraries are missing** (an install made with `pip install --no-deps`, or a platform with no wheel for one of onnxruntime, numpy or tokenizers), the service still starts and serves keyword search, and `memoryking status` and `memoryking doctor` say so.
 - **Later:** `memoryking semantic enable [--project P]` installs and turns it on; `memoryking semantic disable --project P` turns a project off. A briefing uses the semantic channel whenever the project is ready, and falls back to keywords, saying why in the receipt's trace, when it is not.
