@@ -9,6 +9,7 @@ the documented `basic-memory reindex` command after the seed.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
@@ -52,6 +53,7 @@ class BasicMemory:
         self.client: c.McpStdio | None = None
         self.reads = 0
         self.writes = 0
+        self.repeats = 0  # sessions a haystack held twice, stored once
 
     @staticmethod
     def installed() -> bool:
@@ -190,13 +192,28 @@ class BasicMemory:
         cl = self._client()
         started = time.monotonic()
         n = 0
+        # A haystack can hold one session twice (the same id, day and turns under another
+        # hour): its note has one path, and the product refuses to write a note that exists.
+        # The session is stored once, as MemoryKing's hooks store it; the same id and day with
+        # other turns would be a different session and is written under a path of its own.
+        written: dict[str, str] = {}
         for s in sessions:
+            identifier = self.path_for(s)
+            turns = hashlib.sha256(
+                json.dumps([[t.role, t.text] for t in s.turns]).encode("utf-8", "replace")
+            ).hexdigest()
+            if written.get(identifier) == turns:
+                self.repeats += 1
+                continue
+            if identifier in written:
+                identifier = identifier[: -len(".md")] + f"-{turns[:8]}.md"
             _, _, err = cl.call(
                 "bm_write",
-                {"identifier": self.path_for(s), "content": self.render(s, self.obs_cap), "project": PROJECT},
+                {"identifier": identifier, "content": self.render(s, self.obs_cap), "project": PROJECT},
             )
             if err:
                 raise RuntimeError(f"bm_write failed for {s.id}")
+            written[identifier] = turns
             self.writes += 1
             n += 1
         # Stop the server first: only one process should write the SQLite index, then build the
