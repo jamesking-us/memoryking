@@ -279,7 +279,13 @@ class DeadlineTests(PartsCase):
 
     def test_a_line_longer_than_a_window_is_read_whole(self):
         big = "Quarry log " + "granite and chalk. " * 700
-        self.write([line("user", "Begin."), line("assistant", big), line("user", "Closing stamp of the Tarn ledger.")])
+        self.write(
+            [
+                line("user", "Begin."),
+                line("assistant", big),
+                line("user", "Closing stamp of the Tarn ledger."),
+            ]
+        )
         with patch.object(host_hooks, "RUN_BYTES", 4_000):
             self.save()
         self.assertEqual(self.count("Closing stamp of the Tarn ledger."), 1)
@@ -457,7 +463,6 @@ class BriefingTests(PartsCase):
         packet = host_hooks.session_start(self.event(), **self.where)
         self.assertIn("FINAL-CONCLUSION", packet)
         self.assertIn("Ledger entry 0039", packet)  # more than the last short part
-
 
     def test_the_prompt_hook_finds_a_turn_in_the_middle_part_of_a_long_session(self):
         lines = [turn(n, 400) for n in range(60)]
