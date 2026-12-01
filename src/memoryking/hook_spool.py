@@ -45,19 +45,21 @@ DIRECTORY = "hook-spool"
 TRIES = 5
 KEEP_SECONDS = 7 * 86_400
 SETTLE_SECONDS = 15  # a record younger than this belongs to a worker that is probably running
+MAX_RUNS = 30  # runs of the capture one worker makes
 REPLAY_AT_MOST = 5  # workers one session start may start
 MAX_EVENT = 65_536  # characters of the host's event a record may hold
 MAX_RECORD = 262_144  # bytes of a record file
 NAME = re.compile(r"^[0-9a-f]{40}\.json$")
 
 
-def eligible(args: Any) -> bool:
+def eligible(args: Any, remainder: bool = False) -> bool:
     """Only a Codex session-end hook on a local store (never Windows, which has none), and
-    never the worker itself."""
+    never the worker itself. With `remainder`, a session-end hook of any host: the one that
+    ran out of time before it had stored the whole transcript hands the rest to a worker."""
     return (
         platform_support.LOCAL_STORE_SUPPORTED
         and args.kind == "session-end"
-        and args.host == "codex"
+        and (args.host == "codex" or (remainder and args.host in ("claude", "grok")))
         and not args.spool
         and not args.relay
         and isinstance(args.credential, Path)
@@ -139,7 +141,7 @@ def valid(body: dict[str, Any], where: Path) -> Any:
     event, at, tries = body.get("event"), body.get("at"), body.get("tries")
     if (
         parsed is None
-        or not eligible(parsed)
+        or not eligible(parsed, remainder=True)
         or not isinstance(event, str)
         or len(event) > MAX_EVENT
         or isinstance(at, bool)
@@ -267,15 +269,22 @@ def finish(args: Any, record: Path, started_with: list[str]) -> int:
             from memoryking import hook_cli
 
             event_args["project"] = hook_cli.folder_project(args, event)
-        host_hooks.save(
-            event,
-            "session-end",
-            host=args.host,
-            task=args.task,
-            user_preferences=False if args.no_user_preferences else None,
-            observed_ms=int(body["at"]),
-            **event_args,
-        )
+        # A long transcript takes several runs; the worker has no host deadline, only its own.
+        for _ in range(MAX_RUNS):
+            summary = host_hooks.save(
+                event,
+                "session-end",
+                host=args.host,
+                task=args.task,
+                user_preferences=False if args.no_user_preferences else None,
+                observed_ms=int(body["at"]),
+                budget=host_hooks.WORKER_SECONDS,
+                **event_args,
+            )
+            if not summary.get("remaining"):
+                break
+        else:
+            raise LocalError("capture_unfinished")  # tried again by the next session start
     except (LocalError, OSError, ValueError, KeyError) as exc:
         code = exc.code if isinstance(exc, LocalError) else type(exc).__name__
         # A conflict means this very capture is already stored under another day's record.

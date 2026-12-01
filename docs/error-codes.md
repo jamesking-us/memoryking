@@ -94,6 +94,12 @@ cannot drift from what the service says. Codes are grouped by their first word.
 | --- | --- |
 | `budget_insufficient` | The required content does not fit the token budget; raise max_output_tokens or narrow scope. |
 
+## capture
+
+| Code | What to do |
+| --- | --- |
+| `capture_unfinished` | A long session was not captured to its end in the time the background worker had; nothing is lost: the next session start, or the next save hook of that session, goes on from where it stopped. |
+
 ## chat
 
 | Code | What to do |

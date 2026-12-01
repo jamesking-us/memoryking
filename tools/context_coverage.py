@@ -260,11 +260,20 @@ def diagnose(item: dict, context: str, trace: dict) -> list[dict]:
 
 
 REPEATS = 3
-UNITS = {"turn": "turns", "session": "sessions", "hooks": "hooks", "hookturns": "hookturns"}
+UNITS = {
+    "turn": "turns",
+    "session": "sessions",
+    "hooks": "hooks",
+    "hookturns": "hookturns",
+    "hooktail": "hooktail",  # the hooks before parts: newest 16 KiB and the user's turns
+    "hookproduct": "hook",  # the hooks as built now, run over a transcript
+    **{f"parts{size}{user}": f"parts{size}k{user}" for size in (1, 2, 4, 8) for user in ("", "u")},
+}
 
 
-def timed(call, repeats: int = REPEATS) -> float:
+def timed(call, repeats: int | None = None) -> float:
     """Milliseconds of `call`: the median of `repeats` calls after one that is not counted."""
+    repeats = repeats or REPEATS
     try:
         call()
         laps = []
@@ -514,8 +523,12 @@ def main() -> int:
         action="store_true",
         help="record the pipeline's own lists and report where each missed turn was lost",
     )
+    parser.add_argument(
+        "--repeats", type=int, default=REPEATS, help="calls timed per latency figure (default 3)"
+    )
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
+    globals()["REPEATS"] = max(1, args.repeats)
     seeds = args.seed or [1]
     bad = [s for s in seeds if s not in DEVELOPMENT_SEEDS]
     if bad:

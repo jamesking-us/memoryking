@@ -45,7 +45,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from memoryking import hooks, session_bindings
+from memoryking import hook_cursor, hooks, session_bindings
 from memoryking.adapters.local_client import request
 from memoryking.domain.briefing import terms
 from memoryking.domain.briefing_text import render_brief
@@ -71,6 +71,8 @@ HOSTS = ("claude", "codex", "grok")
 KINDS = ("session-start", "pre-compact", "session-end", "prompt")
 TAIL_BYTES = 262_144
 TAIL_CHARS = 16_384
+PART_CHARS = 2_048  # a part of a session's conversation, in characters (see `split_parts`)
+PART_MAX = 16_384  # a single turn longer than this is cut into pieces of at most this
 USER_TURN_CHARS = 8_000  # the user's own turns kept per hook capture
 USER_TURN_EACH = 4_000
 STATE_CHARS = 2_000
@@ -405,6 +407,58 @@ def user_turns(
         replaced += count
         used += len(text) + 2
     return "\n\n".join(reversed(kept)).strip(), replaced
+
+
+def _cut_at(text: str, limit: int) -> int:
+    """Where to cut `text` so the first piece is at most `limit` characters: after the last
+    blank line, else line end, else sentence end, else space in the second half of the
+    window; a hard cut only when there is none."""
+    window = text[:limit]
+    floor = limit // 2
+    for marker in ("\n\n", "\n", ". ", " "):
+        at = window.rfind(marker)
+        if at >= floor:
+            return at + len(marker)
+    return limit
+
+
+def _split(turns: list[str], size: int, longest: int) -> list[tuple[str, int]]:
+    """Group consecutive turns into parts of at most `size` characters, joined by a blank line;
+    each part comes with how many of the turns are done once it is stored (a turn cut into
+    pieces is done with its last piece)."""
+    parts: list[tuple[str, int]] = []
+    current: list[str] = []
+    used = 0
+    for number, turn in enumerate(turns, 1):
+        turn = turn.strip()
+        if not turn:
+            continue
+        while len(turn) > longest:
+            at = _cut_at(turn, longest)
+            if current:
+                parts.append(("\n\n".join(current), number - 1))
+                current, used = [], 0
+            parts.append((turn[:at].strip(), number - 1))
+            turn = turn[at:].strip()
+        if current and used + len(turn) > size:
+            parts.append(("\n\n".join(current), number - 1))
+            current, used = [], 0
+        current.append(turn)
+        used += len(turn) + 2
+        if len(current) == 1 and len(turn) > size:  # an over-long turn stands alone
+            parts.append((turn, number))
+            current, used = [], 0
+    if current:
+        parts.append(("\n\n".join(current), len(turns)))
+    return [(text, done) for text, done in parts if text.strip()]
+
+
+def split_parts(turns: list[str], size: int = PART_CHARS, longest: int = PART_MAX) -> list[str]:
+    """Group consecutive turns into parts of at most `size` characters, split at turn
+    boundaries and joined by a blank line, in order. A turn longer than `size` is a part of its
+    own; one longer than `longest` is cut at a paragraph, line, sentence or word boundary into
+    pieces of at most `longest`, so every part fits a capture and no text is dropped."""
+    return [text for text, _ in _split(turns, size, longest)]
 
 
 def transcript_tail(path: str | Path | None, limit: int = TAIL_CHARS) -> str:
@@ -1052,6 +1106,410 @@ def _save_state(
     )
 
 
+# --- Capturing everything since the last capture ---------------------------------------
+
+RUN_BYTES = 4_194_304  # transcript bytes one window reads; a longer transcript takes more windows
+MAX_LINE = 67_108_864  # a transcript line longer than this is skipped, and counted as skipped
+RESYNC_BYTES = 67_108_864  # transcript bytes read to find the place again after a rewrite
+SESSION_END_SECONDS = 5.0  # of the 10 s Claude Code gives a session-end hook
+COMPACT_SECONDS = 20.0  # of the 30 s a pre-compaction hook is given
+WORKER_SECONDS = 120.0  # a worker that finishes a session end has no host deadline
+RUN_PARTS = 200  # parts one run stores at most: each queues work for the store (1,000 jobs)
+BUSY = frozenset({"queue_full", "service_busy", "service_unavailable", "deadline_exceeded"})
+
+
+def _window(path: Path, start: int, limit: int) -> tuple[bytes, int, int, int]:
+    """(whole lines of the file from byte `start`, at most about `limit` bytes; the byte they
+    start at; the file's size; bytes of a line too long to read, skipped). The last line is left
+    out when it is unfinished, a host still writing it; a line longer than `limit` is read whole
+    up to MAX_LINE, and skipped beyond that."""
+    with path.open("rb") as handle:
+        size = os.fstat(handle.fileno()).st_size
+        handle.seek(start)
+        data = handle.read(limit)
+        if start + len(data) >= size:
+            return data, start, size, 0
+        cut = data.rfind(b"\n")
+        if cut >= 0:
+            return data[: cut + 1], start, size, 0
+        while b"\n" not in data and start + len(data) < size:  # one very long line
+            if len(data) >= MAX_LINE:  # skip it: read on to its end and keep none of it
+                skipped = len(data)
+                while start + skipped < size:
+                    chunk = handle.read(limit)
+                    if not chunk:
+                        break
+                    at = chunk.find(b"\n")
+                    if at >= 0:
+                        return b"", start + skipped + at + 1, size, skipped + at + 1
+                    skipped += len(chunk)
+                return b"", start, size, 0
+            data += handle.read(limit)
+        cut = data.find(b"\n")
+        if cut < 0:
+            return b"", start, size, 0  # unfinished: the next run tries again
+        return data[: cut + 1], start, size, 0
+
+
+def _line_pieces(data: bytes, base: int) -> tuple[list[tuple[str, int, int]], int]:
+    """((piece, start byte, end byte) for each user turn, assistant text and tool error of the
+    JSON lines in `data`; how many bytes of `data` are whole lines). Text that is not JSON lines
+    is read as paragraphs, so a plain file is captured too. An unfinished last line is left
+    out."""
+    pieces: list[tuple[str, int, int]] = []
+    if not any(line.lstrip().startswith(b"{") for line in data.split(b"\n")):
+        position = 0
+        for block in data.split(b"\n\n"):
+            text = block.decode("utf-8", "replace").strip()
+            if text:
+                pieces.append((text, base + position, base + position + len(block)))
+            position += len(block) + 2
+        return pieces, len(data)
+    position = 0
+    through = 0
+    for raw in data.split(b"\n"):
+        end = position + len(raw) + 1
+        text = raw.decode("utf-8", "replace").strip()
+        if text.startswith("{"):
+            try:
+                value: Any = json.loads(text)
+            except ValueError:
+                if end > len(data):  # an unfinished last line
+                    break
+                value = None
+            if value is not None:
+                found: list[str] = []
+                _texts(value, found)
+                pieces.extend((p, base + position, base + min(end, len(data))) for p in found)
+        position = end
+        through = min(end, len(data))
+    return pieces, through
+
+
+def _results_of(data: bytes) -> list[str]:
+    """What tools returned in the JSON lines of `data` (see `_results`): compared with a turn,
+    never stored."""
+    texts: list[str] = []
+    names: dict[str, str] = {}
+    for raw in data.split(b"\n"):
+        text = raw.decode("utf-8", "replace").strip()
+        if text.startswith("{"):
+            try:
+                _results(json.loads(text), texts, names)
+            except ValueError:
+                continue
+    return texts
+
+
+def _lookback(path: Path, start: int) -> bytes:
+    """The whole lines in the TAIL_BYTES before `start`: what a turn may have copied, and the
+    turn a first new one may answer."""
+    if start <= 0:
+        return b""
+    first = max(0, start - TAIL_BYTES)
+    try:
+        with path.open("rb") as handle:
+            handle.seek(first)
+            data = handle.read(start - first)
+    except OSError:
+        return b""
+    if first:
+        cut = data.find(b"\n")
+        data = data[cut + 1 :] if cut >= 0 else b""
+    return data
+
+
+def _resync(path: Path, tail: list[str], size: int, deadline: float) -> int | None:
+    """Where in a rewritten transcript the turns fingerprinted in `tail` end (the last place
+    they stand one after the other), or None when they are not there."""
+    if not tail:
+        return None
+    recent: list[str] = []
+    found: int | None = None
+    offset = 0
+    try:
+        while offset < min(size, RESYNC_BYTES) and time.monotonic() < deadline:
+            data, offset, _, skipped = _window(path, offset, RUN_BYTES)
+            pieces, through = _line_pieces(data, offset)
+            for text, _, end in pieces:
+                if not text.startswith(TOOL_ERROR_PREFIX):
+                    recent = [*recent, hook_cursor.fingerprint(text)][-len(tail) :]
+                    if recent == tail:
+                        found = end
+            if through == 0 and not skipped:
+                break
+            offset += through
+    except OSError:
+        return found
+    return found
+
+
+def _newest_start(path: Path, size: int) -> int:
+    """Where the newest TAIL_BYTES of a transcript begin, at the start of a line."""
+    first = max(0, size - TAIL_BYTES)
+    if first == 0:
+        return 0
+    try:
+        with path.open("rb") as handle:
+            handle.seek(first - 1)
+            data = handle.read(TAIL_BYTES + 1)
+    except OSError:
+        return 0
+    cut = data.find(b"\n")
+    return first + cut if cut >= 0 else size
+
+
+class Capture:
+    """What one run of a save hook did with a session's transcript."""
+
+    def __init__(self) -> None:
+        self.parts = 0
+        self.bytes = 0
+        self.observation: str | None = None
+        self.tool_observation: str | None = None
+        self.held = False
+        self.redacted = 0
+        self.skipped = 0
+        self.incomplete = False
+        self.stopped = ""  # why the run stopped early, when the store was busy
+        self.rewritten = False
+        self.stateless = False
+        self.from_offset = 0
+        self.to_offset = 0
+        self.size = 0
+        self.users: list[str] = []  # the user's turns captured (scrubbed, cut to USER_TURN_EACH)
+        self.pieces: list[str] = []  # the conversation captured, for the preference pairs
+        self.results: list[str] = []  # what tools returned (scrubbed): compared, never stored
+        self.text = ""  # the end of what was captured, for the checkpoint
+
+
+class _Window:
+    """The turns and tool errors of one read of the transcript, scrubbed and ready to split."""
+
+    def __init__(self, data: bytes, begin: int, before: bytes) -> None:
+        self.begin = begin
+        pieces, through = _line_pieces(data, begin)
+        self.end = begin + through
+        self.results = [scrub(t)[0] for t in _results_of(before + data[:through])]
+        quotes = QuoteIndex(self.results, QUOTE_WORDS)
+        self.turns = [p for p in pieces if not p[0].startswith(TOOL_ERROR_PREFIX)]
+        self.errors = [p for p in pieces if p[0].startswith(TOOL_ERROR_PREFIX)]
+        self.scrubbed: list[str] = []  # as scrubbed
+        self.cleaned: list[str] = []  # and with the spans copied from tools replaced by markers
+        self.counts: list[int] = []  # secret-shaped values replaced in each turn
+        self.taken: list[list[str]] = []  # the spans moved to the third-party record
+        for text, _, _ in self.turns:
+            clean, count = scrub(text)
+            self.scrubbed.append(clean)
+            self.counts.append(count)
+            who = "assistant" if clean.startswith("Assistant: ") else "user"
+            clean, found = split_quotes(clean, quotes) if quotes else (clean, [])
+            self.cleaned.append(clean)
+            self.taken.append([f"{QUOTED_PREFIX}the {who}: {t}" for t in found])
+        earlier = [
+            p for p, _, _ in _line_pieces(before, 0)[0] if not p.startswith(TOOL_ERROR_PREFIX)
+        ]
+        self.previous = scrub(earlier[-1])[0] if earlier else ""  # the turn before the window
+
+
+def _keep(
+    text: str, source: str, key: str, conn: dict[str, Any], run: Capture, tool: bool = False
+) -> None:
+    """Store one part under its key. A part already stored (by another hook, on another day) is
+    not an error; any other failure stops the run with the cursor after the last stored part."""
+    try:
+        result = hooks.capture(text, source=source, event=key, **conn)
+    except LocalError as exc:
+        if exc.code == "idempotency_conflict":
+            return
+        raise
+    if tool:
+        run.tool_observation = result.get("observation") or run.tool_observation
+        return
+    run.parts += 1
+    run.bytes += len(text.encode())
+    run.observation = result.get("observation") or run.observation
+    run.held = run.held or bool(result.get("held"))
+
+
+def _store_window(
+    window: _Window,
+    *,
+    run: Capture,
+    cursor: hook_cursor.Cursor,
+    path: Path,
+    tail: list[str],
+    ident: str,
+    source: str,
+    name: str,
+    conn: dict[str, Any],
+    size: int,
+    deadline: float,
+) -> bool:
+    """Store a window part by part, moving the cursor after each; False when the deadline came
+    before the window was done."""
+    run.results.extend(window.results)
+    if not run.pieces and window.previous:
+        run.pieces.append(window.previous)
+    turns, errors = window.turns, window.errors
+    done = 0
+    pending = 0  # the next tool error to store
+    placed = (
+        0  # the next tool error to note between the turns (a preference's pair must be adjacent)
+    )
+    for text, completed in _split(window.cleaned, size, PART_MAX):
+        if time.monotonic() > deadline or run.parts >= RUN_PARTS:
+            return False
+        newly = range(done, completed)
+        boundary = window.end if completed >= len(turns) else turns[completed - 1][2]
+        third: list[str] = []
+        while pending < len(errors) and errors[pending][1] < boundary:
+            clean, count = scrub(errors[pending][0])
+            third.append(clean)
+            run.redacted += count
+            pending += 1
+        for i in newly:
+            third.extend(window.taken[i])
+        redacted = sum(window.counts[i] for i in newly)
+        if redacted:
+            text += f"\n\n[memoryking: {redacted} secret-shaped value(s) redacted before capture]"
+            run.redacted += redacted
+        start = turns[done][1] if done < len(turns) else window.begin
+        _keep(text, source, f"hp-{ident}-{start:x}-{hook_cursor.fingerprint(text)[:12]}", conn, run)
+        third_text = "\n\n".join(dict.fromkeys(t for t in third if t.strip()))
+        for number, (piece, _) in enumerate(_split([third_text], PART_MAX, PART_MAX)):
+            key = f"hp-{ident}-t{start:x}-{number}-{hook_cursor.fingerprint(piece)[:12]}"
+            _keep(piece, f"{name}-tool", key, conn, run, tool=True)
+        for i in newly:
+            tail.append(hook_cursor.fingerprint(turns[i][0]))
+            while placed < len(errors) and errors[placed][1] < turns[i][1]:
+                run.pieces.append(TOOL_ERROR_PREFIX)  # a failed tool call between two turns
+                placed += 1
+            user = window.scrubbed[i].startswith("User: ")
+            run.pieces.append(window.scrubbed[i] if user else window.cleaned[i])
+            if user and window.scrubbed[i][6:].strip():
+                run.users.append(window.cleaned[i][:USER_TURN_EACH])
+        run.text = (run.text + "\n\n" + text)[-2 * STATE_CHARS :]
+        done = completed
+        if newly:
+            run.to_offset = turns[completed - 1][2]
+            cursor.advance(path, run.to_offset, tail, 1)
+    # Every turn is stored: what is left of the window (lines with no text, errors after the
+    # last turn) is done too.
+    stray = [scrub(e[0])[0] for e in errors[pending:]]
+    third_text = "\n\n".join(dict.fromkeys(stray))
+    for number, (piece, _) in enumerate(_split([third_text], PART_MAX, PART_MAX)):
+        key = f"hp-{ident}-t{window.begin:x}-{number}-{hook_cursor.fingerprint(piece)[:12]}"
+        _keep(piece, f"{name}-tool", key, conn, run, tool=True)
+    run.to_offset = window.end
+    cursor.advance(path, window.end, tail, 0)
+    return True
+
+
+def capture_new(
+    event: dict[str, Any],
+    kind: str,
+    name: str,
+    *,
+    conn: dict[str, Any],
+    budget: float,
+    size: int = PART_CHARS,
+    note: str = "",
+) -> Capture | None:
+    """Capture what the transcript of `event` holds since the last capture of that session, in
+    parts; None when there is no transcript to read.
+
+    Everything after the cursor (`hook_cursor`) is read in windows of `RUN_BYTES`. The user's
+    turns and the assistant's text are scrubbed, a span copied from a tool result is moved to the
+    third-party record, and the conversation is split at turn boundaries into parts of about
+    `size` characters. A part is stored under a key made of the session, the byte it starts at and
+    its text, and the cursor moves to just after its last turn, so a run that stops (the deadline
+    `budget` in seconds, a store that fails) loses nothing: the next run goes on from there, and
+    `incomplete` says there is more. A run with nowhere to keep a cursor takes the newest window
+    only, as the hooks did before. `note` (the compaction instructions) is stored first."""
+    raw = event.get("transcript")
+    if not raw:
+        return None
+    path = Path(str(raw))
+    try:
+        now_size = path.stat().st_size
+    except OSError:
+        return None
+    deadline = time.monotonic() + budget
+    cursor = hook_cursor.Cursor(
+        hook_cursor.directory(conn.get("credential")),
+        hook_cursor.session_key(name, str(event.get("session", "")), str(raw)),
+    )
+    ident = (cursor.key or hook_cursor.fingerprint(str(raw)))[:16]
+    source = f"{name}-{'compact' if kind == 'pre-compact' else 'session'}"
+    run = Capture()
+    run.stateless = not cursor.usable
+    cursor.prune()
+    with cursor.lock():
+        state = cursor.load()
+        tail: list[str] = list(state.get("tail", []))
+        offset = 0
+        if not cursor.usable:
+            offset = _newest_start(path, now_size)
+        elif state:
+            offset = int(state["offset"])
+            if offset > now_size or hook_cursor.anchor_of(path, offset) != state["anchor"]:
+                run.rewritten = True  # the file was rewritten: find the place again by its turns
+                offset = _resync(path, tail, now_size, deadline) or 0
+                tail = tail if offset else []
+        run.from_offset = run.to_offset = offset
+        if note.strip():
+            trigger = hook_cursor.fingerprint(
+                str(event.get("trigger") or event.get("source") or "")
+            )
+            key = f"hp-{ident}-n{trigger[:8]}-{hook_cursor.fingerprint(note)[:12]}"
+            _keep(note, source, key, conn, run)
+        while True:
+            try:
+                data, begin, run.size, skipped = _window(path, offset, RUN_BYTES)
+            except OSError:
+                break
+            run.skipped += skipped
+            if not data:
+                if skipped:  # a line too long to read: on past it
+                    offset = run.to_offset = begin
+                    cursor.advance(path, offset, tail, 0)
+                    continue
+                break
+            window = _Window(data, begin, _lookback(path, begin))
+            if window.end <= begin:  # nothing but an unfinished line: the next run takes it
+                break
+            try:
+                finished = _store_window(
+                    window,
+                    run=run,
+                    cursor=cursor,
+                    path=path,
+                    tail=tail,
+                    ident=ident,
+                    source=source,
+                    name=name,
+                    conn=conn,
+                    size=size,
+                    deadline=deadline,
+                )
+            except LocalError as exc:
+                if exc.code not in BUSY:
+                    raise
+                run.stopped = exc.code  # the store is full of work for now: the cursor stays
+                finished = False
+            if not finished:
+                run.incomplete = True
+                break
+            offset = window.end
+            if offset >= run.size or run.stateless:
+                break
+            if time.monotonic() >= deadline:
+                run.incomplete = True
+                break
+    return run
+
+
 SHARED_WORDS = (
     6  # a proposal that shares this many consecutive words with a tool result is not kept
 )
@@ -1130,6 +1588,18 @@ def _keep_preferences(
     return kept
 
 
+def _recent_user_turns(turns: list[str], limit: int = USER_TURN_CHARS) -> str:
+    """The user's turns of a capture, oldest first, the newest kept when they exceed `limit`."""
+    kept: list[str] = []
+    used = 0
+    for turn in reversed(turns):
+        if used + len(turn) > limit and kept:
+            break
+        kept.append(turn)
+        used += len(turn) + 2
+    return "\n\n".join(reversed(kept)).strip()
+
+
 def save(
     event: dict[str, Any],
     kind: str,
@@ -1138,15 +1608,23 @@ def save(
     task: str | None = None,
     user_preferences: bool | None = None,
     observed_ms: int | None = None,
+    budget: float | None = None,
     **where: Any,
 ) -> dict[str, Any]:
     """Capture what the host is about to lose; with a task, also save a checkpoint.
 
-    `pre-compact` captures the transcript tail (plus the user's compaction instructions
-    when the host passes them); `session-end` captures the host's last assistant message
-    when given, else the transcript tail. The tail is what the user and the assistant said;
-    the errors tools reported go in an observation of their own, source `<host>-tool`. The event id covers host, session and text, so
-    the same moment replays and a later compaction is a new observation.
+    Both save hooks capture everything the session said since the last capture of it (see
+    `capture_new` and `hook_cursor`): the user's turns and the assistant's text, in parts of
+    about `PART_CHARS` characters split at turn boundaries, each stored once however often the
+    hook runs. `pre-compact` adds the user's compaction instructions when the host passes them,
+    and `session-end` captures the host's last assistant message when the transcript gave
+    nothing new. The errors tools reported, and what a turn copied from a tool, go in
+    observations of their own, source `<host>-tool`.
+
+    The run has `budget` seconds (default: `SESSION_END_SECONDS` for a session end,
+    `COMPACT_SECONDS` before a compaction); text it did not reach stays after the cursor, the
+    result says `"remaining": true`, and the next run, or the worker that `hook_spool` starts,
+    continues from there.
 
     A sentence of the user's own turns that states a standing personal preference (see
     `domain/preference.py`) is also captured, as it was written, in the user scope the credential
@@ -1155,89 +1633,108 @@ def save(
     `user_preferences` is false (default: `MEMORYKING_USER_PREFERENCES`, on)."""
     socket, token, project = hooks.connection(**where)
     name = host or event.get("host") or "host"
-    redacted = 0
-    tool_text = ""
-    # What a turn copied from a tool's result is third-party text too: it goes to the
-    # `<host>-tool` record and a marker stays in the turn.
-    quotes: tuple[QuoteIndex, list[str]] = (third_party_index(event.get("transcript")), [])
-    if kind == "session-end" and event.get("last_message"):
-        text, redacted = scrub(str(event["last_message"]))
-        text, taken = split_quotes(text, quotes[0])
-        quotes[1].extend(f"{QUOTED_PREFIX}the assistant: {t}" for t in taken)
-    else:
-        text, redacted = _tail(event.get("transcript"), part="conversation", quotes=quotes)
-        tool_text = _tail(event.get("transcript"), part="tools")[0]
-        if kind == "pre-compact" and event.get("instructions"):
-            note, more = scrub(str(event["instructions"]))
-            text = f"Compaction instructions: {note}\n\n{text}".strip()
-            redacted += more
-    if not text.strip():
-        return {"captured": False, "reason": "nothing_to_capture"}
-    if redacted:
-        text += f"\n\n[memoryking: {redacted} secret-shaped value(s) redacted before capture]"
+    credential = _credential(where)
+    conn: dict[str, Any] = {
+        "socket": socket,
+        "credential": credential,
+        "project": project,
+        "profile": where.get("profile"),
+        "config": where.get("config"),
+        "observed_ms": observed_ms,
+    }
     source = f"{name}-{'compact' if kind == 'pre-compact' else 'session'}"
     salt = f"{event.get('session', '')}\n{event.get('trigger') or event.get('source') or ''}"
-    result = hooks.capture(
-        text,
-        source=source,
-        event=hooks.event_id(source, text, salt),
-        socket=socket,
-        credential=_credential(where),
-        project=project,
-        profile=where.get("profile"),
-        config=where.get("config"),
-        observed_ms=observed_ms,
+    note = ""
+    if kind == "pre-compact" and event.get("instructions"):
+        note = f"Compaction instructions: {scrub(str(event['instructions']))[0]}"
+    run = capture_new(
+        event,
+        kind,
+        name,
+        conn=conn,
+        budget=budget
+        if budget is not None
+        else SESSION_END_SECONDS
+        if kind == "session-end"
+        else COMPACT_SECONDS,
+        note=note,
     )
+    if run is None or not (run.parts or run.tool_observation):
+        # No transcript, or nothing new in it: the host's last message, when it gave one.
+        last = str(event.get("last_message") or "") if kind == "session-end" else ""
+        if not last.strip():
+            nothing: dict[str, Any] = {
+                "captured": False,
+                "reason": "nothing_to_capture"
+                if run is None or not run.to_offset
+                else "nothing_new",
+            }
+            if run is not None and run.incomplete:
+                nothing["remaining"] = max(0, run.size - run.to_offset)
+            return nothing
+        quotes = third_party_index(event.get("transcript"))
+        text, redacted = scrub(last)
+        text, taken = split_quotes(text, quotes)
+        if redacted:
+            text += f"\n\n[memoryking: {redacted} secret-shaped value(s) redacted before capture]"
+        run = run or Capture()
+        result = hooks.capture(
+            text, source=source, event=hooks.event_id(source, text, salt), **conn
+        )
+        run.observation, run.held = result.get("observation"), bool(result.get("held"))
+        run.parts, run.bytes, run.redacted, run.text = 1, len(text.encode()), redacted, text
+        if taken:
+            tool_text = "\n\n".join(f"{QUOTED_PREFIX}the assistant: {t}" for t in taken)
+            tool_source = f"{name}-tool"
+            reported = hooks.capture(
+                tool_text,
+                source=tool_source,
+                event=hooks.event_id(tool_source, tool_text, salt),
+                **conn,
+            )
+            run.tool_observation = reported.get("observation")
     summary: dict[str, Any] = {
-        "captured": True,
-        "observation": result.get("observation"),
+        "captured": bool(run.parts),
+        "observation": run.observation,
         "source": source,
-        "redacted": redacted,
+        "redacted": run.redacted,
+        "parts": run.parts,
+        "bytes": run.bytes,
+        "from": run.from_offset,
+        "to": run.to_offset,
     }
+    if run.tool_observation:
+        summary["tool_observation"] = run.tool_observation
+    if run.incomplete:
+        summary["remaining"] = max(0, run.size - run.to_offset)
+        if run.stopped:
+            summary["stopped"] = run.stopped
+    if run.skipped:
+        summary["skipped_bytes"] = run.skipped
+    if run.rewritten:
+        summary["rewritten"] = True
+    if run.stateless:
+        summary["stateless"] = True
     # The user's own words as their own observation, so the next session's start briefing can
     # show an instruction or a decision whole instead of cutting it out of a long transcript.
-    turns, _ = user_turns(event.get("transcript"), quotes=quotes)
+    turns = _recent_user_turns(run.users)
     if turns:
         said = hooks.capture(
             turns,
             source=f"user-{name}",
             event=hooks.event_id(f"user-{name}", turns, str(event.get("session", ""))),
-            socket=socket,
-            credential=_credential(where),
-            project=project,
-            profile=where.get("profile"),
-            config=where.get("config"),
-            observed_ms=observed_ms,
+            **conn,
         )
         summary["user_observation"] = said.get("observation")
         if not said.get("held") and user_preferences_wanted(user_preferences):
+            pairs = accepted_proposals(run.pieces) if run.pieces and not run.held else []
+            if pairs:
+                shared = QuoteIndex(run.results, SHARED_WORDS)
+                pairs = [(said_, accepted) for said_, accepted in pairs if not shared.shares(said_)]
             summary["user_preferences"] = _keep_preferences(
-                turns,
-                name,
-                socket,
-                _credential(where),
-                project,
-                where,
-                [] if result.get("held") else accepted_pairs(event.get("transcript"), quotes),
+                turns, name, socket, credential, project, where, pairs
             )
-    tool_text = "\n\n".join(p for p in [tool_text, *dict.fromkeys(quotes[1])] if p)
-    if tool_text:
-        # What tools reported, and what a turn copied from them, is third-party text: its own observation with its own source, so
-        # the automatic briefings can leave it out and an operator can hold the source.
-        tool_source = f"{name}-tool"
-        reported = hooks.capture(
-            tool_text,
-            source=tool_source,
-            event=hooks.event_id(tool_source, tool_text, salt),
-            socket=socket,
-            credential=Path(where["credential"]) if where.get("credential") else None,
-            project=project,
-            profile=where.get("profile"),
-            config=where.get("config"),
-            observed_ms=observed_ms,
-        )
-        summary["tool_observation"] = reported.get("observation")
-    if task:
+    if task and run.observation and run.text.strip():
         saved = _save_state(
             socket,
             token,
@@ -1245,8 +1742,8 @@ def save(
             task,
             str(event.get("session", "")),
             kind,
-            text,
-            result.get("observation"),
+            run.text,
+            run.observation,
             observed_ms,
         )
         summary["checkpoint"] = saved.get("checkpoint")

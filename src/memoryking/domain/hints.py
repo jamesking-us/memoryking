@@ -86,6 +86,7 @@ HINTS: dict[str, str] = {
     "folder_record_invalid": "The record of folders in the control directory (folders.json) is damaged; fix or remove it, then run `memoryking folders` to see what it holds.",
     "folder_project_unavailable": "No project could be made for this folder: the agent credential is revoked, expired or replaced, or no free name was found; run `memoryking setup <host>` again.",
     "folder_unknown": "No folder of that path is in the record; `memoryking folders` lists them.",
+    "capture_unfinished": "A long session was not captured to its end in the time the background worker had; nothing is lost: the next session start, or the next save hook of that session, goes on from where it stopped.",
     "project_required": "Pass `--project NAME` or set `MEMORYKING_PROJECT`.",
     "tenant_required": "Pass the shared tenant name or set `MEMORYKING_TENANT`.",
     # Capacity and timing

@@ -50,9 +50,9 @@ def exercise(where: dict, transcript: Path) -> dict:
     )
     first = host_hooks.save(compact, "pre-compact", task="retry-deadline", **where)
     again = host_hooks.save(compact, "pre-compact", task="retry-deadline", **where)
-    assert (
-        first["observation"] == again["observation"] and first["checkpoint"] == again["checkpoint"]
-    )
+    # The second run finds nothing the first did not store: it adds no record and no checkpoint.
+    assert first["captured"] and first["observation"] and first["checkpoint"]
+    assert not again["captured"] and again["reason"] == "nothing_new"
     ended = host_hooks.read_event(
         json.dumps(
             {
@@ -78,7 +78,7 @@ def exercise(where: dict, transcript: Path) -> dict:
     return {
         "compact_observation": first["observation"],
         "compact_checkpoint": first["checkpoint"],
-        "replayed": again["revision"] == first["revision"],
+        "replayed": not again["captured"],
         "end_observation": end["observation"],
         "start_chars": len(text),
     }

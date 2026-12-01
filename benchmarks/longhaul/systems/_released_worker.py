@@ -6,7 +6,8 @@ reuse the `memoryking` adapter: the same feeding, the same daemon start, the sam
 check as the current arm, with the released library behind them. The caller talks to it in JSON lines on
 standard input and output; everything the adapter prints goes to standard error.
 
-Usage: <venv python> -I _released_worker.py <repo root> <expected version> <virtualenv>
+Usage: <venv python> -I _released_worker.py <repo root> <expected version> <virtualenv> [<arm name> <ingest>]
+(the last two default to `memoryking_020` and `turns`, which is how stage T6 ran it).
 """
 
 import dataclasses
@@ -19,6 +20,7 @@ from pathlib import Path
 
 def main() -> int:
     repo, expected, venv = sys.argv[1], sys.argv[2], str(Path(sys.argv[3]).resolve())
+    arm, ingest = (sys.argv[4], sys.argv[5]) if len(sys.argv) > 5 else ("memoryking_020", "turns")
     import memoryking
 
     here = str(Path(memoryking.__file__).resolve())
@@ -36,8 +38,8 @@ def main() -> int:
     out = os.fdopen(os.dup(1), "w", buffering=1)
     sys.stdout = sys.stderr  # nothing the adapter prints may corrupt the protocol
     system = adapter.create_semantic()
-    system.name = "memoryking_020"
-    system.ingest = "turns"
+    system.name = arm
+    system.ingest = ingest
 
     def reply(obj):
         out.write(json.dumps(obj) + "\n")

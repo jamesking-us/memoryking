@@ -35,11 +35,18 @@ observation of their own (source `user-claude`, the turns as `User: text` paragr
 kept within the hooks' limit). `ingest = "hookturns"` records the user's turns one observation
 each instead; `tools/context_coverage.py --unit hooks` and `--unit hookturns` use them.
 
+`ingest = "hooksave"` (stage T7) runs the installed version's own session-end hook on a transcript of
+each session (`_capture_hooks`): `host_hooks.save` with the session's date as observed time. What
+that stores is whatever that version's hook stores: parts of about 2,048 characters and the user's
+turns in the checkout, the newest 16,384 characters and the user's turns in 0.4.0. No shape is
+written by the harness.
+
 The source-trust rules, held captures and the review queue are left as setup leaves them.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -53,10 +60,12 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from memoryking import __version__, hooks, host_hooks, reviewing, setup_host
 from memoryking.adapters.local_ipc import Server, request
 from memoryking.adapters.local_store import LocalStore
+from memoryking.domain.local import LocalError
 
 from .. import gen
 from .base import HostConfig, Scope, SeedReport, Session
@@ -197,6 +206,7 @@ class MemoryKing:
         self._scope: Scope | None = None
         self._granted: set[tuple[str, str]] = set()
         self.retrieval_note: dict = {}
+        self.hook_path = ""
 
     # ------------------------------------------------------------------ paths
 
@@ -223,7 +233,9 @@ class MemoryKing:
         if self.semantic:
             # where `memoryking semantic enable` installed the model: the daemon finds an installed,
             # verified model there without a flag
-            env["MEMORYKING_MODELS"] = os.environ.get("LONGHAUL_MEMORYKING_MODELS", "/tmp/mk-models")
+            env["MEMORYKING_MODELS"] = os.environ.get(
+                "LONGHAUL_MEMORYKING_MODELS", "/tmp/mk-models"
+            )
         return env
 
     # -------------------------------------------------------------- lifecycle
@@ -365,9 +377,18 @@ class MemoryKing:
                     self._capture_turns(s, cred, ms)
                 elif self.ingest == "sessions":
                     self._capture_whole(s, cred, ms)
+                elif self.ingest.startswith("parts"):
+                    size, with_user = self._parts_shape()
+                    self._capture_parts(s, cred, ms, size)
+                    if with_user:
+                        self._capture_user(s, cred, ms, joined=True)
                 elif self.ingest in {"hooks", "hookturns"}:
                     self._capture_whole(s, cred, ms, source="claude-session")
                     self._capture_user(s, cred, ms, joined=self.ingest == "hooks")
+                elif self.ingest == "hooktail":
+                    self._capture_tail(s, cred, scratch, ms)
+                elif self.ingest == "hooksave":
+                    self._capture_hooks(s, cred, scratch, ms)
                 else:
                     self._capture_session(s, cred, scratch)
                     if self.user_scope:
@@ -388,7 +409,13 @@ class MemoryKing:
         finally:
             hooks.time = real_time
             shutil.rmtree(scratch, ignore_errors=True)
-        if self.ingest not in {"turns", "sessions", "hooks", "hookturns"}:
+        if self.ingest not in {
+            "turns",
+            "sessions",
+            "hooks",
+            "hookturns",
+            "hooksave",
+        } and not self.ingest.startswith("parts"):
             # Keep the clock honest for the agent's daemon: close the fake-clock store first.
             self._stop_inprocess()
         seconds = time.perf_counter() - started
@@ -397,7 +424,9 @@ class MemoryKing:
             seconds,
             0,
             0,
-            f"ingest={self.ingest}; no model; store {self.size_bytes()} bytes on disk",
+            f"ingest={self.ingest}"
+            + (f" ({self.hook_path})" if self.ingest == "hooksave" else "")
+            + f"; no model; store {self.size_bytes()} bytes on disk",
         )
 
     def _capture_session(self, s: Session, cred: Path, scratch: Path) -> None:
@@ -419,6 +448,126 @@ class MemoryKing:
             credential=cred,
             project=s.scope.project,
         )
+
+    def _hook_path(self) -> str:
+        """Which save hook the installed package has, found by what it offers, never by its
+        version string: `parts` (it captures everything since the last capture, in parts, and
+        takes a time budget) or `tail` (it captures the newest `TAIL_CHARS` and the user's turns).
+        Both must take `observed_ms`, or the session's date could not be given; if the package
+        has neither shape the arm stops."""
+        if not hasattr(host_hooks, "save"):
+            raise RuntimeError("the installed memoryking has no session-end hook (host_hooks.save)")
+        params = inspect.signature(host_hooks.save).parameters
+        if "observed_ms" not in params:
+            raise RuntimeError("host_hooks.save takes no observed_ms: cannot date a capture")
+        if hasattr(host_hooks, "capture_new") and "budget" in params:
+            return "parts"
+        if hasattr(host_hooks, "_tail") and hasattr(host_hooks, "user_turns"):
+            return "tail"
+        raise RuntimeError("the installed memoryking has neither the parts hook nor the tail hook")
+
+    def _capture_hooks(self, s: Session, cred: Path, scratch: Path, ms: int) -> None:
+        """The installed version's own session-end hook on a transcript of the session: the same
+        call `_capture_session` makes, with the session's date as observed time, the user-preference
+        recognition off (as in stages T6 and T7) and, for the parts hook, the time budget of the
+        background worker that finishes a session end (`WORKER_SECONDS`). A run the store asked to
+        wait (its job queue full) is continued after draining it, as that worker continues."""
+        self.hook_path = self.hook_path or self._hook_path()
+        safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)[:80]
+        transcript = scratch / f"{safe}.jsonl"
+        transcript.write_text(transcript_lines(s))
+        event = {
+            "host": "claude",
+            "session": s.id,
+            "transcript": str(transcript),
+            "cwd": f"/work/{s.scope.project}",
+        }
+        extra: dict[str, Any] = {}
+        if self.hook_path == "parts":
+            extra["budget"] = host_hooks.WORKER_SECONDS
+        for _ in range(100):
+            try:
+                result = host_hooks.save(
+                    event,
+                    "session-end",
+                    host="claude",
+                    socket=self.socket,
+                    credential=cred,
+                    project=s.scope.project,
+                    observed_ms=ms,
+                    user_preferences=False,
+                    **extra,
+                )
+            except LocalError as exc:  # the same session twice in a haystack, on another day
+                if exc.code != "idempotency_conflict":
+                    raise
+                return
+            if "remaining" not in result:
+                return
+            assert self.store is not None
+            while self.store.drain():
+                pass
+        raise RuntimeError(f"session {s.id}: the hook did not finish after 100 runs")
+
+    def _capture_tail(self, s: Session, cred: Path, scratch: Path, ms: int) -> None:
+        """What the save hooks stored of a session before they kept it in parts: the newest
+        `TAIL_CHARS` characters of the conversation as one observation and the user's own turns
+        as another. The product's own readers do the work (`_tail`, `user_turns`, with the
+        index of tool results the hook builds); only the final capture calls are written here,
+        the old `save` having been replaced by the hook that keeps the whole session."""
+        safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)
+        transcript = scratch / f"{safe}.jsonl"
+        transcript.write_text(transcript_lines(s))
+        quotes = (host_hooks.third_party_index(transcript), [])
+        text, _ = host_hooks._tail(transcript, part="conversation", quotes=quotes)
+        turns, _ = host_hooks.user_turns(transcript, quotes=quotes)
+        for body, source, event in (
+            (text, "claude-session", hooks.event_id("claude-session", text, s.id)),
+            (turns, "user-claude", hooks.event_id("user-claude", turns, s.id)),
+        ):
+            if not body.strip():
+                continue
+            try:
+                hooks.capture(
+                    body,
+                    source=source,
+                    event=event,
+                    socket=self.socket,
+                    credential=cred,
+                    project=s.scope.project,
+                    observed_ms=ms,
+                )
+            except LocalError as exc:  # the same session twice in a haystack, on another day
+                if exc.code != "idempotency_conflict":
+                    raise
+
+    def _parts_shape(self) -> tuple[int, bool]:
+        """`parts4k` is parts of about 4 KiB; `parts4ku` the same plus the user's turns as an
+        observation of their own, the way the save hooks record them."""
+        found = re.fullmatch(r"parts(\d+)k(u?)", self.ingest)
+        if not found:
+            raise ValueError(f"unknown ingest {self.ingest}")
+        return int(found.group(1)) * 1024, bool(found.group(2))
+
+    def _capture_parts(self, s: Session, cred: Path, ms: int, size: int) -> None:
+        """The whole conversation of a session in parts split at turn boundaries
+        (`host_hooks.split_parts`): the turns are read from a transcript with the product's own
+        reader and scrubbed as the hook does, each part is an observation, in order."""
+        safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)[:80]
+        pieces, _ = host_hooks._pieces(transcript_lines(s))
+        turns = [
+            host_hooks.scrub(p)[0] for p in pieces if not p.startswith(host_hooks.TOOL_ERROR_PREFIX)
+        ]
+        for i, part in enumerate(host_hooks.split_parts(turns, size)):
+            hooks.capture(
+                part,
+                source="claude-session",
+                event=f"{safe}-{ms}-p{i}",
+                observed_ms=ms + i,
+                socket=self.socket,
+                credential=cred,
+                project=s.scope.project,
+            )
 
     def _capture_turns(self, s: Session, cred: Path, ms: int) -> None:
         safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)[:80]
@@ -476,9 +625,7 @@ class MemoryKing:
                 project=s.scope.project,
             )
 
-    def _capture_whole(
-        self, s: Session, cred: Path, ms: int, source: str = "longmemeval"
-    ) -> None:
+    def _capture_whole(self, s: Session, cred: Path, ms: int, source: str = "longmemeval") -> None:
         """The session as one observation: `role: text` paragraphs, as long as the hooks allow."""
         safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)[:80]
         text = "\n\n".join(f"{t.role}: {t.text}" for t in s.turns if t.text.strip())
@@ -587,7 +734,9 @@ class MemoryKing:
                         "model": status.get("model"),
                     }
             time.sleep(1.0)
-        raise RuntimeError(f"the semantic index of {project} was not complete after {timeout:.0f}s: {last}")
+        raise RuntimeError(
+            f"the semantic index of {project} was not complete after {timeout:.0f}s: {last}"
+        )
 
     def context_for(self, query: str, scope: Scope, budget_chars: int) -> str:
         if self.server is None:
@@ -616,7 +765,9 @@ class MemoryKing:
     def _receipt_diagnostics(self, packet: dict, scope: Scope, cred: Path) -> dict:
         """The briefing's own receipt (its diagnostics hold the retrieval trace), read back through the
         socket by the credential that asked."""
-        _, token, project = hooks.connection(socket=self.socket, credential=cred, project=scope.project)
+        _, token, project = hooks.connection(
+            socket=self.socket, credential=cred, project=scope.project
+        )
         context = request(self.socket, token, "context", {"project": project})
         answer = request(
             self.socket,
@@ -639,7 +790,11 @@ class MemoryKing:
         `dense` with its availability (and the fusion of the two channels), or the reason it was left
         out (`no_model_loaded`, `project_not_enabled`, `query_embedding_failed`)."""
         fusion = next(
-            (t["fusion"] for t in diagnostics.get("trace") or [] if t.get("stage") == "rank" and "fusion" in t),
+            (
+                t["fusion"]
+                for t in diagnostics.get("trace") or []
+                if t.get("stage") == "rank" and "fusion" in t
+            ),
             None,
         )
         for stage in diagnostics.get("trace") or []:
@@ -697,7 +852,9 @@ class MemoryKing:
         return removed > 0
 
     def _contains(self, observation: str, marker: str, scope: Scope, cred: Path) -> bool:
-        _, token, project = hooks.connection(socket=self.socket, credential=cred, project=scope.project)
+        _, token, project = hooks.connection(
+            socket=self.socket, credential=cred, project=scope.project
+        )
         context = request(self.socket, token, "context", {"project": project})
         found = request(
             self.socket,
