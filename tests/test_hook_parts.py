@@ -285,6 +285,36 @@ class DeadlineTests(PartsCase):
         self.assertEqual(self.count("End marker."), 1)
         self.assertEqual(self.count("Quarry log"), 1)
 
+    def test_a_run_stores_at_most_so_many_parts_and_the_next_run_goes_on(self):
+        self.write([turn(n) for n in range(50)])
+        with patch.object(host_hooks, "RUN_PARTS", 4):
+            first = self.save()
+        self.assertEqual(first["parts"], 4)
+        self.assertGreater(first["remaining"], 0)
+        self.save()
+        self.save()
+        for n in range(50):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+
+    def test_a_store_with_a_full_queue_stops_the_run_and_the_next_one_goes_on(self):
+        self.write([turn(n) for n in range(30)])
+        real = host_hooks.hooks.capture
+        calls = {"n": 0}
+
+        def busy(*args, **kwargs):
+            calls["n"] += 1
+            if calls["n"] == 4:
+                raise host_hooks.LocalError("queue_full")
+            return real(*args, **kwargs)
+
+        with patch.object(host_hooks.hooks, "capture", busy):
+            first = self.save()
+        self.assertEqual(first["stopped"], "queue_full")
+        self.assertGreater(first["remaining"], 0)
+        self.save()
+        for n in range(30):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+
     def test_a_store_that_fails_halfway_leaves_the_cursor_after_the_last_stored_part(self):
         self.write([turn(n) for n in range(30)])
         real = host_hooks.hooks.capture

@@ -1114,6 +1114,8 @@ RESYNC_BYTES = 67_108_864  # transcript bytes read to find the place again after
 SESSION_END_SECONDS = 5.0  # of the 10 s Claude Code gives a session-end hook
 COMPACT_SECONDS = 20.0  # of the 30 s a pre-compaction hook is given
 WORKER_SECONDS = 120.0  # a worker that finishes a session end has no host deadline
+RUN_PARTS = 200  # parts one run stores at most: each queues work for the store (1,000 jobs)
+BUSY = frozenset({"queue_full", "service_busy", "service_unavailable", "deadline_exceeded"})
 
 
 def _window(path: Path, start: int, limit: int) -> tuple[bytes, int, int, int]:
@@ -1269,6 +1271,7 @@ class Capture:
         self.redacted = 0
         self.skipped = 0
         self.incomplete = False
+        self.stopped = ""  # why the run stopped early, when the store was busy
         self.rewritten = False
         self.stateless = False
         self.from_offset = 0
@@ -1355,7 +1358,7 @@ def _store_window(
         0  # the next tool error to note between the turns (a preference's pair must be adjacent)
     )
     for text, completed in _split(window.cleaned, size, PART_MAX):
-        if time.monotonic() > deadline:
+        if time.monotonic() > deadline or run.parts >= RUN_PARTS:
             return False
         newly = range(done, completed)
         boundary = window.end if completed >= len(turns) else turns[completed - 1][2]
@@ -1476,19 +1479,26 @@ def capture_new(
             window = _Window(data, begin, _lookback(path, begin))
             if window.end <= begin:  # nothing but an unfinished line: the next run takes it
                 break
-            if not _store_window(
-                window,
-                run=run,
-                cursor=cursor,
-                path=path,
-                tail=tail,
-                ident=ident,
-                source=source,
-                name=name,
-                conn=conn,
-                size=size,
-                deadline=deadline,
-            ):
+            try:
+                finished = _store_window(
+                    window,
+                    run=run,
+                    cursor=cursor,
+                    path=path,
+                    tail=tail,
+                    ident=ident,
+                    source=source,
+                    name=name,
+                    conn=conn,
+                    size=size,
+                    deadline=deadline,
+                )
+            except LocalError as exc:
+                if exc.code not in BUSY:
+                    raise
+                run.stopped = exc.code  # the store is full of work for now: the cursor stays
+                finished = False
+            if not finished:
                 run.incomplete = True
                 break
             offset = window.end
@@ -1697,6 +1707,8 @@ def save(
         summary["tool_observation"] = run.tool_observation
     if run.incomplete:
         summary["remaining"] = max(0, run.size - run.to_offset)
+        if run.stopped:
+            summary["stopped"] = run.stopped
     if run.skipped:
         summary["skipped_bytes"] = run.skipped
     if run.rewritten:
