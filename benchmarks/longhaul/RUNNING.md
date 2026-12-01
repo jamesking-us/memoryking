@@ -467,7 +467,7 @@ T7-1. **The draw**: `lme.t7_draw`, `T7_SIZE`, `T7_IDS_SHA256`, `T6_IDS_SHA256`; 
 T7-2. **The two MemoryKing arms**: `systems/memoryking_hooks.py` (the checkout, `ingest = "hooksave"`) and `systems/memoryking_040.py` (the released 0.4.0 in its own environment, `locks/memoryking-0.4.0.lock`, `install_systems.py memoryking-0.4.0`); both are fed by `ingest = "hooksave"` (`MemoryKing._capture_hooks`: the installed package's own `host_hooks.save` on a transcript of each session, the hook chosen by what the package offers); the 0.2.0 arm's class and worker take the release and the way of feeding as parameters whose defaults are what stage T6 ran, and `t5-run` leaves an arm that declares `fixed_ingest` fed as it declares (it set every arm to one record per turn before).
 T7-3. **A driver in the repository** (`tools/longhaul_t7.py`): the go-ahead gate (`GO-T7`), four arms at a time, the cap of 896, resume, faults listed, the pinned-digest check on every result, an offline stub mode on development draws; `tools/longhaul_t6.py` is unchanged.
 
-**Record of this stage:** to be added when the run has finished.
+**Record of this stage:** [2026-12-01-t7-ec076ec.md](results/2026-12-01-t7-ec076ec.md).
 
 ## Analysis, fixed before any real run
 
