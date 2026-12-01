@@ -300,6 +300,16 @@ def run(args: argparse.Namespace) -> int:
                 **where,
             )
             print(json.dumps(summary), file=sys.stderr)
+            words = getattr(args, "words", None)
+            if (
+                summary.get("remaining")
+                and words
+                and not args.relay
+                and hook_spool.eligible(args, remainder=True)
+            ):
+                # Time ran out before the whole transcript was stored: a worker, which the
+                # host does not stop, stores the rest from where this run ended.
+                hook_spool.hand_off(args, words)
     except (LocalError, OSError, ValueError, KeyError) as exc:
         code = exc.code if isinstance(exc, LocalError) else type(exc).__name__
         print(f"memoryking hook {args.kind}: {code}", file=sys.stderr)
@@ -366,6 +376,7 @@ def main(argv: list[str] | None = None) -> int:
         return hook_spool.finish(
             args, Path(args.spool), list(sys.argv[1:] if argv is None else argv)
         )
+    args.words = words
     status = run(args)
     if args.kind == "session-start":
         hook_spool.replay(args)
