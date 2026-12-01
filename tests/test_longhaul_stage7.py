@@ -615,8 +615,10 @@ class ProtocolTextTests(unittest.TestCase):
         self.assertNotIn("close to a tie", self.section)
         self.assertNotIn("more generous than a real hook", self.section)
 
-    def test_the_commit_and_time_are_left_for_the_go_ahead(self):
-        self.assertGreaterEqual(self.section.count("TO BE FILLED IN AT THE GO-AHEAD"), 1)
+    def test_the_commit_and_time_were_filled_in_at_the_go_ahead(self):
+        self.assertNotIn("TO BE FILLED IN AT THE GO-AHEAD", self.section)
+        self.assertIn("ec076ecf895fde34b810821cc2b7658edaf500fa", self.section)
+        self.assertIn("this line was written 2026-12-01 04:50 UTC", self.section)
 
     def test_no_question_text_is_in_the_section(self):
         # ids, counts and digests only: the section names no question id of the real file
