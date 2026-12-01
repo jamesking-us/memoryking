@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Restartable driver of stage T7 of the long-history benchmark (LongMemEval question answering, four arms:
-MemoryKing at the commit and MemoryKing 0.4.0 as released, both fed as the hooks feed a store, then Basic Memory
+MemoryKing at the commit and MemoryKing 0.4.0 as released, each fed by its own version's save hook, then Basic Memory
 and MCP Memory Service; the 112 questions of the stage T6 pool that the stage T6 draw left, all of them). Run it
 with the Python of the checkout that holds the commit under test. The protocol is "Stage T7" in
 benchmarks/longhaul/RUNNING.md. Stage T6 has its own driver, `longhaul_t6.py`, unchanged.
@@ -50,8 +50,8 @@ VERSIONS = {
     "memoryking_040": "0.4.0",
     "mcp_memory_service": "13.0.0",
 }
-#: The arms that are fed as the hooks feed a store (the whole session as one record, the user's turns joined
-#: as a second): the check refuses to go on if either declares another way.
+#: The arms that are fed by running their own version's save hook on a transcript of each session
+#: (`ingest = "hooksave"`): the check refuses to go on if either declares another way.
 HOOKS_ARMS = ("memoryking_hooks", "memoryking_040")
 SIZE, BUDGET = lme.T7_SIZE, 12000
 DRAW_SEED = 0  # the draw has no seed: it is every question of the pool the stage T6 draw left
@@ -300,8 +300,8 @@ def cmd_check(a, P: Paths) -> None:
             out["arms"][arm] = version
             if arm in HOOKS_ARMS:
                 out["ingest"][arm] = system.ingest
-                if system.ingest != "hooks" or not getattr(system, "fixed_ingest", False):
-                    problems.append(f"{arm} is not fed as the hooks feed a store ({system.ingest})")
+                if system.ingest != "hooksave" or not getattr(system, "fixed_ingest", False):
+                    problems.append(f"{arm} is not fed by its own save hook ({system.ingest})")
             system.close()
         except Exception as exc:
             problems.append(f"{arm}: {exc}")

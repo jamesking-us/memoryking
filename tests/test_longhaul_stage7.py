@@ -118,7 +118,7 @@ class DrawTests(unittest.TestCase):
 class ArmTests(unittest.TestCase):
     def test_the_checkout_arm_is_fed_as_the_hooks_feed_and_asked_as_stage_t6_asks(self):
         system = memoryking_hooks.create()
-        self.assertEqual((system.ingest, system.fixed_ingest), ("hooks", True))
+        self.assertEqual((system.ingest, system.fixed_ingest), ("hooksave", True))
         self.assertTrue(system.semantic and system.via_daemon)  # as `create_semantic`
         self.assertEqual(system.name, "memoryking_hooks")
         from longhaul.systems import memoryking as adapter
@@ -129,7 +129,7 @@ class ArmTests(unittest.TestCase):
         self.assertEqual(released.EXPECTED, "0.4.0")
         cls = released.MemoryKingReleased040
         self.assertEqual(
-            (cls.name, cls.ingest, cls.fixed_ingest), ("memoryking_040", "hooks", True)
+            (cls.name, cls.ingest, cls.fixed_ingest), ("memoryking_040", "hooksave", True)
         )
         self.assertEqual((cls.expected, cls.install), ("0.4.0", "memoryking-0.4.0"))
         for name in ("context_for", "seed", "before_retrieval", "prepare"):
@@ -203,7 +203,7 @@ for line in sys.stdin:
             system.close()
         argv = json.loads(log.read_text())
         self.assertEqual(argv[-4:-2], ["0.4.0", str(base / "venv")])
-        self.assertEqual(argv[-2:], ["memoryking_040", "hooks"])
+        self.assertEqual(argv[-2:], ["memoryking_040", "hooksave"])
 
     def test_the_lock_pins_the_released_wheel_and_every_dependency_by_hash(self):
         text = (LOCKS / "memoryking-0.4.0.lock").read_text()
