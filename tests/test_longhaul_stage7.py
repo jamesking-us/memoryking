@@ -615,12 +615,69 @@ class ProtocolTextTests(unittest.TestCase):
         self.assertNotIn("close to a tie", self.section)
         self.assertNotIn("more generous than a real hook", self.section)
 
-    def test_the_commit_and_time_are_left_for_the_go_ahead(self):
-        self.assertGreaterEqual(self.section.count("TO BE FILLED IN AT THE GO-AHEAD"), 1)
+    def test_the_commit_and_time_were_filled_in_at_the_go_ahead(self):
+        self.assertNotIn("TO BE FILLED IN AT THE GO-AHEAD", self.section)
+        self.assertIn("ec076ecf895fde34b810821cc2b7658edaf500fa", self.section)
+        self.assertIn("this line was written 2026-12-01 04:50 UTC", self.section)
 
     def test_no_question_text_is_in_the_section(self):
         # ids, counts and digests only: the section names no question id of the real file
         self.assertNotIn("_abs", self.section)
+
+
+class RepeatedSessionTests(unittest.TestCase):
+    """A haystack that holds one session twice must not stop the Basic Memory arm."""
+
+    def arm(self):
+        from longhaul.systems import basic_memory as bm
+        from longhaul.systems.base import Scope, Session, Turn
+
+        calls = []
+
+        class Client:
+            def call(self, tool, arguments):
+                # the product refuses a second write of a note that exists
+                refused = any(arguments["identifier"] == c["identifier"] for c in calls)
+                calls.append(arguments)
+                return None, None, refused
+
+        system = bm.BasicMemory.__new__(bm.BasicMemory)
+        system.obs_cap, system.writes, system.repeats = None, 0, 0
+        system._client = lambda: Client()
+        system._stop_client = lambda: None
+        system._cli = lambda *args, **kwargs: ""
+        scope = Scope("u", "p", "a")
+        turns = (
+            Turn("user", "The ferry to the island leaves at nine."),
+            Turn("assistant", "Noted."),
+        )
+        return system, calls, scope, turns, Session
+
+    def test_one_session_twice_in_a_haystack_is_stored_once(self):
+        system, calls, scope, turns, Session = self.arm()
+        report = system.seed(
+            [
+                Session("s_1", scope, "2023-03-10T13:21:00Z", turns),
+                Session("s_2", scope, "2023-03-11T09:00:00Z", turns),
+                Session("s_1", scope, "2023-03-10T17:38:00Z", turns),  # the same session again
+            ]
+        )
+        self.assertEqual(2, report.sessions)
+        self.assertEqual(2, len(calls))
+        self.assertEqual((2, 1), (system.writes, system.repeats))
+
+    def test_the_same_id_and_day_with_other_turns_is_another_note(self):
+        system, calls, scope, turns, Session = self.arm()
+        other = turns[:1]
+        system.seed(
+            [
+                Session("s_1", scope, "2023-03-10T13:21:00Z", turns),
+                Session("s_1", scope, "2023-03-10T17:38:00Z", other),
+            ]
+        )
+        self.assertEqual(2, len(calls))
+        self.assertNotEqual(calls[0]["identifier"], calls[1]["identifier"])
+        self.assertTrue(calls[1]["identifier"].endswith(".md"))
 
 
 if __name__ == "__main__":
