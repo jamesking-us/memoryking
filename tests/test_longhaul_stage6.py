@@ -489,7 +489,7 @@ class ProtocolTextTests(unittest.TestCase):
     def setUpClass(cls):
         text = RUNNING.read_text()
         start = text.index("## Stage T6:")
-        cls.section = text[start : text.index("## Analysis, fixed before any real run")]
+        cls.section = text[start : text.index("## Stage T7:")]  # stages T6 and T6b
 
     def test_the_stage_is_declared_with_its_numbers_arms_and_analysis(self):
         for phrase in (

@@ -35,11 +35,18 @@ observation of their own (source `user-claude`, the turns as `User: text` paragr
 kept within the hooks' limit). `ingest = "hookturns"` records the user's turns one observation
 each instead; `tools/context_coverage.py --unit hooks` and `--unit hookturns` use them.
 
+`ingest = "hooksave"` (stage T7) runs the installed version's own session-end hook on a transcript of
+each session (`_capture_hooks`): `host_hooks.save` with the session's date as observed time. What
+that stores is whatever that version's hook stores: parts of about 2,048 characters and the user's
+turns in the checkout, the newest 16,384 characters and the user's turns in 0.4.0. No shape is
+written by the harness.
+
 The source-trust rules, held captures and the review queue are left as setup leaves them.
 """
 
 from __future__ import annotations
 
+import inspect
 import json
 import os
 import re
@@ -53,6 +60,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from memoryking import __version__, hooks, host_hooks, reviewing, setup_host
 from memoryking.adapters.local_ipc import Server, request
@@ -198,6 +206,7 @@ class MemoryKing:
         self._scope: Scope | None = None
         self._granted: set[tuple[str, str]] = set()
         self.retrieval_note: dict = {}
+        self.hook_path = ""
 
     # ------------------------------------------------------------------ paths
 
@@ -378,6 +387,8 @@ class MemoryKing:
                     self._capture_user(s, cred, ms, joined=self.ingest == "hooks")
                 elif self.ingest == "hooktail":
                     self._capture_tail(s, cred, scratch, ms)
+                elif self.ingest == "hooksave":
+                    self._capture_hooks(s, cred, scratch, ms)
                 else:
                     self._capture_session(s, cred, scratch)
                     if self.user_scope:
@@ -403,6 +414,7 @@ class MemoryKing:
             "sessions",
             "hooks",
             "hookturns",
+            "hooksave",
         } and not self.ingest.startswith("parts"):
             # Keep the clock honest for the agent's daemon: close the fake-clock store first.
             self._stop_inprocess()
@@ -412,7 +424,9 @@ class MemoryKing:
             seconds,
             0,
             0,
-            f"ingest={self.ingest}; no model; store {self.size_bytes()} bytes on disk",
+            f"ingest={self.ingest}"
+            + (f" ({self.hook_path})" if self.ingest == "hooksave" else "")
+            + f"; no model; store {self.size_bytes()} bytes on disk",
         )
 
     def _capture_session(self, s: Session, cred: Path, scratch: Path) -> None:
@@ -434,6 +448,66 @@ class MemoryKing:
             credential=cred,
             project=s.scope.project,
         )
+
+    def _hook_path(self) -> str:
+        """Which save hook the installed package has, found by what it offers, never by its
+        version string: `parts` (it captures everything since the last capture, in parts, and
+        takes a time budget) or `tail` (it captures the newest `TAIL_CHARS` and the user's turns).
+        Both must take `observed_ms`, or the session's date could not be given; if the package
+        has neither shape the arm stops."""
+        if not hasattr(host_hooks, "save"):
+            raise RuntimeError("the installed memoryking has no session-end hook (host_hooks.save)")
+        params = inspect.signature(host_hooks.save).parameters
+        if "observed_ms" not in params:
+            raise RuntimeError("host_hooks.save takes no observed_ms: cannot date a capture")
+        if hasattr(host_hooks, "capture_new") and "budget" in params:
+            return "parts"
+        if hasattr(host_hooks, "_tail") and hasattr(host_hooks, "user_turns"):
+            return "tail"
+        raise RuntimeError("the installed memoryking has neither the parts hook nor the tail hook")
+
+    def _capture_hooks(self, s: Session, cred: Path, scratch: Path, ms: int) -> None:
+        """The installed version's own session-end hook on a transcript of the session: the same
+        call `_capture_session` makes, with the session's date as observed time, the user-preference
+        recognition off (as in stages T6 and T7) and, for the parts hook, the time budget of the
+        background worker that finishes a session end (`WORKER_SECONDS`). A run the store asked to
+        wait (its job queue full) is continued after draining it, as that worker continues."""
+        self.hook_path = self.hook_path or self._hook_path()
+        safe = re.sub(r"[^A-Za-z0-9_-]", "-", s.id)[:80]
+        transcript = scratch / f"{safe}.jsonl"
+        transcript.write_text(transcript_lines(s))
+        event = {
+            "host": "claude",
+            "session": s.id,
+            "transcript": str(transcript),
+            "cwd": f"/work/{s.scope.project}",
+        }
+        extra: dict[str, Any] = {}
+        if self.hook_path == "parts":
+            extra["budget"] = host_hooks.WORKER_SECONDS
+        for _ in range(100):
+            try:
+                result = host_hooks.save(
+                    event,
+                    "session-end",
+                    host="claude",
+                    socket=self.socket,
+                    credential=cred,
+                    project=s.scope.project,
+                    observed_ms=ms,
+                    user_preferences=False,
+                    **extra,
+                )
+            except LocalError as exc:  # the same session twice in a haystack, on another day
+                if exc.code != "idempotency_conflict":
+                    raise
+                return
+            if "remaining" not in result:
+                return
+            assert self.store is not None
+            while self.store.drain():
+                pass
+        raise RuntimeError(f"session {s.id}: the hook did not finish after 100 runs")
 
     def _capture_tail(self, s: Session, cred: Path, scratch: Path, ms: int) -> None:
         """What the save hooks stored of a session before they kept it in parts: the newest
