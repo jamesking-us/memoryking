@@ -1,5 +1,5 @@
 """Tests for what stage T7 needed in the harness before its run: the draw (the 112 questions of the stage T6
-pool that the stage T6 draw left, pinned by digest), the two MemoryKing arms fed as the hooks feed a store
+pool that the stage T6 draw left, pinned by digest), the two MemoryKing arms fed by their own versions' save hooks
 (the checkout and the released 0.4.0 in its own environment), the driver with its cap of 896 and its refusals,
 and the declaration in RUNNING.md. No model call and no network. Tests that need the third-party data file or
 the released virtualenv skip when they are absent. The real data is only read for question ids, counts and
@@ -116,7 +116,7 @@ class DrawTests(unittest.TestCase):
 
 
 class ArmTests(unittest.TestCase):
-    def test_the_checkout_arm_is_fed_as_the_hooks_feed_and_asked_as_stage_t6_asks(self):
+    def test_the_checkout_arm_is_fed_by_its_own_save_hook_and_asked_as_stage_t6_asks(self):
         system = memoryking_hooks.create()
         self.assertEqual((system.ingest, system.fixed_ingest), ("hooksave", True))
         self.assertTrue(system.semantic and system.via_daemon)  # as `create_semantic`
@@ -189,7 +189,7 @@ for line in sys.stdin:
             self.assertIn(other, str(cm.exception))
             self.assertIn("not 0.4.0", str(cm.exception))
 
-    def test_the_worker_is_started_with_the_version_the_name_and_the_hooks_shape(self):
+    def test_the_worker_is_started_with_the_version_the_name_and_the_save_hook_feeding(self):
         base = Path(tempfile.mkdtemp(dir="/tmp", prefix="mk-t7-"))
         self.addCleanup(shutil.rmtree, base, True)
         log = base / "argv.json"
@@ -494,6 +494,93 @@ class ThresholdTests(unittest.TestCase):
         self.assertEqual([least_wins(n, 0.05 / 3) for n in range(5)], [7, 10, 12, 14, 16])
 
 
+class SaveHookFeedingTests(unittest.TestCase):
+    """`ingest = "hooksave"` runs the installed package's own session-end hook; synthetic sessions only."""
+
+    def test_the_hook_is_chosen_by_what_the_package_offers_and_refused_when_there_is_none(self):
+        from types import SimpleNamespace
+        from unittest import mock
+
+        from longhaul.systems import memoryking as adapter
+
+        def save(event, kind, *, observed_ms=None, **where):  # the tail hook's shape
+            return {}
+
+        def save_parts(event, kind, *, observed_ms=None, budget=None, **where):
+            return {}
+
+        def undated(event, kind, **where):
+            return {}
+
+        def choose(**names):
+            fake = SimpleNamespace(**names)
+            with mock.patch.object(adapter, "host_hooks", fake):
+                return adapter.MemoryKing()._hook_path()
+
+        tail = {"_tail": 1, "user_turns": 1}
+        self.assertEqual(choose(save=save, **tail), "tail")
+        self.assertEqual(choose(save=save_parts, capture_new=1, **tail), "parts")
+        with self.assertRaisesRegex(RuntimeError, "neither"):
+            choose(save=save)
+        with self.assertRaisesRegex(RuntimeError, "observed_ms"):
+            choose(save=undated, **tail)
+        with self.assertRaisesRegex(RuntimeError, "no session-end hook"):
+            choose()
+
+    def test_the_checkout_stores_parts_once_and_a_long_session_whole(self):
+        from longhaul.systems import memoryking as adapter
+        from longhaul.systems.base import Scope, Session, Turn
+
+        from memoryking import hooks
+
+        words = "alpha beta gamma delta epsilon zeta eta theta iota kappa "
+        long_turns = tuple(
+            Turn("user" if n % 2 == 0 else "assistant", f"turn {n} " + words * 12)
+            for n in range(60)
+        )
+        scope = Scope("u", "p", "a")
+        sessions = [
+            Session("s-short", scope, "2023-05-20T02:21:00Z", (Turn("user", "hello there"),)),
+            Session("s-long", scope, "2023-05-21T02:21:00Z", long_turns),
+            Session("s-long", scope, "2023-05-22T02:21:00Z", long_turns),  # same id, another day
+        ]
+        sent: list[tuple[str, int, int | None]] = []
+        texts: list[str] = []
+        real = hooks.capture
+
+        def spy(text, **kw):
+            sent.append((kw["source"], len(text), kw.get("observed_ms")))
+            texts.append(kw["source"] + text)
+            return real(text, **kw)
+
+        system = adapter.create_semantic()
+        system.ingest = "hooksave"
+        with tempfile.TemporaryDirectory() as tmp:
+            system.prepare(Path(tmp) / "root")
+            try:
+                hooks_capture = hooks.capture
+                hooks.capture = spy
+                try:
+                    system.seed(sessions)
+                finally:
+                    hooks.capture = hooks_capture
+            finally:
+                system.close()
+        self.assertEqual(system.hook_path, "parts")
+        conv = [n for src, n, _ in sent if src == "claude-session"]
+        user = [n for src, n, _ in sent if src == "user-claude"]
+        self.assertEqual(len(user), 3 - 1)  # one per session, the repeated id only once
+        total = sum(len(t.text) for t in long_turns)
+        self.assertGreater(total, 16_384)
+        self.assertGreaterEqual(sum(conv), total)  # stored whole, not cut to the newest 16,384
+        self.assertTrue(all(n <= 2_100 + 400 for n in conv))
+        self.assertGreater(len(conv), 10)
+        dated = {ms for src, _, ms in sent if src == "claude-session"}
+        self.assertEqual(len(dated), 2)  # one observed time per session, the session's own date
+        self.assertTrue(all(ms is not None and ms % 1000 == 0 for ms in dated))
+        self.assertEqual(len(texts), len(set(texts)))  # nothing is stored twice
+
+
 class ProtocolTextTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -508,7 +595,8 @@ class ProtocolTextTests(unittest.TestCase):
             "exact two-sided sign test", "primary comparison", "Wilson", "basic_memory",
             "mcp_memory_service", "12,000 characters", "tools/longhaul_t7.py", "GO-T7", "--version",
             "Only harness faults", "What the design can and cannot show", "Expected duration",
-            "not distinguishable", 'ingest = "hooks"', "claude-session", "user-claude",
+            "not distinguishable", 'ingest = "hooksave"', "claude-session", "user-claude",
+            "host_hooks.save", "_hook_path", "observed_ms", "What still differs from a real hook run",
         ):  # fmt: skip
             self.assertIn(phrase, self.section, phrase)
 
@@ -522,6 +610,10 @@ class ProtocolTextTests(unittest.TestCase):
                 else f"{plain} or {holm}"
             )
             self.assertIn(words, self.section)
+
+    def test_the_text_no_longer_expects_a_tie_or_a_harness_shape(self):
+        self.assertNotIn("close to a tie", self.section)
+        self.assertNotIn("more generous than a real hook", self.section)
 
     def test_the_commit_and_time_are_left_for_the_go_ahead(self):
         self.assertGreaterEqual(self.section.count("TO BE FILLED IN AT THE GO-AHEAD"), 1)

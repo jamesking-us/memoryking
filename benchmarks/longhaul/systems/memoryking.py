@@ -60,6 +60,7 @@ from collections.abc import Iterable
 from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 from memoryking import __version__, hooks, host_hooks, reviewing, setup_host
 from memoryking.adapters.local_ipc import Server, request
@@ -481,7 +482,7 @@ class MemoryKing:
             "transcript": str(transcript),
             "cwd": f"/work/{s.scope.project}",
         }
-        extra: dict = {}
+        extra: dict[str, Any] = {}
         if self.hook_path == "parts":
             extra["budget"] = host_hooks.WORKER_SECONDS
         for _ in range(100):
