@@ -459,6 +459,23 @@ class BriefingTests(PartsCase):
         self.assertIn("Ledger entry 0039", packet)  # more than the last short part
 
 
+    def test_the_prompt_hook_finds_a_turn_in_the_middle_part_of_a_long_session(self):
+        lines = [turn(n, 400) for n in range(60)]
+        lines[31] = line(
+            "assistant", "The saltpetre barrel in the Marlow cellar holds twelve kilograms."
+        )
+        self.write(lines)
+        self.save()
+        text = host_hooks.prompt(
+            {"host": "claude", "prompt": "How much saltpetre is in the Marlow cellar barrel?"},
+            floor=0,
+            deadline=30.0,
+            **self.where,
+        )
+        self.assertIn("twelve kilograms", text)
+        self.assertEqual(text.count("twelve kilograms"), 1)
+
+
 class RemainderTests(PartsCase):
     def test_a_session_end_that_ran_out_of_time_hands_the_rest_to_a_worker_that_stores_it(self):
         self.write([turn(n) for n in range(40)])
