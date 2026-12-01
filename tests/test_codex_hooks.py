@@ -380,7 +380,7 @@ class CodexSessionTests(Base):
         other.mkdir(mode=0o700)
         cases = {
             "another kind": {"argv": self._argv(kind="pre-compact")},
-            "another host": {"argv": self._argv(host="claude")},
+            "a host the hooks do not know": {"argv": self._argv(host="mystery")},
             "a credential elsewhere": {
                 "argv": self._argv("--credential", str(other / "agent.credential"))
             },
