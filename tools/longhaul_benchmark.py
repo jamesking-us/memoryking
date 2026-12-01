@@ -1140,8 +1140,13 @@ def cmd_report(args):
 
 
 def t5_draw(data: list[dict], args) -> list[dict]:
-    """The questions of a T5 or T6 run: the plain stratified draw, or with `--t6` the stage T6 draw
-    (from the questions in none of the earlier draws; `lme.t6_draw`)."""
+    """The questions of a T5, T6 or T7 run: the plain stratified draw, with `--t6` the stage T6 draw
+    (from the questions in none of the earlier draws; `lme.t6_draw`), or with `--t7` the 112 questions
+    of that pool the stage T6 draw left (`lme.t7_draw`)."""
+    if getattr(args, "t7", False):
+        if getattr(args, "t6", False) or args.size != lme.T7_SIZE:
+            raise BenchmarkError(f"the stage T7 draw is all {lme.T7_SIZE} questions and no --t6")
+        return lme.t7_draw(data)
     if getattr(args, "t6", False):
         return lme.t6_draw(data, args.size, args.seed)
     return lme.select(data, args.size, args.seed)
@@ -1175,7 +1180,7 @@ def cmd_t5_run(args) -> dict:
     dry = getattr(args, "dry", False)
     if dry and (args.reader_command or args.judge_command):
         raise BenchmarkError("a dry run makes no reader or judge call: give no commands")
-    if dry and (getattr(args, "t6", False) or args.seed >= 20):
+    if dry and (getattr(args, "t6", False) or getattr(args, "t7", False) or args.seed >= 20):
         raise BenchmarkError("a dry run uses a development draw (seed 1 to 5), never a stage draw")
     if not dry and not (args.reader_command and args.judge_command):
         raise BenchmarkError("a real run needs --reader-command and --judge-command")
@@ -1214,8 +1219,10 @@ def cmd_t5_run(args) -> dict:
         partial = qdir / f"{qid}.answer.json"
         system = load_system(args.arm)
         version = system.version
-        if hasattr(system, "ingest"):
-            system.ingest = "turns"
+        if hasattr(system, "ingest") and not getattr(system, "fixed_ingest", False):
+            system.ingest = (
+                "turns"  # an arm that declares its own way of being fed keeps it (stage T7)
+            )
         for knob, value in (("obs_cap", None), ("exact_times", True)):
             if hasattr(system, knob):  # the haystack is fed whole, with its own dates
                 setattr(system, knob, value)
@@ -1300,7 +1307,11 @@ def cmd_t5_run(args) -> dict:
         "budget_chars": args.budget_chars,
         "reader_command": args.reader_command.split()[0] if args.reader_command else None,
         "dry": dry,
-        "draw": "t6" if getattr(args, "t6", False) else "t5",
+        "draw": "t7"
+        if getattr(args, "t7", False)
+        else "t6"
+        if getattr(args, "t6", False)
+        else "t5",
         "draw_ids_sha256": lme.ids_digest(chosen),
         "seed_seconds": seed_seconds,
         "score": lme.score(rows),
@@ -1685,6 +1696,11 @@ def build_parser() -> argparse.ArgumentParser:
     tr.add_argument("--judge-command")
     tr.add_argument(
         "--t6", action="store_true", help="the stage T6 draw (leaves out the earlier draws)"
+    )
+    tr.add_argument(
+        "--t7",
+        action="store_true",
+        help="the stage T7 draw: the 112 questions of the stage T6 pool that the stage T6 draw left",
     )
     tr.add_argument(
         "--dry",

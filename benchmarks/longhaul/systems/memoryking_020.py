@@ -26,10 +26,8 @@ REPO = Path(__file__).resolve().parents[3]
 WORKER = Path(__file__).resolve().parent / "_released_worker.py"
 
 
-def venv_dir() -> Path:
-    return Path(
-        os.environ.get("LONGHAUL_MEMORYKING_020", str(c.install_dir("memoryking-0.2.0") / "venv"))
-    )
+def venv_dir(install: str = "memoryking-0.2.0", variable: str = "LONGHAUL_MEMORYKING_020") -> Path:
+    return Path(os.environ.get(variable, str(c.install_dir(install) / "venv")))
 
 
 def released_version(venv: Path) -> str:
@@ -52,17 +50,22 @@ class MemoryKingReleased:
     reseed_per_run = False
     persistent_home = False
     ingest = "turns"
+    #: The released version this arm runs, how its environment is installed and found. A subclass for
+    #: another release changes these and nothing else, so the two arms cannot be fed differently.
+    expected = EXPECTED
+    install = "memoryking-0.2.0"
+    variable = "LONGHAUL_MEMORYKING_020"
 
     def __init__(self) -> None:
-        self.venv = venv_dir()
+        self.venv = venv_dir(self.install, self.variable)
         if not (self.venv / "bin/python").is_file():
             raise RuntimeError(
                 f"no released MemoryKing at {self.venv}: run "
-                "`python benchmarks/longhaul/tools/install_systems.py memoryking-0.2.0`"
+                f"`python benchmarks/longhaul/tools/install_systems.py {self.install}`"
             )
         self.version = released_version(self.venv)
-        if self.version != EXPECTED:
-            raise RuntimeError(f"{self.venv} holds MemoryKing {self.version}, not {EXPECTED}")
+        if self.version != self.expected:
+            raise RuntimeError(f"{self.venv} holds MemoryKing {self.version}, not {self.expected}")
         self.proc: subprocess.Popen | None = None
         self.retrieval_note: dict = {}
         self.root: Path | None = None
@@ -71,15 +74,17 @@ class MemoryKingReleased:
     def _call(self, **cmd):
         assert self.proc is not None and self.proc.stdin and self.proc.stdout
         if self.proc.poll() is not None:
-            raise RuntimeError(f"the 0.2.0 worker exited ({self.proc.returncode}); see worker.log")
+            raise RuntimeError(
+                f"the {self.expected} worker exited ({self.proc.returncode}); see worker.log"
+            )
         self.proc.stdin.write(json.dumps(cmd) + "\n")
         self.proc.stdin.flush()
         line = self.proc.stdout.readline()
         if not line:
-            raise RuntimeError("the 0.2.0 worker closed its output; see worker.log")
+            raise RuntimeError(f"the {self.expected} worker closed its output; see worker.log")
         answer = json.loads(line)
         if not answer.get("ok"):
-            raise RuntimeError("0.2.0 worker: " + str(answer.get("error")))
+            raise RuntimeError(f"{self.expected} worker: " + str(answer.get("error")))
         return answer["result"]
 
     def prepare(self, root: Path) -> None:
@@ -88,7 +93,16 @@ class MemoryKingReleased:
         self._log = open(self.root / "worker.log", "ab")
         env = {k: v for k, v in os.environ.items() if k not in {"PYTHONPATH", "PYTHONHOME"}}
         self.proc = subprocess.Popen(
-            [str(self.venv / "bin/python"), "-I", str(WORKER), str(REPO), EXPECTED, str(self.venv)],
+            [
+                str(self.venv / "bin/python"),
+                "-I",
+                str(WORKER),
+                str(REPO),
+                self.expected,
+                str(self.venv),
+                self.name,
+                self.ingest,
+            ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
             stderr=self._log,
@@ -99,10 +113,14 @@ class MemoryKingReleased:
         )
         first = self.proc.stdout.readline() if self.proc.stdout else ""
         if not first:
-            raise RuntimeError("the 0.2.0 worker did not start; see " + str(self.root / "worker.log"))
+            raise RuntimeError(
+                f"the {self.expected} worker did not start; see " + str(self.root / "worker.log")
+            )
         ready = json.loads(first)
-        if ready.get("version") != EXPECTED:
-            raise RuntimeError(f"the worker runs MemoryKing {ready.get('version')}, not {EXPECTED}")
+        if ready.get("version") != self.expected:
+            raise RuntimeError(
+                f"the worker runs MemoryKing {ready.get('version')}, not {self.expected}"
+            )
         self._call(op="prepare", root=str(self.root / "store"))
 
     def seed(self, sessions: Iterable[Session]) -> SeedReport:
@@ -124,7 +142,7 @@ class MemoryKingReleased:
         return result["context"]
 
     def host(self, workdir: Path, scope: Scope) -> HostConfig:
-        raise NotImplementedError("memoryking_020 is a question-answering arm (T5/T6) only")
+        raise NotImplementedError(f"{self.name} is a question-answering arm (T5 to T7) only")
 
     def forget(self, text_marker: str, scope: Scope) -> bool | None:
         return None
