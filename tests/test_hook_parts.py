@@ -279,10 +279,10 @@ class DeadlineTests(PartsCase):
 
     def test_a_line_longer_than_a_window_is_read_whole(self):
         big = "Quarry log " + "granite and chalk. " * 700
-        self.write([line("user", "Begin."), line("assistant", big), line("user", "End marker.")])
+        self.write([line("user", "Begin."), line("assistant", big), line("user", "Closing stamp of the Tarn ledger.")])
         with patch.object(host_hooks, "RUN_BYTES", 4_000):
             self.save()
-        self.assertEqual(self.count("End marker."), 1)
+        self.assertEqual(self.count("Closing stamp of the Tarn ledger."), 1)
         self.assertEqual(self.count("Quarry log"), 1)
 
     def test_a_run_stores_at_most_so_many_parts_and_the_next_run_goes_on(self):
