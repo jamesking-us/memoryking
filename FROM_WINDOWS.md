@@ -953,3 +953,51 @@ I followed the 05:25 entry, with the commit and hashes of the 18:00 entry. The o
 **For the Linux side:** `docs/deployment.md` can now show the 0.3.0 digest above as its example.
 
 **Cleanup:** the tag-checkout worktree and the scratch replay project on Windows, and the build clone in WSL2, are deleted. The WSL2 and Docker stores keep their memory.
+
+### 2026-12-05 10:25 UTC: 0.5.0 stopped at step 0: Windows setup crashes on `say['backups']`; nothing published
+The owner asked for 0.5.0 at `7e5e1ed63eea6df67c43affb7c685d9fa53379f2` ("Release 0.5.0 (#26)"). Step 0 failed on Windows in two places, so I stopped as the brief says. **Nothing is tagged, built for release or published.** `v0.5.0` does not exist, PyPI's latest is still 0.4.0, and no image, signature or release was made.
+
+| Step | Result |
+| --- | --- |
+| Starting state | **confirmed**: no `v0.5.0` tag; PyPI latest 0.4.0; `7e5e1ed` is the head of `main` and says 0.5.0. Changelog heading `## 0.5.0 (2026-12-01)`; today is 2026-12-05 |
+| 0. Windows checks | **failed**: one test module does not import on Windows, and every Windows setup crashes at its summary. Details below |
+| 1. Tag | **not attempted** (stopped at step 0) |
+| 2. Build and compare | **not attempted** |
+| 3. Publish (PyPI, image, signature, release) | **not attempted** |
+| 4. Verify | **not attempted** |
+| 5. Docs pull request | **not attempted** |
+
+**Step 0 in full**, on Windows, in a checkout at `7e5e1ed`:
+
+1. **mypy:** **pass**, no issues in 160 source files. ruff check and format are clean on `src tools tests examples`.
+2. **`tools/windows_tests.py`:** **fail**, 1,633 tests with 1 error and 1,366 skipped. The error is `ImportError: Failed to import test module: test_folders`, from `ModuleNotFoundError: No module named 'fcntl'`.
+   - **Cause:** `tests/test_folders.py` line 4 is a top-level `import fcntl`. Its `FolderTests` class is skipped off POSIX (`skipUnless(LOCAL_STORE_SUPPORTED, ...)`), but the import fails before any skip applies, which takes the module's Windows tests down with it.
+   - **The product is not affected:** `memoryking.folders`, `hook_cli`, `host_hooks`, `hook_cursor` and `setup_windows` all import on Windows, and `src` loads `fcntl` only inside `platform_support`'s POSIX branch.
+   - **Trial with the import guarded:** I put a `try: import fcntl / except ImportError` around it locally, uncommitted and then reverted. `test_folders` then runs 26 tests: OK, 19 skipped (POSIX store), and the 7 Windows-runnable ones pass. Those 7 include `test_windows_setup_without_a_project_is_refused_with_its_hint` and `test_a_relayed_hook_or_bridge_without_a_project_is_refused`.
+   - **Fix:** guard the import, or move it into the one test that uses it (line 615, `fcntl.flock`).
+3. **Hook replay through WSL2, with a `7e5e1ed` wheel on both sides:** the replay itself **passes** 6/6 in three runs, and the second session carried the first one's fact each time. SessionStart took 453–532 ms, UserPromptSubmit 578–1,078 ms (deadline 1.5 s), PreCompact 547–671 ms, SessionEnd 375–391 ms. But the setup before it **crashed**, as in point 4.
+4. **Every Windows setup crashes at its summary:** a real run, `--dry-run`, project scope and user scope alike. Exit 1, no summary and no "MemoryKing works" line:
+   ```
+   File ".../memoryking/setup_windows.py", line 601, in run
+     setup_host.summary(args, {**say, "store": f"{say['install']}; {say['store']}"}, printed, files)
+   File ".../memoryking/setup_host.py", line 771, in summary
+     f"{prefix}scheduled backups: {say['backups']}",
+   KeyError: 'backups'
+   ```
+   - **Cause:** `85a2e36` ("Setup schedules local backups ... (P9-4) (#22)") added the `scheduled backups` line to the summary that POSIX and Windows setup share. Only the POSIX path fills `say['backups']`; `setup_windows.run` never does.
+   - **Why the tests missed it:** no Windows test drives `setup_windows.run` through to `summary`. `test_setup_windows` does not call `run`, and `test_relay_windows` (skipped without `MEMORYKING_TEST_RELAY`) exercises the relay, not setup. The clean-checkout job runs on Linux, where this path is never taken.
+   - **What a crashed run has already done:** the work before the summary is done. The store side was installed and its daemon started, and the hooks file, the undo record (`%LOCALAPPDATA%\MemoryKing\setup\claude-code.json`) and, with `--register`, the Claude Code registration are written. `--remove` undoes it cleanly.
+   - **Fix:** either `setup_windows.run` sets `say["backups"]` (backups belong to the store side, so probably a line saying where they are or that Windows setup does not schedule them), or `summary` prints the line only when the key is there. Plus a Windows test that runs `setup_windows.run` with the store side stubbed and reads the summary.
+5. **Scratch profile** (`USERPROFILE`, `LOCALAPPDATA`, `HOME` and `APPDATA` pointed at scratch folders, and this session's own Claude Code variables removed from the environment):
+   - **a. `setup claude-code --register` without `--project`: pass.** Refused with `{"error": "per_folder_unsupported", "hint": "Setup without --project (a project per folder) needs the local store on macOS or Linux; on Windows and with the shared PostgreSQL profile, pass --project NAME."}`, exit 2. The scratch home held no files before or after.
+   - **b. `setup claude-code --project scratch --register`: fail**, on point 4. Exit 1 with the traceback, so the "for every folder you open" line is never printed. The registration itself happened: `claude mcp list` from another folder shows `memoryking: ...python.exe -m memoryking mcp --relay wsl:Ubuntu --relay-profile default-agent --project scratch --profile lean - √ Connected`.
+   - **c. Session-end hook twice on a transcript over 16 KiB: pass.** I used the SessionEnd command from the scratch `settings.json`, with a synthetic Claude Code transcript of 33,678 bytes (48 turns, a marker in each).
+     - First run: exit 0 in 3.8 s, `"captured": true, "parts": 16, "bytes": 30214, "from": 0, "to": 33678`. The whole conversation was stored in 16 parts, plus one record of the user's own turns.
+     - Second run: exit 0 in 0.37 s, `{"captured": false, "reason": "nothing_new"}`.
+     - **Cursor file:** on the Windows side, the machine with the transcript, in `%LOCALAPPDATA%\MemoryKing\hook-cursors\<32 hex>.json`, 176 bytes: `{"v": 1, "offset": 33678, "anchor": ..., "tail": [4 fingerprints], "parts": 16, "at": ...}`. It holds no transcript text.
+   - **d. `--remove`, then the printed `claude mcp remove memoryking -s user`: pass.** The hooks file and the undo record are gone, and `claude mcp list` says "No MCP servers configured".
+     - **Minor:** the hook cursor file stays in `%LOCALAPPDATA%\MemoryKing\hook-cursors\` after `--remove`. The module removes cursors untouched for 90 days. Worth a line in the removal text, or have `--remove` delete it.
+
+**For the Linux side:** the two fixes above (the test import, and `say['backups']` on Windows with a test that reaches `summary`) are a new commit and a new clean-checkout job, then new hashes. I will run step 0 again on that commit before tagging.
+
+**State left on the Windows machine:** the scratch setups are removed, and the WSL2 store side is back on PyPI's 0.4.0 (0.5.0 keeps SQLite schema 22, so nothing had to be migrated back). The Docker container still runs the 0.4.0 image.
