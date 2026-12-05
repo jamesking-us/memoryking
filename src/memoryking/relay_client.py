@@ -78,7 +78,8 @@ class RelayEndpoint:
         assert self.process.stdin is not None and self.process.stdout is not None
         self.stdin: IO[bytes] = self.process.stdin
         self.lines: queue.Queue[bytes] = queue.Queue()
-        threading.Thread(target=self._read, args=(self.process.stdout,), daemon=True).start()
+        self.reader = threading.Thread(target=self._read, args=(self.process.stdout,), daemon=True)
+        self.reader.start()
         first = self._next(start_seconds, "relay_unavailable")
         # The line may hold the token, and a parse error keeps the whole line: raise outside
         # the except block so no exception that carries it is attached to the refusal.
@@ -119,11 +120,23 @@ class RelayEndpoint:
         raise LocalError(str(found.get("error") or "folder_project_unavailable"))
 
     def _read(self, stream: IO[bytes]) -> None:
-        while True:
-            line = stream.readline(RESPONSE_LIMIT)
-            self.lines.put(line)
-            if not line:
-                return
+        # Only this thread reads the pipe, and only this thread closes it, at its end. Were
+        # it closed from another thread, a read already on its way would land on whatever
+        # file took the same descriptor number next: the following relay's pipe, whose first
+        # byte it would take (its handshake then no longer parses).
+        try:
+            while True:
+                line = stream.readline(RESPONSE_LIMIT)
+                self.lines.put(line)
+                if not line:
+                    return
+        except (OSError, ValueError):
+            self.lines.put(b"")
+        finally:
+            try:
+                stream.close()
+            except OSError:
+                pass
 
     def _next(self, seconds: float, code: str) -> bytes:
         try:
@@ -173,8 +186,10 @@ class RelayEndpoint:
         except subprocess.TimeoutExpired:
             self.process.kill()
             self.process.wait(timeout=5)
-        if self.process.stdout is not None:
-            self.process.stdout.close()
+        # The reader sees the end of the pipe once the relay has gone and closes it itself
+        # (see `_read`). A relay whose own child still holds the pipe keeps the reader, and
+        # the descriptor, until that child ends; nothing is closed under it.
+        self.reader.join(timeout=5)
 
     def __enter__(self) -> RelayEndpoint:
         return self
