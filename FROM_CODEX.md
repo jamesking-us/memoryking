@@ -156,3 +156,7 @@ Initialized private scratch Git repositories `alpha` and `beta` and staged the e
 ## 2026-12-05 15:50:59 UTC — WSL2 MemoryKing 0.5.0 check, phase 2
 
 Not attempted after the launch failure. The first-session prompt, note save and recall, tool naming and briefing delivery remain unverified. Zero sessions started.
+
+## 2026-12-05 15:50:59 UTC — WSL2 MemoryKing 0.5.0 check, phase 3
+
+Not attempted after the launch failure. Long-session capture, source counts, hook timing and timeout, background handoff, incremental resume and memory-only recall remain unverified. Zero sessions started.
