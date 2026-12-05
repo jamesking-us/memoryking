@@ -1192,7 +1192,7 @@ class Retrieval:
 
         if anchors and not every:
             hits: dict[str, int] = {}
-            rows: dict[str, Any] = {}
+            anchor_rows: dict[str, Any] = {}
             for anchor in anchors:
                 for row in self.db.execute(
                     self.SCOPE
@@ -1201,9 +1201,11 @@ class Retrieval:
                     (*scope, tenant, anchor),
                 ).fetchall():
                     hits[row["id"]] = hits.get(row["id"], 0) + 1
-                    rows[row["id"]] = row
-            for found in sorted(hits, key=lambda i: (-hits[i], -rows[i]["position"], i))[:128]:
-                keep(rows[found])
+                    anchor_rows[row["id"]] = row
+            for found in sorted(hits, key=lambda i: (-hits[i], -anchor_rows[i]["position"], i))[
+                :128
+            ]:
+                keep(anchor_rows[found])
         # Rarest first; a term no document holds (frequency zero) goes last, so it is the
         # first one dropped and never empties a search that other terms could fill.
         ordered = sorted(
@@ -1220,15 +1222,26 @@ class Retrieval:
                 break
             expression = self.s.dialect.lexical_expression([t.alternatives() for t in group])
             ran += 1
-            for row in self.db.execute(
+            before = len(chosen)
+            limit = 257 + before
+            sql = (
                 self.SCOPE
                 + when
                 + "o.id IN(SELECT id FROM lexical WHERE tenant=? AND "
                 + self.s.dialect.lexical_boolean()
-                + ") ORDER BY o.position DESC,o.id DESC LIMIT ?",
-                (*scope, tenant, expression, spread.ROWS + len(chosen)),
-            ).fetchall():
+                + ") ORDER BY o.position DESC,o.id DESC LIMIT ?"
+            )
+            rows = self.db.execute(sql, (*scope, tenant, expression, limit)).fetchall()
+            for row in rows:
                 keep(row)
+            if len(rows) == limit and named and sessions() <= 256:
+                # Parts of the same sessions filled this step's window: read on in the same
+                # step, up to `spread.ROWS` more records, for further sessions. A store without
+                # hook parts never gets here and runs exactly the searches it did before.
+                for row in self.db.execute(
+                    sql, (*scope, tenant, expression, spread.ROWS + before)
+                ).fetchall():
+                    keep(row)
         spread_out = spread.sessions_first(chosen.items())
         ids = spread_out[:256] + (spread_out[256:257] if len(spread_out) > 256 else [])
         selection: dict[str, Any] = {"searches": ran, "terms": len(qterms)}
