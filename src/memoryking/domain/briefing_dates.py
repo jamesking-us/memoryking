@@ -25,7 +25,7 @@ The section states no answer and quotes nothing but the question's own words. It
 * `dates`: the shown observations in date order, oldest first, one line per day (records of one
   day share a line, which names their items), with the weekday, the days from the line above and
   the days to the briefing's own date (the `as_of` instant when the question names one, else
-  the moment it was asked). Fewer than two different days: no section.
+  the moment it was asked). Fewer than two dated records: no section.
 * `counts`: the distinct sessions among the shown observations that hold a statement with the
   words of the question, in date order, each with its date and the first item that holds such a
   statement, and their number. The store has no session identity, so a session is what it can
@@ -121,7 +121,7 @@ def dated(shown: list[tuple[int, dict[str, Any]]], reference_ms: int) -> list[st
     days: dict[int, list[int]] = {}
     for number, day, _ in records:
         days.setdefault(day, []).append(number)
-    if len(days) < 2:
+    if len(records) < 2:
         return []
     now = _day(reference_ms)  # the date of the briefing
     total = len(days)
@@ -140,14 +140,14 @@ def dated(shown: list[tuple[int, dict[str, Any]]], reference_ms: int) -> list[st
         return f"- {_label(day)} · {items} · {since} · {to}"
 
     note = (
-        "_Dates are when each record was observed (UTC), oldest first; `prev` is the days from the"
-        f" line above and `ref` the briefing's date, {_label(now)}."
+        "_Observation days (UTC), oldest first. `prev`: days from the line above; `ref`: days to"
+        f" the briefing's date, {_label(now)}."
         + (
-            f" {len(order)} of the {total} dates, from the best ranked items."
+            f" {len(order)} of {total} days, from the best ranked items."
             if total > MAX_LINES
             else ""
         )
-        + " It sets out dates and gives no answer._"
+        + " No answer is given._"
     )
     fitted = _fit(
         ["## Dates and gaps (from the items above)", "", note],
@@ -207,9 +207,9 @@ def counted(query: str, shown: list[tuple[int, dict[str, Any]]]) -> list[str]:
     ordered = sorted(sessions.items(), key=lambda kv: (kv[0][1], kv[1]))
     listed = [f"- {_label(day)} · g{number}" for (_, day), number in ordered]
     note = (
-        "_Sessions (records of one source on one day) that hold a statement with the words"
+        "_Sessions (one source, one day) that hold a statement with the words"
         f" {', '.join(f'`{w}`' for w in words[:6])}, oldest first. This counts sessions that"
-        " mention it, not how many things there are, and gives no answer._"
+        " mention it, not how many things there are; no answer is given._"
     )
     closing = f"Sessions that mention it: {len(ordered)}" + (
         f" (the first {min(len(ordered), MAX_LINES)} listed)" if len(ordered) > MAX_LINES else ""

@@ -101,9 +101,12 @@ def check(item: dict, text: str, kind: str, lines: list[str]) -> dict:
     mapped = unmapped = 0
     places: list[int] = []
 
-    def mapped_day(number: int) -> tuple[int | None, str | None]:
+    def mapped_day(number: int, expected: str) -> tuple[int | None, str | None]:
+        """The session an item's opening belongs to; where the same words open turns of several
+        sessions, the one on the expected day if there is one (the text alone cannot say)."""
         hits = index.get(texts.get(number, ""), [])
-        return (hits[0][0], hits[0][1]) if hits else (None, None)
+        best = next((h for h in hits if h[1] == expected), hits[0] if hits else None)
+        return (best[0], best[1]) if best else (None, None)
 
     if kind == "dates":
         ref_match = REF.search("\n".join(lines))
@@ -130,7 +133,7 @@ def check(item: dict, text: str, kind: str, lines: list[str]) -> dict:
                 seen_items.add(number)
                 if sources.get(number, (None, None))[1] != match.group(2):
                     problems.append("date not the item's")
-                place, true_day = mapped_day(number)
+                place, true_day = mapped_day(number, match.group(2))
                 if place is None:
                     unmapped += 1
                 else:
@@ -168,7 +171,7 @@ def check(item: dict, text: str, kind: str, lines: list[str]) -> dict:
             if (source, observed) in pairs:
                 problems.append("session listed twice")
             pairs.add((str(source), str(observed)))
-            place, true_day = mapped_day(number)
+            place, true_day = mapped_day(number, match.group(2))
             if place is None:
                 unmapped += 1
             else:
@@ -200,6 +203,12 @@ def main() -> int:
     parser.add_argument("--repeats", type=int, default=3)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
+        "--daemon-src",
+        type=Path,
+        help="the `src` directory the daemon of each store runs the code of (the benchmark arm "
+        "strips PYTHONPATH, so a tree other than the installed one is named here)",
+    )
+    parser.add_argument(
         "--contexts",
         type=Path,
         help="a directory outside the repository to keep each briefing text in (the reader "
@@ -207,6 +216,13 @@ def main() -> int:
     )
     args = parser.parse_args()
     cc.REPEATS = max(1, args.repeats)
+    if args.daemon_src:
+        plain = cc.arm.MemoryKing._env
+
+        def env(self):  # type: ignore[no-untyped-def]
+            return {**plain(self), "PYTHONPATH": str(args.daemon_src.resolve())}
+
+        cc.arm.MemoryKing._env = env
     seeds = args.seed or [1]
     if any(s not in cc.DEVELOPMENT_SEEDS for s in seeds):
         parser.error(f"only development seeds {cc.DEVELOPMENT_SEEDS} are allowed")

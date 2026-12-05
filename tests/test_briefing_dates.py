@@ -83,10 +83,11 @@ class DatesTests(unittest.TestCase):
         )
         self.assertLessEqual(len("\n".join(lines)), bd.CEILING)
 
-    def test_one_day_or_no_dated_record_leaves_the_section_out(self):
+    def test_fewer_than_two_dated_records_leaves_the_section_out(self):
         self.assertEqual(bd.dated([observation(1, at(2024, 3, 4))], at(2024, 4, 1)), [])
         both = [observation(1, at(2024, 3, 4, 8)), observation(2, at(2024, 3, 4, 9))]
-        self.assertEqual(bd.dated(both, at(2024, 4, 1)), [])
+        rows = [x for x in bd.dated(both, at(2024, 4, 1)) if x.startswith("- ")]
+        self.assertEqual(rows, ["- Mon 2024-03-04 · g1, g2 · start · 28 d to ref"])
         undated = [(1, {"authority": "observed_episode", "text": "x", "observed_at_ms": 0})]
         self.assertEqual(bd.dated(undated, at(2024, 4, 1)), [])
 
@@ -102,7 +103,7 @@ class DatesTests(unittest.TestCase):
         rows = [x for x in lines if x.startswith("- ")]
         self.assertLessEqual(len(rows), bd.MAX_LINES)
         self.assertIn("g1", rows[0])
-        self.assertTrue(any("of the 40 dates" in x for x in lines))
+        self.assertTrue(any("of 40 days" in x for x in lines))
 
     def test_a_further_passage_and_a_repeat_do_not_add_a_line(self):
         shown = [observation(1, at(2024, 3, 4)), observation(2, at(2024, 3, 9))]
