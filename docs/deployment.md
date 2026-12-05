@@ -48,7 +48,7 @@ docker run --rm -v mk-data:/data -v mk-control:/control memoryking:local init --
 docker run -d --name memoryking -v mk-data:/data -v mk-control:/control memoryking:local
 ```
 
-The published image is `ghcr.io/jamesking-us/memoryking:<version>`; pull it by the digest recorded on the release page (for `0.4.0`, `ghcr.io/jamesking-us/memoryking@sha256:b6b48698c85d5e0a6d0f998cb42d2cfb9bef55c293c66c20168215483878da39`) and use that reference in place of `memoryking:local` above. Each published digest is signed keyless with Sigstore by the owner; verify it before running it, and refuse an image that fails:
+The published image is `ghcr.io/jamesking-us/memoryking:<version>`; pull it by the digest recorded on the release page (for `0.5.0`, `ghcr.io/jamesking-us/memoryking@sha256:c12d1d75e490b2b647862d2c08b85920668a1167141d954c4ce3c8654e7b7069`) and use that reference in place of `memoryking:local` above. Each published digest is signed keyless with Sigstore by the owner; verify it before running it, and refuse an image that fails:
 
 ```sh
 cosign verify --certificate-identity jamesking.us@gmail.com --certificate-oidc-issuer https://github.com/login/oauth ghcr.io/jamesking-us/memoryking@sha256:<digest from the release page>
