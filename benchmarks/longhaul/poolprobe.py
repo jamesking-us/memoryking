@@ -209,9 +209,10 @@ if __name__ == "__main__":
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--seeded", required=True, help="the directory `seed` wrote for the arm")
     parser.add_argument("--work", default="/tmp/mk-lh/poolprobe")
+    parser.add_argument("--long-sessions", type=int, default=0)
     parser.add_argument("--json", help="write every row to this file")
     args = parser.parse_args()
-    suite = gen.build("T1", args.size, args.seed)
+    suite = gen.build("T1", args.size, args.seed, args.long_sessions)
     found: list[dict] = []
     for g in suite.groups:
         found += probe_group(

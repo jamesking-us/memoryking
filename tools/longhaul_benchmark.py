@@ -101,8 +101,8 @@ class CallCapReached(BenchmarkError):
 
 
 @functools.lru_cache(maxsize=32)
-def suite(track: str, size: int, seed: int) -> gen.Suite:
-    return gen.build(track, size, seed)
+def suite(track: str, size: int, seed: int, long_sessions: int = 0) -> gen.Suite:
+    return gen.build(track, size, seed, long_sessions)
 
 
 def find_task(s: gen.Suite, task_id: str) -> tuple[gen.Group, gen.Task]:
@@ -173,7 +173,7 @@ def cmd_generate(args) -> dict:
 
 
 def cmd_seed(args) -> dict:
-    s = suite(args.track, args.size, args.seed)
+    s = suite(args.track, args.size, args.seed, getattr(args, "long_sessions", 0))
     group = next((g for g in s.groups if g.index == args.group), None)
     if group is None:
         raise BenchmarkError(f"{args.track} at size {args.size} has groups 0..{len(s.groups) - 1}")
@@ -181,6 +181,8 @@ def cmd_seed(args) -> dict:
     if target.exists():
         raise BenchmarkError(f"{target} already exists")
     system = load_system(args.arm)
+    if getattr(args, "ingest", ""):
+        system.ingest = args.ingest
     faithful = getattr(system, "seeding_faithful", True)
     if not faithful and not args.allow_unfaithful_seeding:
         raise BenchmarkError(
@@ -204,6 +206,8 @@ def cmd_seed(args) -> dict:
         "group": args.group,
         "seed": args.seed,
         "digest": s.digest(),
+        "ingest": getattr(system, "ingest", ""),
+        "long_sessions": getattr(args, "long_sessions", 0),
         "history_digest": s.history_digest(),
         "seeding_faithful": faithful,
         "sessions": report.sessions,
@@ -1583,7 +1587,7 @@ def cmd_lived(args) -> dict:
 def cmd_hookprobe(args) -> dict | str:
     """What the MemoryKing hooks put in front of an agent, per task, on a seeded history:
     no agent, no model (benchmarks/longhaul/hookprobe.py)."""
-    s = suite(args.track, args.size, args.seed)
+    s = suite(args.track, args.size, args.seed, getattr(args, "long_sessions", 0))
     rows: list[dict] = []
     for g in s.groups:
         seeded = seeded_path(args.seeded, "memoryking", args.track, args.size, g.index)
@@ -1611,6 +1615,13 @@ def cmd_hookprobe(args) -> dict | str:
 # ----------------------------------------------------------------------- main
 
 
+LONG_HELP = (
+    "make every session longer by this many exchanges of plain work (about 400 characters each, "
+    "no fact): the hooks keep such a session in several parts; 0, the default, is the benchmark's "
+    "own six-turn session. Offline measures only; a real run uses the default."
+)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description=__doc__.splitlines()[0], formatter_class=argparse.RawDescriptionHelpFormatter
@@ -1631,6 +1642,14 @@ def build_parser() -> argparse.ArgumentParser:
     sd.add_argument("--group", type=int, default=0)
     sd.add_argument("--arm", required=True)
     sd.add_argument("--seeded", default=str(DEFAULT_SEEDED))
+    sd.add_argument("--long-sessions", type=int, default=0, help=LONG_HELP)
+    sd.add_argument(
+        "--ingest",
+        default="",
+        help="how the memoryking arm is fed (default: the save hook of the installed package, as "
+        "an installation does; `hooktail` stores the earlier shape, the newest 16 KiB and the "
+        "user's turns, with this checkout's own readers)",
+    )
     sd.add_argument(
         "--allow-unfaithful-seeding",
         action="store_true",
@@ -1659,6 +1678,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     common(hp)
     hp.add_argument("--seeded", default=str(DEFAULT_SEEDED))
+    hp.add_argument("--long-sessions", type=int, default=0, help=LONG_HELP)
     hp.add_argument("--work", default=str(SHORT / "hookprobe"))
     hp.add_argument("--json", action="store_true")
     hp.add_argument("--text", action="store_true", help="with --json: keep what each source showed")
