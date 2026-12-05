@@ -18,10 +18,14 @@ MemoryKing turns it into an ordinary authorized call:
   compresses it, and saves a minimal checkpoint when a task is named.
 - `session-end` captures the transcript tail (or the host's last assistant message)
   so the final state survives the session.
+- `turn` runs when the assistant has finished a turn and captures what the session said since
+  the last capture, by the same rule, so a session that never ends cleanly has its finished turns
+  in the store. On a local store it hands the work to a background process (`hook_spool`) and
+  returns at once.
 
-Both save hooks also capture the user's own turns as their own observation, source
-`user-<host>`, which the query-free start briefing lists with the user's decisions and
-instructions.
+The save hooks that end a stretch of a session (`pre-compact`, `session-end`) also capture the
+user's own turns of it as their own observation, source `user-<host>`, which the query-free start
+briefing lists with the user's decisions and instructions.
 
 The tail holds user turns, assistant text and tool errors; tool-call inputs and
 successful tool results are never read. Secret-shaped values are replaced before
@@ -68,7 +72,7 @@ from memoryking.domain.provenance import (
 from memoryking.hook_cli import light
 
 HOSTS = ("claude", "codex", "grok")
-KINDS = ("session-start", "pre-compact", "session-end", "prompt")
+KINDS = ("session-start", "pre-compact", "session-end", "prompt", "turn")
 TAIL_BYTES = 262_144
 TAIL_CHARS = 16_384
 PART_CHARS = 2_048  # a part of a session's conversation, in characters (see `split_parts`)
@@ -133,7 +137,10 @@ EVENT_KINDS = {
     "SessionStart": "session-start",
     "PreCompact": "pre-compact",
     "SessionEnd": "session-end",
-    "Stop": "session-end",
+    # The assistant has finished a turn (Claude Code, Codex and Grok all name it `Stop`). It
+    # was read as a session end when one host had no session-end event; the command's own kind
+    # decides what a hook does, so this only names the moment.
+    "Stop": "turn",
     "UserPromptSubmit": "prompt",
 }
 
@@ -1114,6 +1121,16 @@ RESYNC_BYTES = 67_108_864  # transcript bytes read to find the place again after
 SESSION_END_SECONDS = 5.0  # of the 10 s Claude Code gives a session-end hook
 COMPACT_SECONDS = 20.0  # of the 30 s a pre-compaction hook is given
 WORKER_SECONDS = 120.0  # a worker that finishes a session end has no host deadline
+# An after-turn capture done inside the hook (where it cannot be handed to a background process)
+# stops storing after this long, with the cursor after the last part stored: under the prompt
+# hook's 1.5 s, so a turn's end is never held up by more than a person barely notices.
+TURN_SECONDS = 1.0
+TURN_BACKGROUND_SECONDS = 10.0  # the same, when the host runs the hook in the background
+TURN_HOST_SECONDS = 5  # the timeout written for the host: a backstop for a hook that hangs
+# How long the background capture of a turn waits for the host to write the turn's last message
+# to the transcript (a host may write it after the hook has started).
+TURN_SETTLE_SECONDS = 5.0
+USER_RANGE_BYTES = RUN_BYTES  # the newest transcript bytes read for the user's-turns record
 RUN_PARTS = 200  # parts one run stores at most: each queues work for the store (1,000 jobs)
 BUSY = frozenset({"queue_full", "service_busy", "service_unavailable", "deadline_exceeded"})
 
@@ -1281,6 +1298,8 @@ class Capture:
         self.pieces: list[str] = []  # the conversation captured, for the preference pairs
         self.results: list[str] = []  # what tools returned (scrubbed): compared, never stored
         self.text = ""  # the end of what was captured, for the checkpoint
+        self.cursor: hook_cursor.Cursor | None = None
+        self.users_to = 0  # the user's turns up to here are in `users` (a stretch-ending run)
 
 
 class _Window:
@@ -1406,6 +1425,96 @@ def _store_window(
     return True
 
 
+def _plain(text: str) -> str:
+    return " ".join(text.split())
+
+
+def turn_end(event: dict[str, Any], wait: float) -> int | None:
+    """The byte where the turn that ran the hook ends in its transcript (the file's size), once
+    the transcript holds the turn's last message, which a host may write after its hook has
+    started; after `wait` seconds, whatever the file holds. None without a transcript."""
+    raw = event.get("transcript")
+    if not raw:
+        return None
+    path = Path(str(raw))
+    want = _plain(str(event.get("last_message") or ""))[-160:]
+    until = time.monotonic() + wait
+    while True:
+        pieces, _ = _pieces(_read(path) or "") if want else ([], False)
+        said = " ".join(_plain(p) for p in pieces if p.startswith("Assistant: "))
+        if not want or want in said or time.monotonic() >= until:
+            try:
+                return path.stat().st_size  # read after the check, so it holds what was found
+            except OSError:
+                return None
+        time.sleep(0.1)
+
+
+def _line_start(path: Path, at: int) -> int:
+    """The start of the first whole line at or after byte `at`."""
+    if at <= 0:
+        return 0
+    try:
+        with path.open("rb") as handle:
+            handle.seek(at - 1)
+            data = handle.read(1 << 20)
+    except OSError:
+        return at
+    cut = data.find(b"\n")
+    return at - 1 + cut + 1 if cut >= 0 else at - 1 + len(data)
+
+
+def _said(window: _Window) -> tuple[list[str], list[str]]:
+    """(the user's turns, cut to USER_TURN_EACH; the conversation with a marker where a tool
+    failed between two turns) of a window, as a stretch-ending run collects them."""
+    users: list[str] = []
+    pieces: list[str] = []
+    placed = 0
+    for i, (_, begin, _) in enumerate(window.turns):
+        while placed < len(window.errors) and window.errors[placed][1] < begin:
+            pieces.append(TOOL_ERROR_PREFIX)
+            placed += 1
+        user = window.scrubbed[i].startswith("User: ")
+        pieces.append(window.scrubbed[i] if user else window.cleaned[i])
+        if user and window.scrubbed[i][6:].strip():
+            users.append(window.cleaned[i][:USER_TURN_EACH])
+    return users, pieces
+
+
+def _said_since(path: Path, start: int, end: int, run: Capture) -> None:
+    """Fill `run`'s user turns, conversation and tool results from the transcript between `start`
+    and `end` (the stretch since the last record of the user's turns), reading at most the
+    newest USER_RANGE_BYTES of it."""
+    if end - start > USER_RANGE_BYTES:
+        start = _line_start(path, end - USER_RANGE_BYTES)
+    users: list[str] = []
+    pieces: list[str] = []
+    results: list[str] = []
+    offset = start
+    while offset < end:
+        try:
+            data, begin, _, skipped = _window(path, offset, min(RUN_BYTES, end - offset))
+        except OSError:
+            break
+        data = data[: max(0, end - begin)]
+        if not data:
+            if skipped:
+                offset = begin
+                continue
+            break
+        window = _Window(data, begin, _lookback(path, begin))
+        if window.end <= begin:
+            break
+        if not pieces and window.previous:
+            pieces.append(window.previous)
+        said, conversation = _said(window)
+        users += said
+        pieces += conversation
+        results += window.results
+        offset = window.end
+    run.users, run.pieces, run.results = users, pieces, results
+
+
 def capture_new(
     event: dict[str, Any],
     kind: str,
@@ -1415,6 +1524,7 @@ def capture_new(
     budget: float,
     size: int = PART_CHARS,
     note: str = "",
+    limit: int | None = None,
 ) -> Capture | None:
     """Capture what the transcript of `event` holds since the last capture of that session, in
     parts; None when there is no transcript to read.
@@ -1426,7 +1536,14 @@ def capture_new(
     its text, and the cursor moves to just after its last turn, so a run that stops (the deadline
     `budget` in seconds, a store that fails) loses nothing: the next run goes on from there, and
     `incomplete` says there is more. A run with nowhere to keep a cursor takes the newest window
-    only, as the hooks did before. `note` (the compaction instructions) is stored first."""
+    only, as the hooks did before; an after-turn run (`kind` `turn`) then stores nothing, since
+    it would take the same window again on every turn. `note` (the compaction instructions) is
+    stored first. `limit` is the byte where the turn that ran the hook ended: nothing after it
+    (a turn still being written) is read.
+
+    A run that ends a stretch (any kind but `turn`) also collects the user's turns since the last
+    record of them (`Capture.users`, up to `Capture.users_to`), which may start before this run
+    when after-turn runs stored the conversation in between."""
     raw = event.get("transcript")
     if not raw:
         return None
@@ -1443,7 +1560,10 @@ def capture_new(
     ident = (cursor.key or hook_cursor.fingerprint(str(raw)))[:16]
     source = f"{name}-{'compact' if kind == 'pre-compact' else 'session'}"
     run = Capture()
+    run.cursor = cursor
     run.stateless = not cursor.usable
+    if kind == "turn" and run.stateless:
+        return run
     cursor.prune()
     with cursor.lock():
         state = cursor.load()
@@ -1457,7 +1577,13 @@ def capture_new(
                 run.rewritten = True  # the file was rewritten: find the place again by its turns
                 offset = _resync(path, tail, now_size, deadline) or 0
                 tail = tail if offset else []
+                cursor.users = None  # its byte offsets no longer hold
+                limit = None  # nor does the turn's end: read what the file holds
+        if cursor.users is None or cursor.users > offset:
+            cursor.users = offset  # the user's turns before here were recorded (or are lost)
         run.from_offset = run.to_offset = offset
+        if limit is not None:
+            now_size = min(now_size, max(limit, offset))
         if note.strip():
             trigger = hook_cursor.fingerprint(
                 str(event.get("trigger") or event.get("source") or "")
@@ -1470,6 +1596,11 @@ def capture_new(
             except OSError:
                 break
             run.skipped += skipped
+            if limit is not None and begin + len(data) > now_size:
+                data = data[: max(0, now_size - begin)]  # not past the end of the turn
+                data = data[: data.rfind(b"\n") + 1]
+            if limit is not None:
+                run.size = min(run.size, now_size)
             if not data:
                 if skipped:  # a line too long to read: on past it
                     offset = run.to_offset = begin
@@ -1507,6 +1638,11 @@ def capture_new(
             if time.monotonic() >= deadline:
                 run.incomplete = True
                 break
+        if kind != "turn" and not run.stateless:
+            users_from = cursor.users if cursor.users is not None else run.from_offset
+            if users_from < run.from_offset:
+                _said_since(path, users_from, run.to_offset, run)
+            run.users_to = run.to_offset
     return run
 
 
@@ -1609,9 +1745,15 @@ def save(
     user_preferences: bool | None = None,
     observed_ms: int | None = None,
     budget: float | None = None,
+    limit: int | None = None,
     **where: Any,
 ) -> dict[str, Any]:
     """Capture what the host is about to lose; with a task, also save a checkpoint.
+
+    `turn` (after each turn) stores the conversation since the last capture the same way, never
+    past `limit` (the byte where the turn ended), with `TURN_SECONDS` by default; it stores no
+    record of the user's turns, no preference and no checkpoint: the next `pre-compact` or
+    `session-end` stores the user's turns since the last such record.
 
     Both save hooks capture everything the session said since the last capture of it (see
     `capture_new` and `hook_cursor`): the user's turns and the assistant's text, in parts of
@@ -1656,12 +1798,21 @@ def save(
         if budget is not None
         else SESSION_END_SECONDS
         if kind == "session-end"
+        else TURN_SECONDS
+        if kind == "turn"
         else COMPACT_SECONDS,
         note=note,
+        limit=limit,
     )
-    if run is None or not (run.parts or run.tool_observation):
-        # No transcript, or nothing new in it: the host's last message, when it gave one.
-        last = str(event.get("last_message") or "") if kind == "session-end" else ""
+    pending = run is not None and bool(run.users)  # the user's turns of earlier after-turn runs
+    if run is None or not (run.parts or run.tool_observation or pending):
+        # No transcript, or nothing new in it: the host's last message, when it gave one and the
+        # transcript gave nothing at all (a turn the after-turn hook stored is not stored again).
+        last = (
+            str(event.get("last_message") or "")
+            if kind == "session-end" and (run is None or not run.to_offset)
+            else ""
+        )
         if not last.strip():
             nothing: dict[str, Any] = {
                 "captured": False,
@@ -1669,8 +1820,12 @@ def save(
                 if run is None or not run.to_offset
                 else "nothing_new",
             }
+            if run is not None and run.stateless and kind == "turn":
+                nothing["reason"] = "no_cursor"
             if run is not None and run.incomplete:
                 nothing["remaining"] = max(0, run.size - run.to_offset)
+            if run is not None and run.users_to and run.cursor is not None:
+                run.cursor.mark_users(run.users_to)
             return nothing
         quotes = third_party_index(event.get("transcript"))
         text, redacted = scrub(last)
@@ -1717,7 +1872,10 @@ def save(
         summary["stateless"] = True
     # The user's own words as their own observation, so the next session's start briefing can
     # show an instruction or a decision whole instead of cutting it out of a long transcript.
-    turns = _recent_user_turns(run.users)
+    # An after-turn run leaves this record (and the preferences read from it) to the run that
+    # ends the stretch, so the user's words are not stored again in a record of their own on
+    # every turn; they are in the parts already.
+    turns = _recent_user_turns(run.users) if kind != "turn" else ""
     if turns:
         said = hooks.capture(
             turns,
@@ -1734,7 +1892,9 @@ def save(
             summary["user_preferences"] = _keep_preferences(
                 turns, name, socket, credential, project, where, pairs
             )
-    if task and run.observation and run.text.strip():
+    if kind != "turn" and run.users_to and run.cursor is not None:
+        run.cursor.mark_users(run.users_to)
+    if task and kind != "turn" and run.observation and run.text.strip():
         saved = _save_state(
             socket,
             token,
@@ -1771,6 +1931,7 @@ def hook_command(
     tools: str | None = None,
     preferences: bool = True,
     user_level: bool = False,
+    background: bool = False,
 ) -> str:
     """The shell command a host runs; absolute paths so it works without the shell env.
 
@@ -1788,7 +1949,7 @@ def hook_command(
         parts += ["--socket", json.dumps(str(socket))]
     if credential is not None:
         parts += ["--credential", json.dumps(str(credential))]
-    if task and kind != "prompt":
+    if task and kind not in {"prompt", "turn"}:  # a turn saves no checkpoint
         parts += ["--task", task]
     if query and kind == "session-start":
         parts += ["--query", json.dumps(query)]
@@ -1796,6 +1957,8 @@ def hook_command(
         parts += ["--tools", tools]
     if not preferences and kind in {"pre-compact", "session-end"}:
         parts += ["--no-user-preferences"]
+    if background and kind == "turn":
+        parts += ["--background"]
     for key, value in sorted((bindings or {}).items()):
         parts += ["--binding", json.dumps(f"{key}={value}")]
     return " ".join(parts)
@@ -1902,10 +2065,11 @@ def defers_to_directory(
 
 
 def _entries(
-    host: str, commands: dict[str, str], prompts: bool = True
+    host: str, commands: dict[str, str], prompts: bool = True, turns: bool = True
 ) -> dict[str, list[dict[str, Any]]]:
     """Hook entries per event, in the shape all three hosts read. Without `prompts` the
-    prompt-time recall hook is left out, so merging removes it from a config that has it."""
+    prompt-time recall hook is left out, so merging removes it from a config that has it; the
+    same for the after-turn hook (`Stop`) without `turns`."""
     timeout = {"claude": 30, "codex": 30, "grok": 20}[host]
     # Codex clamps a session-end hook to 3 s and warns when asked for more; the hook hands its
     # work to a background process (see `hook_spool`) so that the limit loses nothing.
@@ -1932,6 +2096,15 @@ def _entries(
     }
     if host != "grok":  # Grok ignores hook output, so a recall hook there would only cost time
         entries["UserPromptSubmit"] = [entry("prompt", None, 5)] if prompts else []
+    # After each turn. The hook hands its capture to a background process and returns in about a
+    # tenth of a second; where it cannot, it stops storing after TURN_SECONDS. The host's own
+    # limit is only a backstop for a hook that hangs.
+    entries["Stop"] = [entry("turn", None, TURN_HOST_SECONDS)] if turns else []
+    if turns and "--background" in commands["turn"].split():
+        # Claude Code runs an `async` hook without waiting for it: used where the capture
+        # cannot be handed to a background process of MemoryKing's own (a Windows relay).
+        entries["Stop"][0]["hooks"][0]["async"] = True
+        entries["Stop"][0]["hooks"][0]["timeout"] = int(TURN_BACKGROUND_SECONDS) + 5
     return entries
 
 
@@ -1989,11 +2162,16 @@ def install(
     tools: str | None = None,
     prompts: bool = True,
     preferences: bool = True,
+    turns: bool = True,
+    background_turns: bool = False,
 ) -> dict[str, Any]:
     """Merge MemoryKing's hooks into the host's config file (or show the result): session
-    start, pre-compact, session end and, for Claude Code and Codex, the prompt-time recall hook
-    (`prompts=False` leaves it out and removes it from a config that has it). `preferences=False`
-    writes `--no-user-preferences` into the two save hooks.
+    start, pre-compact, session end, after each turn and, for Claude Code and Codex, the
+    prompt-time recall hook (`prompts=False` leaves it out and removes it from a config that has
+    it; `turns=False` the same for the after-turn hook). `preferences=False` writes
+    `--no-user-preferences` into the two save hooks. `background_turns` (Claude Code) has the
+    host run the after-turn hook without waiting for it, for hooks that reach the store through
+    a relay and so cannot hand their work to a local background process.
 
     `binding` (`key=value` strings) is written into each command, so the hooks resolve
     constraints as the MCP bridge does; a profile's or the environment's bindings still apply.
@@ -2015,6 +2193,7 @@ def install(
             tools=tools,
             preferences=preferences,
             user_level=scope == "user",
+            background=background_turns,
         )
         for kind in KINDS
     }
@@ -2027,7 +2206,7 @@ def install(
         if not isinstance(loaded, dict):
             raise LocalError("hook_config_invalid")
         existing = loaded
-    merged = merge(existing, _entries(host, commands, prompts), remove=remove)
+    merged = merge(existing, _entries(host, commands, prompts, turns), remove=remove)
     if write:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(merged, indent=2) + "\n", encoding="utf-8")
@@ -2036,7 +2215,7 @@ def install(
         "path": str(path),
         "written": write,
         "removed": remove,
-        "events": sorted(e for e, v in _entries(host, commands, prompts).items() if v)
+        "events": sorted(e for e, v in _entries(host, commands, prompts, turns).items() if v)
         if not remove
         else [],
         "config": merged,

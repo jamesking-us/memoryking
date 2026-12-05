@@ -52,7 +52,7 @@ The agent installs MemoryKing, previews what setup would change, runs the setup 
 Check that MemoryKing is working: save a note that it was set up today, look it up again, and tell me what you found. From now on use it without being asked: save what I tell you and what fails as it comes up, and save your progress before we stop.
 ```
 
-Both prompts were tried in real Claude Code sessions on Linux from an empty home directory, with the uv install and with the virtual-environment one, and did what they say; sessions in two repositories then kept their memories apart. Neither prompt has been tried in Codex, and the uv install has not been tried on macOS or Windows.
+Both prompts were tried in real Claude Code sessions on Linux from an empty home directory, with the uv install and with the virtual-environment one, and did what they say; sessions in two repositories then kept their memories apart. Both were also run in Codex (0.174.0, Linux under WSL2, the virtual-environment install) and did the same. The uv install has not been tried on macOS or Windows.
 
 ### Or set it up yourself
 

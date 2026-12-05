@@ -187,8 +187,12 @@ class SetupTests(unittest.TestCase):
             for group in groups
             for hook in group["hooks"]
         ]
-        self.assertEqual(4, len([c for c in commands if "--profile default-agent" in c]))
+        self.assertEqual(5, len([c for c in commands if "--profile default-agent" in c]))
         self.assertIn("UserPromptSubmit", settings["hooks"])
+        (turn,) = [c for c in commands if " hook turn " in c]
+        self.assertIn("--project demo", turn)
+        self.assertIn("saves each finished turn", done.stdout)
+        self.assertIn("MEMORYKING_TURN_HOOK=off", done.stdout)
         self.assertIn("recalls for each prompt", done.stdout)
         self.assertIn("MEMORYKING_PROMPT_HOOK=off", done.stdout)
         # The start hook names the tools so the model is told how to save, and the prompt hook
@@ -218,10 +222,101 @@ class SetupTests(unittest.TestCase):
         again = self.mk("setup", "claude-code", "--project", "demo", "--no-prompt-hook")
         self.assertIn("not installed (--no-prompt-hook)", again.stdout)
         hooks = json.loads((claude / "settings.json").read_text())["hooks"]
-        self.assertEqual(sorted(hooks), ["PreCompact", "SessionEnd", "SessionStart"])
+        self.assertEqual(sorted(hooks), ["PreCompact", "SessionEnd", "SessionStart", "Stop"])
         self.mk("setup", "claude-code", "--project", "demo")
         self.mk("setup", "claude-code", "--project", "demo", "--remove")
         self.assertFalse((claude / "settings.json").exists())  # the file setup made goes too
+
+    def test_the_turn_hook_is_shown_in_a_dry_run_and_can_be_left_out_added_or_removed(self):
+        claude = self.home / ".claude"
+        claude.mkdir()
+        dry = self.mk("setup", "claude-code", "--project", "demo", "--dry-run")
+        self.assertIn('"Stop"', dry.stdout)
+        self.assertIn("hook turn --host claude", dry.stdout)
+        self.assertIn("saves each finished turn", dry.stdout)
+        self.assertFalse((claude / "settings.json").exists())
+        # An installation without it (as a setup before the hook existed wrote it) ...
+        without = self.mk("setup", "claude-code", "--project", "demo", "--no-turn-hook")
+        self.assertIn("not installed (--no-turn-hook)", without.stdout)
+        before = json.loads((claude / "settings.json").read_text())
+        self.assertNotIn("Stop", before["hooks"])
+        # ... gets it from setup run again, and nothing else changes.
+        self.mk("setup", "claude-code", "--project", "demo")
+        after = json.loads((claude / "settings.json").read_text())
+        self.assertEqual(before["hooks"], {k: v for k, v in after["hooks"].items() if k != "Stop"})
+        self.assertEqual(sorted(after["hooks"]), sorted([*before["hooks"], "Stop"]))
+        (group,) = after["hooks"]["Stop"]
+        self.assertIn(" hook turn --host claude --project demo", group["hooks"][0]["command"])
+        # The same run again changes nothing at all.
+        text = (claude / "settings.json").read_text()
+        self.mk("setup", "claude-code", "--project", "demo")
+        self.assertEqual(text, (claude / "settings.json").read_text())
+        self.mk("setup", "claude-code", "--project", "demo", "--remove")
+        self.assertFalse((claude / "settings.json").exists())
+
+    def test_the_installed_turn_hook_stores_a_finished_turn_through_a_real_daemon(self):
+        (self.home / ".claude").mkdir()
+        self.mk("setup", "claude-code", "--project", "demo")
+        settings = json.loads((self.home / ".claude" / "settings.json").read_text())
+        (group,) = settings["hooks"]["Stop"]
+        command = group["hooks"][0]["command"]
+        transcript = self.home / "turns.jsonl"
+        said = "The lighthouse rota for the Brackwater pier starts on the third Monday."
+        lines = [
+            {"type": "user", "message": {"role": "user", "content": "When does the rota start?"}},
+            {
+                "type": "assistant",
+                "message": {"role": "assistant", "content": [{"type": "text", "text": said}]},
+            },
+        ]
+        transcript.write_text("".join(json.dumps(item) + "\n" for item in lines))
+        event = {
+            "hook_event_name": "Stop",
+            "session_id": "turn-session",
+            "transcript_path": str(transcript),
+            "cwd": str(self.home),
+            "stop_hook_active": False,
+            "last_assistant_message": said,
+        }
+        off = subprocess.run(
+            command,
+            shell=True,
+            input=json.dumps(event),
+            capture_output=True,
+            text=True,
+            env={**self.env, "MEMORYKING_TURN_HOOK": "off"},
+            timeout=60,
+        )
+        self.assertEqual(0, off.returncode, off.stderr)
+        self.assertEqual("", off.stdout)
+        started = time.monotonic()
+        ran = subprocess.run(
+            command,
+            shell=True,
+            input=json.dumps(event),
+            capture_output=True,
+            text=True,
+            env=self.env,
+            timeout=60,
+        )
+        self.assertEqual(0, ran.returncode, ran.stderr)
+        self.assertEqual("", ran.stdout)  # a host reads a turn hook's stdout as instructions
+        self.assertLess(time.monotonic() - started, 30)
+        found = ""
+        for _ in range(200):  # the capture is done by a background process
+            found = self.mk(
+                "--profile",
+                "default-agent",
+                "recall",
+                "--project",
+                "demo",
+                "--query",
+                "lighthouse rota Brackwater pier",
+            ).stdout
+            if "third Monday" in found:
+                break
+            time.sleep(0.2)
+        self.assertIn("third Monday", found)
 
     def installed_prompt_command(self):
         settings = json.loads((self.home / ".claude" / "settings.json").read_text())
