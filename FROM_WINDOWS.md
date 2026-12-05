@@ -1128,3 +1128,73 @@ A check, not a release: nothing was tagged, uploaded, pushed, signed or released
 | 3e | not attempted (blocked by 3c) |
 | 3f | timed; exit 1 on a real transcript |
 | 3g | half: nothing stored while off; nothing stored at the end either |
+
+### 2026-12-05 23:00 UTC: Windows re-check of `cc10351` (main): both faults are fixed; check 2 and check 13 fail as written
+
+A check, not a release: nothing was tagged, uploaded, pushed, signed or released, no pull request was opened and nothing was patched.
+
+**Tested:** `cc103519ba0dca98bb81fa23b67a448ff5e95824`, the head of `main`. Wheel built in WSL2 as an ordinary user from a fresh clone at that commit (wheel `5cf149e590b49a5a2fe457a9dab233b4af4d04dc170535ee74e254790a793edf`, sdist `5e40cf90adc8c7fcd1212e9e26f93bd095cf2da59dc6cddfa3d79a44ad7b64e2`), installed on both sides with `--wheel`. Clock checked first against two outside servers: correct to the second. Claude Code 2.1.330. Sessions: 12, all headless (`claude -p`, event stream on); two of them repeat check 7 because of a slip of mine (below).
+
+**How the real store and settings were protected**
+- Windows side: scratch profiles (`USERPROFILE`, `HOME`, `LOCALAPPDATA`, `APPDATA`; every `MEMORYKING_*` variable removed), one for WSL2 and a second one for Docker.
+- Store side, WSL2: a scratch distro `mk-check` made from `Ubuntu`'s system files without the store and without the installed MemoryKing. It runs as root, so paths read `/root/...`.
+- Store side, Docker: the scratch container `mk-check` with its own volumes, from an image built locally at this commit under a scratch tag (not pushed).
+- The real settings file's hash, the real WSL2 store's file list, the real container's id, start time, volumes and record counts were written down first and compared at the end.
+- The sessions used a copy of the Claude Code login file in the scratch profile, never read; it was identical to the original when it was deleted.
+
+**1. Fault 1 (save hooks on real transcripts): fixed.** One live two-turn session, then the process tree killed:
+- 3b passed. The Stop hook ended with `success`, exit 0, after both turns (0.4 s after each answer). The next prompt's hook started 0.02 s after the prompt was sent.
+- 3c passed. The store had one more record 0.47 s after the first answer (my first look), and one more after the second turn.
+- 3d passed. After the kill the counts stayed where they were: both turns are kept.
+- 3e passed. A later session in the same folder answered with the made-up fact of the killed session, from its briefing, with no tool call.
+- 3f. Stop hook by hand, five runs: on a real transcript (305 kB) 360, 344, 335, 336, 323 ms, each exit 0. On a synthetic transcript: 1,020 ms the first time with 16 parts stored when it returned, then 343, 336, 407, 403 ms with nothing added.
+- 3g passed. With `MEMORYKING_TURN_HOOK=off` the Stop hook ends with `success` and no output, and the counts did not move in 11 s nor after the second turn; when the session was closed, two records were stored (the session-end hook).
+- Session-end by hand on an ordinary transcript of this machine that failed before (849 kB, 424 records, one of them raised the `TypeError` with the build of `4888267`): exit 0 in 2.8 s, 33 records stored (into the scratch store only).
+- Two notes. The headless stream does not show the session-end hook's event, so its success in the sessions is seen by what was stored, by the run by hand and by the replay. In the ten single-prompt sessions the Stop hook is reported `cancelled`, exit 1: Claude Code leaves right after the answer; those sessions' records are in the store.
+
+**2. Fault 2 (the refusal test): fixed.** `windows_tests.py`: 1,779 tests, `OK (skipped=1460)`, exit 0.
+
+**3. The usual three and the numbered checks**
+- mypy: passed (161 files). Hook replay: passed, 6 of 6 (shell-free form).
+- 1. Passed by its second alternative, failed by its first. From an environment that holds only the wheel: exit 1, 1,349 tests, `errors=63`, none of them a relay test: 60 `No module named 'psycopg'`, 2 `starlette`, 1 `mcp_types` (test modules that import packages the plain wheel does not bring); the last line was `the real-relay tests ran against wsl:mk-check`. After check 5 was run from the contributor environment (the install line then says `with the tokenizers extra`) and the tests from the same environment: exit 0, 1,779 tests, `OK (skipped=1449)`, the two expected last lines, `WindowsPerFolderRelayTests` passed.
+- 2. Failed, in both environments. Contributor environment: `failures=8, errors=3`, each one `store_extras_mismatch` (the image has no `tokenizers` extra). Wheel-only environment: the same 63 import errors as in check 1 and no relay test failed. The file names no environment in which this run ends with exit 0 against the container.
+- 3. Passed: 11 documents, 7 examples, no `Example failed`.
+- 4. Passed. 5. Passed, 23.5 s. 6. Passed: `unchanged`, `the same build as`, then `a local build (not from the package index), kept as it is`.
+- 7. Passed: saved in `app\sub`, unknown in `beta`, known in `app`. My slip: the scratch folders were not git repositories at first, so the first `app\sub` session rightly got a project of its own; I made them repositories and repeated two sessions. While tidying I removed `app`'s folder record, so `app` is `app-0889da` in everything below.
+- 8. Passed: upper case and `X:\app` are `app`'s project; the share got its own, `app-d9092b` (the stated limit); in the 289-character folder Windows refuses to start a process, and its hooks by hand resolve to `app`'s project (392 and 449 ms).
+- 9. Passed: `origin: pointed`, `[pointed]`, `removed: True`, then `folder_unknown` (exit 2).
+- 10. Session-start, known folder: 381, 377, 378, 377, 378 ms. New folder: 583 ms, then 389, 375, 372, 367. Prompt, known folder: 437, 443, 429, 426, 431 ms. New folder: 721 ms with empty output, then 412, 403.
+- 11. Passed, 16.8 s: the install line names `mk-check-data, mk-check-control, mk-check-home`; no new `memoryking-*` volume; one backup in `/home/memoryking/backups`, still there after `docker rm -f mk-check` and a second setup. One wording fault: the backups line ends `copy them out with `docker cp mk-check:/data/memoryking/backups .``, and that path does not exist in the container; the backups are in `/home/memoryking/backups`.
+- 12. Passed: `/mnt/d/memoryking` (WSL2), `/backups` and `D:\backups` (Docker) each stop with `backup_dir_unsupported`, exit 2, settings unchanged. The scratch container and its volumes were removed; nothing named `mk-check` is left.
+- 13. Failed as written. After the agent was revoked on each project `folders` listed (six), a session in a new folder printed the 1,487 characters every new folder gets, and `folders` went from 6 to 7 entries with the new folder `[created]`. The agent still held two projects that `folders` no longer listed: `beta` (check 9 removes its folder record and keeps the agent's access) and `app` (my slip in check 7). With the agent revoked on every project of the store, the hooks by hand in another new folder print `folder_project_unavailable`, exit 0 with no output, and `folders` shows no new entry. Setup afterwards says `issued agent.credential`.
+- 14. Passed, with a stand-in `claude` that answers 2.1.300: string form written; `doctor --replay-hooks` passes from Windows PowerShell 5.1 and from Git Bash.
+- 15. Passed: 15 checks, 0 failed, no backup warning (one `WARN`: tokenizer).
+- 16. Passed: `hook cursors removed: 19 file(s)`, the folder gone, no settings file (there was none before), `store`, `control` and `backups` kept. 17. Passed: `1 other file(s) there kept`.
+
+**4. Docker without the real store: passed.** The dry run named only `mk-check-data`, `mk-check-control`, `mk-check-home` and created no volume. After the real run the `memoryking` container has the same id, image and start time, its three volumes the same creation times, and its store the same counts (29 observations, 45 events). `setup --remove --backend docker:mk-check` prints `docker rm -f mk-check` and `docker volume rm mk-check-data mk-check-control mk-check-home`. Seen there: an empty folder `MemoryKing\setup` stayed under the scratch `LOCALAPPDATA` after that removal (in that profile I had also run two refused setups and a dry run from the uv-installed client). A removal without `--backend` prints the names `memoryking` and `memoryking-*` in its Docker hint.
+
+**5. Doctor: passed.** `after-turn hook: installed (saves each finished turn, Stop)`, and after `--no-turn-hook`: `not installed (left out with --no-turn-hook, or set up before it existed; ...)`. `a project per folder`. `this folder: project app-0889da`; in a new folder `this folder: no project yet (made when a session opens it)`, and `folders` showed no entry for it afterwards.
+
+**6. Credential on a second setup: passed.** `agent credential: agent.credential kept (already there)` on the second and third run; the credential file's hash and time were the same before and after.
+
+**7. Idle writes: passed.** Semantic search on, every project's vectors present, nothing connected, daemon running: 41 samples 3 s apart over two minutes; 0 changed (`store.sqlite`, `store.sqlite-wal`, `control/anchor`).
+
+**8. uv on Windows: works.** uv 0.13.9, `uv tool install --python 3.12 <wheel>` with scratch tool directories: 6.3 s, exit 0; `memoryking --version` prints `memoryking 0.5.0`; the setup dry run ends with exit 0 and its hooks name the tool's own `python.exe`.
+
+**State left:** the scratch distro is unregistered and its folder deleted; the scratch container, its three volumes and the scratch image are removed; no drive mapping is left; the login copy is deleted. The real settings file has the hash recorded at the start; the real WSL2 store has the same 106 files, sizes and times and is on the published 0.5.0; the real container and volumes are as they were; the real `LOCALAPPDATA\MemoryKing` and the real MCP list are unchanged. The build clone in `Ubuntu` is removed; the build environment there holds this commit's contributor packages.
+
+| Item | Result |
+| --- | --- |
+| Fault 1: 3b, 3c, 3d, 3e, 3g, session-end on an ordinary transcript | passed |
+| 3f | timed; exit 0 on a real transcript |
+| Fault 2: `windows_tests.py` | passed: 1,779 tests |
+| mypy, hook replay | passed |
+| 1 | passed from the environment setup was run from; fails from a wheel-only environment (63 import errors) |
+| 2 | failed: `store_extras_mismatch` (11) or import errors (63), by environment |
+| 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17 | passed |
+| 13 | failed as written: a new folder was made while the agent held two unlisted projects; as expected once revoked on all |
+| Docker with `docker:mk-check` | passed; real container and volumes untouched |
+| Doctor | passed |
+| Credential kept on second setup | passed |
+| Idle writes | passed: 0 of 41 samples changed |
+| uv tool install | works |
