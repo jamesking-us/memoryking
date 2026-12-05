@@ -164,3 +164,22 @@ Not attempted after the launch failure. Long-session capture, source counts, hoo
 ## 2026-12-05 15:50:59 UTC — WSL2 MemoryKing 0.5.0 check, phase 4
 
 Not attempted after the launch failure. Both isolation directions, the shared date preference and folder mappings remain unverified. Zero sessions started.
+
+## 2026-12-05 15:50:59 UTC — WSL2 MemoryKing 0.5.0 check, phase 5
+
+The private backup matched the final `config.toml` byte for byte. SHA-256 before and after was `0772345e3306d8e0ca26e0c7c5773587247e20372e7da14d7285d41cf2826c88`. `hooks.json` was absent before and after. During the check, the existing Codex session's rollout JSONL and log/state/thread-history SQLite sidecars changed. No test session started. The scratch store was absent and the scratch tree was deleted. Only an existence check was made on `~/.memoryking`. No setup or scratch service started, so the remove and stop commands were not run. Zero sessions started.
+
+| Phase | Check | Result |
+| --- | --- | --- |
+| 0 | WSL2 environment, CLI and hook inventory | Passed |
+| 0 | Scratch-home authentication status | Passed |
+| 0 | Start a signed-in `codex exec` session | Failed |
+| 1 | Initialize scratch repositories | Passed |
+| 1 | Exact setup prompt submitted to agent | Not attempted |
+| 1 | Agent commands, install method, setup summary, doctor, installed version and MCP acceptance | Not attempted |
+| 2 | Exact first-session prompt, note round trip, tool names and start briefing | Not attempted |
+| 3 | Long reply and normal exit, record counts and sources, hook timing, timeout and background worker | Not attempted |
+| 3 | Resume, incremental capture and recall of codename and ending | Not attempted |
+| 4 | Isolation in both directions, shared ISO 8601 preference and folder mappings | Not attempted |
+| 5 | Remove setup and stop scratch service | Not attempted |
+| 5 | Config hash, hooks absence, scratch deletion and existing-store protection | Passed |
