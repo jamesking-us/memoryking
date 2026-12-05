@@ -411,6 +411,14 @@ class WholeRunTests(unittest.TestCase):
             ):
                 self.assertIn(line, printed)
             self.assertTrue((home / ".claude" / "settings.json").is_file())
+            # The after-turn hook reaches the store through the relay, so the host runs it
+            # without waiting for it.
+            self.assertIn("saves each finished turn", printed)
+            settings = json.loads((home / ".claude" / "settings.json").read_text())
+            ((turn,),) = [group["hooks"] for group in settings["hooks"]["Stop"]]
+            self.assertTrue(turn["async"])
+            self.assertEqual(turn["args"][-1], "--background")
+            self.assertIn("turn", turn["args"])
 
     def test_a_dry_run_reaches_its_summary_and_writes_nothing(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

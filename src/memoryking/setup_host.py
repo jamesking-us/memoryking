@@ -420,8 +420,20 @@ def hook_changes(args: Any, agent_profile: str, home: Path, cwd: Path) -> tuple[
         tools="mcp",
         prompts=not args.no_prompt_hook,
         preferences=not getattr(args, "no_user_preferences", False),
+        turns=not getattr(args, "no_turn_hook", False),
     )
     return Path(result["path"]), json.dumps(result["config"], indent=2) + "\n"
+
+
+def turn_note(args: Any) -> str:
+    """What the summary says of the after-turn hook."""
+    if getattr(args, "no_turn_hook", False):
+        return "; the after-turn hook is not installed (--no-turn-hook)"
+    return (
+        "; the after-turn hook saves each finished turn (Stop), so a session that is never "
+        "closed is saved too (turn it off with --no-turn-hook, or MEMORYKING_TURN_HOOK=off in "
+        "the host's environment)"
+    )
 
 
 def launcher_parts(portable: bool = True) -> list[str]:
@@ -543,6 +555,7 @@ def run(args: Any) -> int:
             else "; the prompt-time recall hook recalls for each prompt (turn it off with "
             "--no-prompt-hook, or MEMORYKING_PROMPT_HOOK=off in the host's environment)"
         )
+        say["hooks"] += turn_note(args)
     guarded_semantic(name, args, profile, say, project)
     files.save()
     summary(args, say, printed, files)

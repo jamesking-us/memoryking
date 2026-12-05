@@ -705,6 +705,10 @@ def run(args: Any) -> int:
             tools="mcp",
             prompts=not args.no_prompt_hook,
             preferences=not getattr(args, "no_user_preferences", False),
+            turns=not getattr(args, "no_turn_hook", False),
+            # The store is behind a relay, so the after-turn capture cannot be handed to a local
+            # background process: Claude Code runs the hook itself without waiting for it.
+            background_turns=True,
         )
         neutral(result["config"])
         version = claude_version()
@@ -721,6 +725,7 @@ def run(args: Any) -> int:
         path = Path(result["path"])
         text = json.dumps(result["config"], indent=2) + "\n"
         say["hooks"] = f"{files.write(path, text)} {path}; {form}"
+        say["hooks"] += setup_host.turn_note(args)
     owner = args.profile or "default"
     typed = f"MEMORYKING_RELAY={spec} and MEMORYKING_RELAY_PROFILE={owner}"
     if getattr(args, "user_environment", False):
