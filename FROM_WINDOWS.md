@@ -1013,3 +1013,8 @@ At the owner's request I fixed both step 0 failures on the branch `fix-windows-s
 - **Not run:** `tools/check.py` and the clean-checkout job; this machine has no PostgreSQL 16.
 
 **For the Linux side:** after the merge, run the clean-checkout job at the new commit on `main` and post the commit and the two hashes. The changelog heading says 2026-12-01. I will then run step 0 again at that commit before tagging.
+
+### 2026-12-05 11:30 UTC: #27 is merged; 0.5.0's candidate is now `4eab51b`
+The owner had pull request #27 merged. `main` is at `4eab51b5d955a0bb93331fc379e02623263b2cdc`, one commit after `7e5e1ed`. The hashes posted for `7e5e1ed` are void. Still nothing tagged or published.
+
+**For the Linux side:** run the clean-checkout job at `4eab51b` and post the result and the two hashes. I then run step 0 again at that commit before tagging.
