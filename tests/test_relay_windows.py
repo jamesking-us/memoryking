@@ -248,5 +248,97 @@ class WindowsRelayTests(unittest.TestCase):
         self.assertEqual(caught.exception.code, "unsafe_socket")
 
 
+AGENT = """
+import json, sys
+from pathlib import Path
+from memoryking import folders
+from memoryking.adapters.local_client import request
+from memoryking.adapters.local_files import atomic
+socket, control = Path(sys.argv[1]), Path(sys.argv[2])
+owner = (control / "owner.credential").read_text().strip()
+token = request(socket, owner, "grant", {"principal": "agent", "project": "wintest-first",
+                "capabilities": sorted(folders.NEEDED), "for_user": "@self"})["credential"]
+atomic(control / "agent.credential", token.encode())
+folders.Folders(control, socket, "agent").configure(None)
+print(json.dumps({"agent": str(control / "agent.credential")}))
+"""
+
+
+@unittest.skipUnless(sys.platform == "win32" and SPEC and PYTHON, REASON)
+class WindowsPerFolderRelayTests(unittest.TestCase):
+    """A Windows folder's project through the real `wsl.exe` or `docker exec`: the folder is
+    resolved by Windows itself (real `realpath`, case, short and long names), its key crosses
+    the real command line, and the store side makes and grants the project. The parts that do
+    not need Windows run everywhere in tests/test_windows_paths.py."""
+
+    store: dict[str, Any]
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.store = json.loads(on_store_side(START))
+        control = cls.store["credential"].rsplit("/", 1)[0]
+        cls.store.update(json.loads(on_store_side(AGENT, cls.store["socket"], control)))
+
+    @classmethod
+    def tearDownClass(cls) -> None:
+        on_store_side(STOP, str(cls.store["pid"]), cls.store["root"])
+
+    def project(self, path: Any) -> str:
+        from memoryking import folders
+
+        key = folders.encode_key(folders.session_key(path))
+        endpoint, _ = connect(SPEC, self.store["socket"], self.store["agent"], PYTHON, folder=key)
+        with endpoint:
+            return endpoint.folder_project()
+
+    def test_one_folder_however_windows_names_it_is_one_project(self) -> None:
+        import ctypes
+        import tempfile
+        from pathlib import Path
+
+        from memoryking import folders
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "Wintest Repo Ä"
+            (repo / ".git").mkdir(parents=True)
+            (repo / "sub").mkdir()
+            key = folders.session_key(repo / "sub")
+            self.assertEqual(key, folders.windows_key(os.path.realpath(repo)))
+            first = self.project(repo / "sub")
+            self.assertEqual("wintest-repo", first)
+            self.assertEqual(first, self.project(Path(str(repo).upper())))
+            self.assertEqual(first, self.project("\\\\?\\" + str(repo)))
+            short = ctypes.create_unicode_buffer(1024)
+            if ctypes.windll.kernel32.GetShortPathNameW(str(repo), short, 1024):  # type: ignore[attr-defined,unused-ignore]
+                self.assertEqual(key, folders.session_key(short.value))
+            other = Path(tmp) / "Other"
+            (other / ".git").mkdir(parents=True)
+            self.assertNotEqual(first, self.project(other))
+
+    def test_a_per_folder_hook_through_the_real_relay(self) -> None:
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "HookRepo"
+            (repo / ".git").mkdir(parents=True)
+            event = {"hook_event_name": "SessionStart", "session_id": "w9", "cwd": str(repo)}
+            env = {k: v for k, v in DEFAULT_STDIO.items() if k != "CLAUDE_PROJECT_DIR"}
+            result = subprocess.run(
+                [
+                    sys.executable, "-m", "memoryking.hook_cli", "--relay", SPEC,
+                    "--relay-python", PYTHON, "hook", "session-start", "--host", "claude",
+                    "--socket", self.store["socket"], "--credential", self.store["agent"],
+                    "--per-folder", "--strict",
+                ],
+                input=json.dumps(event).encode(),
+                capture_output=True,
+                timeout=120,
+                env=env,
+            )  # fmt: skip
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual("hookrepo", self.project(repo))
+
+
 if __name__ == "__main__":
     unittest.main()

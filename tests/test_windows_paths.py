@@ -145,7 +145,11 @@ class PlatformBranchTests(unittest.TestCase):
     def test_a_relay_spoken_to_from_posix_is_not_given_a_folder(self):
         """A POSIX client through a relay (a container on Linux, say) has no Windows key, so
         a per-folder hook or bridge there is refused, not filed under a POSIX path."""
-        with mock.patch.object(folders, "WINDOWS", False):
+        # The folder as a POSIX machine resolves it (on any machine running this test).
+        posix = mock.patch.object(
+            folders, "repository_root", return_value=PurePosixPath("/home/ann/src/App")
+        )
+        with mock.patch.object(folders, "WINDOWS", False), posix:
             args = SimpleNamespace(
                 per_folder=True,
                 kind="session-start",
@@ -194,6 +198,7 @@ class InstallWordingTests(unittest.TestCase):
     """The store side's install, as `sh` runs it there, says where the installed build came
     from: a local build of the same version is never described as from the package index."""
 
+    @unittest.skipUnless(os.name == "posix", "the script runs in the WSL2 distro, under sh")
     def test_the_install_script_reports_a_local_build_as_local(self):
         with tempfile.TemporaryDirectory(prefix="mk-wi-", dir="/tmp") as tmp:
             venv = Path(tmp) / ".local" / "share" / "memoryking" / "venv" / "bin"

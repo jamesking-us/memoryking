@@ -21,6 +21,9 @@ STORE_STEPS = {
     "tools/stale_facts_benchmark.py",
 }
 NOT_ON_WINDOWS = "needs the memory store, which does not run on Windows"
+# The Windows side's entry points (setup, hooks, bridge, folders), run to their end on any
+# platform with the far side of the relay a real store here (tests/test_windows_paths.py).
+WINDOWS_PATH_TESTS = ("tests.test_windows_paths", "tests.test_setup_windows")
 
 STEP_TIMEOUT = 3600  # seconds per step; a hung step fails instead of blocking the run (the full test suite alone takes about 30 minutes with PostgreSQL on a loaded machine)
 
@@ -48,6 +51,9 @@ def main():
         [sys.executable, "tools/windows_tests.py", "-v"]
         if sys.platform == "win32"
         else [sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"],
+        # Every Windows entry point run to its end here as well, named so that the evidence
+        # of a release shows them (they are also part of the suite above).
+        [sys.executable, "-m", "unittest", "-v", *WINDOWS_PATH_TESTS],
         [sys.executable, "tools/run_conformance.py", "--output", "tmp/checks/scenarios.json"],
         [sys.executable, "tools/check_docs.py"],
         [

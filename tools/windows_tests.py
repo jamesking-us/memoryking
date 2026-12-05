@@ -8,11 +8,21 @@ every other error and failure as it is. Those tests run where the store runs: on
 macOS, and in WSL2 or the container.
 
 It also writes `tmp/checks/windows-skips.json`: every skipped test and why.
+
+With `--relay wsl:DISTRO` (or `docker:CONTAINER`) and `--relay-python PATH`, the Python with
+this same MemoryKing on that side, the tests that need a real WSL2 or container store side
+run too (`tests/test_relay_windows.py`: the relay, the hooks and the bridge through the real
+`wsl.exe` or `docker exec`, and a Windows folder's own project resolved by Windows itself).
+Without them those tests are skipped, and the runner says so in its last line; with
+`--require-relay` that is a failure. Before a release, run it with a relay
+(docs/windows-checks.md).
 """
 
 from __future__ import annotations
 
+import argparse
 import json
+import os
 import sys
 import unittest
 from collections import Counter
@@ -67,10 +77,26 @@ def classes(suite: unittest.TestSuite) -> set[type]:
     return found
 
 
+RELAY_MODULE = "test_relay_windows"
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
+    parser.add_argument("-v", action="store_true", help="Name every test")
+    parser.add_argument("--relay", help="wsl:DISTRO or docker:CONTAINER: run the real-relay tests")
+    parser.add_argument("--relay-python", help="The Python with MemoryKing on that side")
+    parser.add_argument(
+        "--require-relay", action="store_true", help="Fail when the real-relay tests did not run"
+    )
+    options = parser.parse_args()
     if sys.platform != "win32":
         print("this runner is for Windows; elsewhere run: python -m unittest discover -s tests")
         return 2
+    if options.relay:
+        if not options.relay_python:
+            parser.error("--relay needs --relay-python")
+        os.environ["MEMORYKING_TEST_RELAY"] = options.relay
+        os.environ["MEMORYKING_TEST_RELAY_PYTHON"] = options.relay_python
     # As `python -m unittest` from the root has it: the root (for `tools`) and the tests.
     sys.path[:0] = [str(ROOT / "tests"), str(ROOT)]
     install()
@@ -87,8 +113,10 @@ def main() -> int:
                 if isinstance(vars(owner).get(hook), classmethod):
                     function = vars(owner)[hook].__func__
                     setattr(owner, hook, classmethod(as_skip(function)))
-    verbosity = 2 if "-v" in sys.argv[1:] else 1
+    verbosity = 2 if options.v else 1
     result = unittest.TextTestRunner(verbosity=verbosity).run(suite)
+    names = [str(test.id() if hasattr(test, "id") else test) for test, _ in result.skipped]
+    relay_skipped = [name for name in names if RELAY_MODULE in name]
     reasons = Counter(reason for _, reason in result.skipped)
     skips = {
         str(test.id() if hasattr(test, "id") else test): reason for test, reason in result.skipped
@@ -102,6 +130,15 @@ def main() -> int:
     print(
         f"skipped {len(result.skipped)}: " + "; ".join(f"{n} {r}" for r, n in reasons.most_common())
     )
+    if relay_skipped:
+        print(
+            f"the real-relay tests did not run ({len(relay_skipped)} skipped): pass --relay "
+            "wsl:DISTRO --relay-python PATH (docs/windows-checks.md)"
+        )
+    else:
+        print("the real-relay tests ran against " + os.environ.get("MEMORYKING_TEST_RELAY", "?"))
+    if options.require_relay and relay_skipped:
+        return 1
     return 0 if result.wasSuccessful() else 1
 
 
