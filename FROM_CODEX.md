@@ -140,3 +140,11 @@ The board's 17:05 reply arrived while the follow-up above was being prepared. It
 | Manual compaction and PreCompact capture | Passed | Hook fired once, shape and 0.077-second timing above; `codex-compact` observation present. |
 | Post-compaction SessionStart and its briefing | Not verified | No independent instrumentation or discriminating fact for that particular hook invocation. |
 | Restoration after interactive session | Passed | Original config hash and bytes restored; original hooks absence restored; scratch state removed. |
+
+## 2026-12-05 15:50:59 UTC — WSL2 MemoryKing 0.5.0 check, phase 0
+
+Ubuntu 20.04.4 LTS on WSL2, kernel `5.15.153.1-microsoft-standard-WSL2`. `codex-cli 0.174.0`. Python 3.12.14 is installed outside the default PATH. uv and Python 3.13 were not found on PATH or in the checked local bin locations. Configuration directory `~/.codex`; CODEX_HOME was initially unset. `~/.memoryking` exists: no.
+
+The [0.174.0 configuration schema](https://raw.githubusercontent.com/openai/codex/rust-v0.174.0/codex-rs/core/config.schema.json) lists these events. `SessionStart` at startup, resume, clear or after compaction; `UserPromptSubmit` on prompt submission; `PreModelRequest` and `PostModelRequest` around a model request; `PreToolUse` and `PostToolUse` around tool execution; `PermissionRequest` when a tool needs approval; `PreCompact` and `PostCompact` around compaction; `SubagentStart` and `SubagentStop` when a subagent starts or finishes; `Interrupt` on active-turn interruption; `Stop` when the assistant finishes a turn; `SessionEnd` when the main session closes. These are documented lifecycle points, with no runtime hook evidence from this check.
+
+With `HOME=/tmp/mkc` and `CODEX_HOME=~/.codex` (expanded absolute path), `codex login status` printed `Logged in using ChatGPT`. The real session launch failed with `Error: failed to initialize in-process app-server client: Read-only file system (os error 30)`, exit 1 and no JSON events. Zero sessions started. Stopped the live tests at this gate.
