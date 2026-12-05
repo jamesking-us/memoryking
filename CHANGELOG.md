@@ -27,8 +27,8 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 ### Windows setup and doctor say what they did
 
-- On Windows, `memoryking doctor` now lists the after-turn hook when it is installed, and says when it is not (left out with `--no-turn-hook`, or set up before the hook existed; run `memoryking setup claude-code` again to add it). It no longer prints `project ?` when the hooks name no single project: it says `a project per folder`.
-- On Windows, the setup summary no longer says `agent credential: issued agent.credential` on every run. It says `issued` when a credential was written on that run and `agent.credential kept (already there ...)` when the one in place was left as it was, as the Linux and macOS setup does. A dry run says the credential `would be issued ... if it is not there`.
+- On Windows, `memoryking doctor` now lists the after-turn hook when it is installed, and says when it is not (left out with `--no-turn-hook`, or set up before the hook existed; run `memoryking setup claude-code` again to add it). It no longer prints `project ?` when the hooks name no single project: it says `a project per folder` and names this folder's project (or that it has none yet) from the store side's record, without making one.
+- On Windows, the setup summary no longer says `agent credential: issued agent.credential` on every run. It says `issued` when a credential was written on that run and `agent.credential kept (already there ...)` when the one in place was left as it was, as the Linux and macOS setup does (a setup per folder said `issued` every time on both). A dry run says the credential `would be issued ... if it is not there`.
 
 ## 0.5.0 (2026-12-05)
 

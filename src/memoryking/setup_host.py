@@ -409,14 +409,22 @@ def ensure_folder(
     record = folders.Folders(Path(profile["control"]), Path(profile["socket"]), args.principal)
     record.configure(expires)
     project = record.project_for(folder, revive=True)
-    if record.token and (not path.exists() or path.read_text(encoding="utf-8") != record.token):
+    written = bool(record.token) and not has_same_token(path, record.token)
+    if written:
         atomic(path, record.token.encode())
-    say["credential"] = (
-        f"issued {path.name} ({', '.join(NEEDED)}; "
-        + (f"expires in {args.expires}" if args.expires else "no expiry")
-        + f"); it is granted on a project when a folder is first opened. {folder} is project "
+    ending = (
+        f"; it is granted on a project when a folder is first opened. {folder} is project "
         f"{project}"
     )
+    if written:
+        say["credential"] = (
+            f"issued {path.name} ({', '.join(NEEDED)}; "
+            + (f"expires in {args.expires}" if args.expires else "no expiry")
+            + ")"
+            + ending
+        )
+    else:  # nothing was written on this run
+        say["credential"] = f"{path.name} kept (already there)" + ending
     return project
 
 

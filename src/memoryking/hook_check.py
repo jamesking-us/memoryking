@@ -224,6 +224,28 @@ def settings_files(args: Any) -> list[Path]:
     return [path for path in found if path.is_file()]
 
 
+def folder_line(spec: str, profile: str, python: str | None) -> str:
+    """Which project this folder has, read from the store side's record of folders. Reading
+    only: a folder with no project yet is said so, and none is made (a session opening it makes
+    it), so doctor never creates a project or a grant."""
+    from types import SimpleNamespace
+
+    from memoryking import folders
+
+    owner = profile.removesuffix("-agent")
+    try:
+        key = folders.session_key(Path.cwd())
+        reply = folders.through_relay(
+            SimpleNamespace(relay=spec, relay_profile=owner, relay_python=python), "list"
+        )
+    except Exception:  # a lookup that fails leaves doctor's other findings as they are
+        return "this folder: not looked up (the store side's list of folders could not be read)"
+    for item in reply.get("items", []):
+        if item.get("folder") == key and item.get("granted"):
+            return f"this folder: project {item['project']}"
+    return "this folder: no project yet (made when a session opens it)"
+
+
 def doctor(args: Any) -> int:
     """`memoryking doctor` where the store is behind a relay (Windows), or `--replay-hooks`."""
     from memoryking import __version__
@@ -287,6 +309,8 @@ def doctor(args: Any) -> int:
     print(
         f"store side: reachable through the relay; daemon running; version {__version__} on both sides"
     )
+    if not where.get("project"):
+        print(folder_line(spec, profile, where.get("relay-python")))
     kind, _, name = spec.partition(":")
     from memoryking.setup_windows import on_store_side, quiet
 

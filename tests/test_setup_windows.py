@@ -618,6 +618,28 @@ class CredentialSummaryTests(unittest.TestCase):
             self.assertTrue(changed.startswith("issued agent.credential"), changed)
             self.assertEqual((directory / "agent.credential").read_text(encoding="utf-8"), "tok2")
 
+    def test_a_setup_per_folder_says_issued_once_and_kept_after(self) -> None:
+        from memoryking import setup_host
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            profile = {"control": str(directory), "socket": str(directory / "s.sock")}
+            args = mock.Mock(principal="agent", expires=None)
+            fake = mock.Mock()
+            fake.token = "tok"
+            fake.project_for.return_value = "demo"
+            said = []
+            for _ in range(2):
+                say: dict[str, str] = {}
+                with mock.patch.object(setup_host.folders, "Folders", return_value=fake):
+                    setup_host.ensure_folder(
+                        profile, args, directory / "agent.credential", "/work/demo", say
+                    )
+                said.append(say["credential"])
+        self.assertTrue(said[0].startswith("issued agent.credential"), said[0])
+        self.assertTrue(said[1].startswith("agent.credential kept (already there)"), said[1])
+        self.assertIn("is project demo", said[1])
+
     def test_a_dry_run_does_not_claim_the_credential_was_issued(self) -> None:
         with (
             mock.patch.object(setup_windows, "on_store_side"),
@@ -642,7 +664,9 @@ class DoctorOutputTests(unittest.TestCase):
 
     BASE = "C:/py.exe -m memoryking.hook_cli --relay wsl:Ubuntu --relay-profile default-agent"
 
-    def run_doctor(self, kinds: list[str], project: str | None) -> str:
+    def run_doctor(
+        self, kinds: list[str], project: str | None, folders_reply: object = None
+    ) -> str:
         events = {**hook_check.EVENTS, **hook_check.OPTIONAL}
         tail = f" --project {project}" if project else ""
         config = {
@@ -658,12 +682,24 @@ class DoctorOutputTests(unittest.TestCase):
             path = Path(tmp) / "settings.json"
             path.write_text(json.dumps(config), encoding="utf-8")
             args = mock.Mock(replay_hooks=False, settings=str(path))
-            failure = LocalError("relay_unavailable")
+            if folders_reply is None:
+                connect = mock.patch(
+                    "memoryking.relay_client.connect", side_effect=LocalError("relay_unavailable")
+                )
+                with connect, contextlib.redirect_stdout(out):
+                    hook_check.doctor(args)
+                return out.getvalue()
+            done = mock.Mock(returncode=0, stdout=b"")
             with (
-                mock.patch("memoryking.relay_client.connect", side_effect=failure),
+                mock.patch("memoryking.relay_client.connect", return_value=(mock.Mock(), "c")),
+                mock.patch.object(setup_windows, "on_store_side", return_value=[]),
+                mock.patch.object(setup_windows, "quiet", return_value=done),
+                mock.patch("memoryking.folders.session_key", return_value="c:\\work\\demo"),
+                mock.patch("memoryking.folders.through_relay", return_value=folders_reply) as seen,
                 contextlib.redirect_stdout(out),
             ):
                 hook_check.doctor(args)
+            self.assertEqual(seen.call_args.args[1], "list")  # reads the record, writes nothing
         return out.getvalue()
 
     def test_the_after_turn_hook_is_listed_when_installed(self) -> None:
@@ -680,6 +716,13 @@ class DoctorOutputTests(unittest.TestCase):
         self.assertIn("a project per folder", text)
         self.assertNotIn("project ?", text)
         self.assertIn("project demo", self.run_doctor(list(hook_check.EVENTS), "demo"))
+
+    def test_doctor_names_this_folders_project_without_making_one(self) -> None:
+        kinds = list(hook_check.EVENTS)
+        known = {"items": [{"folder": "c:\\work\\demo", "project": "demo", "granted": True}]}
+        self.assertIn("this folder: project demo", self.run_doctor(kinds, None, known))
+        text = self.run_doctor(kinds, None, {"items": []})
+        self.assertIn("this folder: no project yet (made when a session opens it)", text)
 
 
 if __name__ == "__main__":
