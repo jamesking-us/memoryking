@@ -237,3 +237,31 @@ Passed. `setup codex --remove` reported that it restored the MCP bridge configur
 | 3 | Resume captured only the new turns; fresh session recovered codename and ending | Passed |
 | 4 | Isolation in both directions, cross-project date preference and folder mappings | Passed |
 | 5 | Remove setup, stop service, verify config and hooks, inventory Codex files, delete scratch and protect the real store | Passed |
+
+## 2026-12-05 20:16:17 UTC — Codex after-turn hook check
+
+WSL2, Codex CLI `0.174.0`. Four distinct live sessions (A–D). Used the Codex stdio app-server so threads stayed open between turns and each process could be controlled separately. Initialized a scratch HOME, scratch Git project and dedicated default MemoryKing profile; pointed Codex at its existing configuration for sign-in. All four runs disabled the MCP bridge per invocation. The observed turns made zero tool calls. Hook trust was supplied only as per-invocation hashes for the five reviewed setup entries. Codex warned that `bubblewrap` was not on PATH and said it would use its bundled copy. No turn failed.
+
+| Step | Result | Evidence |
+| --- | --- | --- |
+| 1. Install pinned commit | Passed | Recreated the prior Python 3.12 virtual-environment layout after its scratch cleanup. Installed main commit `b1acb7ac2389f7d56e5f978df228e4e975eb8168`. `memoryking --version` printed `memoryking 0.5.0`. |
+| 2. Setup and hook entries | Passed | Setup registered five command hooks. See entries below. |
+| 3. Hooks only | Passed | MCP registration disabled for all four sessions using a per-invocation override. No tool calls observed. |
+| 4. Session A, live counts | Passed | Read-only SQLite count while open: after turn 1, `codex-session` 1; after turn 2, `codex-session` 2. No other sources until close. Observation timestamps were 53 ms and 41 ms after the corresponding Stop started. Clean close added one `user-codex` record. |
+| 5. Session B, hard kill | Passed | Sent SIGKILL as soon as `turn/completed` arrived. Codex exited −9. Read-only count found one new `codex-session` record on the next poll, about 52 ms after the process exited. No session-end capture observed. |
+| 6. Session C, recall | Passed | Both the SessionStart and first UserPromptSubmit hook context contained both facts. The assistant answered both correctly with the bridge disabled. |
+| 7. Timing and next prompt | Passed | Stop runs for five distinct completed turn IDs took 70, 59, 58, 59 and 59 ms. The additional steered response ran another Stop in 60 ms. Codex reported synchronous hook execution. A prompt sent on the first Stop start was acknowledged with the active turn ID before the Stop completion notification. Its UserPromptSubmit hook started after Stop completed. Codex accepted the prompt during Stop and deferred processing until afterward. |
+| 8. Environment switch | Passed | With `MEMORYKING_TURN_HOOK=off`, the configured Stop command returned in 38 ms and the open session added zero records over 3 s. Clean close added one `codex-session` and one `user-codex` record, visible after about 103 ms. |
+| 9. Setup switch and restore | Passed | `setup codex --no-turn-hook` removed Stop and left every other hook entry unchanged. Plain setup restored the entire original hook document byte for byte. |
+
+Installed entries (all command hooks using `memoryking.hook_cli`, profile `default-agent`, host `codex`, and per-folder user-level scope):
+
+| Event | Hook command | Timeout |
+| --- | --- | --- |
+| SessionStart | `hook session-start` (matcher `startup\|resume\|compact`) | 30 s |
+| UserPromptSubmit | `hook prompt` | 5 s |
+| PreCompact | `hook pre-compact` | 30 s |
+| SessionEnd | `hook session-end` | 3 s |
+| Stop | `hook turn` | 5 s |
+
+After the re-enable check, removed the scratch registration and hooks with `setup codex --remove`. Scratch service stop returned `{"running": false, "stopped": true}`, the socket was gone and the scratch tree was deleted. The pre-test and final `config.toml` matched byte for byte (SHA-256 `fc72dc886878208b6d7a4dde9fd74f7ce687d6cf7e925167b66ae903e4a670eb`); `hooks.json` was absent before and after. Existing MemoryKing data was untouched. Codex retained its own session records. Only this board file was updated.
