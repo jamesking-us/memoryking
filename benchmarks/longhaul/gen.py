@@ -494,6 +494,31 @@ def timeline(rng: random.Random, n: int) -> list[datetime]:
 # ----------------------------------------------------------- history building
 
 
+def lengthen(rng: random.Random, session: Session, family: Family | None, blocks: int) -> Session:
+    """The same session inside a longer one: `blocks` more exchanges of plain work on the
+    session's own subject (a request, an opening reply, a tool result, a report, a closing and a
+    last reply, as `compose` writes them, with no statement of any fact), the original session's
+    turns at a random place among them. A real session is long; the generator's own are six turns
+    (about 400 characters), which the save hooks store as one record whatever their shape. This is
+    how a history of sessions that the hooks keep in several parts is made. The facts, their
+    places and their values are those of the original session, nothing else is stated, and the
+    default history (`blocks == 0`) is not touched."""
+    if blocks <= 0:
+        return session
+    topic = family.subject if family and rng.random() < 0.7 else rng.choice(GENERIC_TOPICS)
+    parts = [
+        compose(rng, session.id, session.scope, BASE, family, topic=topic).turns
+        for _ in range(blocks)
+    ]
+    at = rng.randint(0, blocks)
+    turns = (
+        [t for b in parts[:at] for t in b]
+        + list(session.turns)
+        + [t for b in parts[at:] for t in b]
+    )
+    return Session(session.id, session.scope, session.started, tuple(turns))
+
+
 @dataclass
 class Needle:
     project: str
@@ -560,6 +585,7 @@ def build_history(
     extra_projects: list[str],
     fams_by_project: dict[str, list[Family]],
     avoid: dict[tuple[str, str], set[str]] | None = None,
+    long_sessions: int = 0,
 ) -> tuple[list[Session], dict[str, list[str]]]:
     """All sessions of one group: the needle chains at random places in the first part of the
     time line, every other place a hard distractor. Returns (sessions, task -> needle ids)."""
@@ -588,6 +614,8 @@ def build_history(
     weights = [w for _, w in projects]
     sessions: list[Session] = []
     needle_ids: dict[str, list[str]] = {}
+    # a stream of its own, so that the default history is the same with or without the option
+    long_rng = rng_for(seed, track, size, group, "long")
     for i in range(size):
         sid = f"h{i:05d}"
         if i in slot_of_index:
@@ -607,6 +635,7 @@ def build_history(
                     avoid=avoid,
                 )
             )
+            sessions[-1] = lengthen(long_rng, sessions[-1], n.family, long_sessions)
             if n.task:
                 needle_ids.setdefault(n.task, []).append(sid)
             continue
@@ -627,6 +656,7 @@ def build_history(
                 avoid=avoid,
             )
         )
+        sessions[-1] = lengthen(long_rng, sessions[-1], family, long_sessions)
     return sessions, needle_ids
 
 
@@ -847,7 +877,7 @@ def needles_for(track: str, tasks: list[Task], seed: int) -> list[list[Needle]]:
     return chains
 
 
-def build(track: str, size: int, seed: int = 1) -> Suite:
+def build(track: str, size: int, seed: int = 1, long_sessions: int = 0) -> Suite:
     if track not in TRACKS:
         raise ValueError(f"unknown track {track!r}")
     if size not in SIZES and size < 20:
@@ -879,6 +909,7 @@ def build(track: str, size: int, seed: int = 1) -> Suite:
             extra,
             by_project,
             {(t.family, sl.name): {sl.current} for t in chunk for sl in t.slots},
+            long_sessions,
         )
         for t in chunk:
             t.needle_sessions = ids.get(t.id, [])

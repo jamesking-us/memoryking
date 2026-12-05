@@ -132,6 +132,49 @@ class TwoStepReaderTests(unittest.TestCase):
                 self.assertNotIn(task.oracle[path], query)
 
 
+class LongSessionTests(unittest.TestCase):
+    """`--long-sessions N`: the same history with every session longer by N exchanges of plain
+    work, so that the save hooks keep a session in several parts. The default is untouched."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.short = gen.build("T1", 20, 1)
+        cls.long = gen.build("T1", 20, 1, 6)
+
+    @staticmethod
+    def flat(suite):
+        return {s.id: s for g in suite.groups for s in g.sessions}
+
+    def test_the_default_history_is_the_same_with_the_option_at_zero(self):
+        self.assertEqual(self.short.digest(), gen.build("T1", 20, 1, 0).digest())
+
+    def test_every_session_holds_the_original_turns_in_order_and_is_longer(self):
+        short, long = self.flat(self.short), self.flat(self.long)
+        self.assertEqual(set(short), set(long))
+        for sid, old in short.items():
+            new = long[sid]
+            self.assertEqual((old.scope, old.started), (new.scope, new.started))
+            self.assertGreater(len(new.turns), len(old.turns) + 20)
+            texts = [t.text for t in new.turns]
+            want = [t.text for t in old.turns]
+            self.assertTrue(any(texts[i : i + len(want)] == want for i in range(len(texts))), sid)
+
+    def test_the_tasks_and_their_needle_sessions_are_the_same_and_the_filler_states_no_fact(self):
+        for a, b in zip(self.short.groups, self.long.groups, strict=True):
+            self.assertEqual([t.id for t in a.tasks], [t.id for t in b.tasks])
+            self.assertEqual(
+                [t.needle_sessions for t in a.tasks], [t.needle_sessions for t in b.tasks]
+            )
+        for group in self.long.groups:
+            sessions = {s.id: s for s in group.sessions}
+            for task in group.tasks:
+                for needle in hookprobe.needle_sentences(task, sessions):
+                    self.assertTrue(needle["sentences"], (task.id, needle["slot"]))
+
+    def test_the_same_options_give_the_same_history(self):
+        self.assertEqual(self.long.digest(), gen.build("T1", 20, 1, 6).digest())
+
+
 class SummaryTests(unittest.TestCase):
     def test_totals_count_needles_and_tasks_that_are_complete(self):
         def row(carried):
