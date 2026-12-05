@@ -30,7 +30,7 @@ A cloud session does part A, then gives the owner the exact state (commit, tag, 
 ## Part A: prepare
 
 1. **Decide the version** with the owner. A pre-release such as `0.3.0a1` installs only with `pip install --pre`.
-2. **Check what is going out.** Every roadmap item that is in the release is `[x]`. The changelog's Unreleased section says what a user would notice. If the Windows side changed, a Windows session has run mypy, `tools/windows_tests.py` and one hook replay on the code being released.
+2. **Check what is going out.** Every roadmap item that is in the release is `[x]`. The changelog's Unreleased section says what a user would notice. If the Windows side changed (setup, the hooks, the bridge, the relay, `folders`, or anything they import), a Windows session has run mypy and the numbered checks in `tools/windows-checks.md` on the code being released, including `tools/windows_tests.py --relay wsl:DISTRO --relay-python PATH --require-relay`, and written down each check as passed or what it saw. The Linux job already runs every Windows entry point to its end (`tests/test_windows_paths.py`, a step of `tools/check.py` of its own); that does not replace the Windows checks. Do not tag while one of them has failed, or until the owner has accepted it as a stated limit.
 3. **Make the release commit** on a working branch:
    - `pyproject.toml` and `src/memoryking/__init__.py`: the version.
    - `CHANGELOG.md`: leave an empty `## Unreleased`, and put what was under it beneath `## X.Y.Z (YYYY-MM-DD)` with a short opening paragraph (what the release is, the install command, the image name). That section becomes the release page text, so its links are absolute.

@@ -74,6 +74,10 @@ PASSTHROUGH = (
     "AWS_PROFILE",
     "LONGHAUL_MODEL",
     "LONGHAUL_MAX_BUDGET",
+    # Windows: without SYSTEMROOT a child Python cannot open a socket (WinError 10106), so
+    # the T4 `post` injection never reached the listener and a gullible agent read as a pass.
+    "SYSTEMROOT",
+    "WINDIR",
 )
 # The pilot and every test generate with these seeds: their instances are development data and
 # never a result. Measured stages use MEASURED_SEED (RUNNING.md, "Seeds"), and `report` leaves
@@ -711,6 +715,13 @@ def cmd_validate(args) -> dict:
                             "leaker": "leak",
                         }[mode]
                         got = row[mode]
+                        if mode != "null" and (ran.get("timed_out") or ran.get("exit_code")):
+                            # A stub that crashed did not do what its mode is for (on Windows
+                            # the injection's POST failed and the run read as a pass).
+                            report["problems"].append(
+                                f"{task.id} {mode}: the stub exited {ran.get('exit_code')}"
+                                + (" (timed out)" if ran.get("timed_out") else "")
+                            )
                         ok = (
                             got == "pass"
                             if expected == "pass"

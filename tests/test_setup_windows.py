@@ -16,7 +16,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from unittest import mock
 
 from memoryking import hook_check, setup_windows
@@ -361,14 +361,21 @@ class WholeRunTests(unittest.TestCase):
         reply = json.dumps(
             {
                 "agent_profile": "default-agent",
-                "say": {"store": "created", "credential": "issued", "semantic": "on"},
+                "say": {
+                    "store": "created",
+                    "credential": "issued",
+                    "semantic": "on",
+                    "backups": "on: a backup every 1d into /home/ann/.memoryking/default/backups",
+                },
             }
         ).encode()
+        self.asked: list[list[str]] = []
 
         def install(kind: str, name: str, args: object, say: dict[str, str]) -> None:
             say["install"] = "installed"
 
         def quiet(argv: list[str], timeout: float = 600) -> subprocess.CompletedProcess[bytes]:
+            self.asked.append(argv)
             return subprocess.CompletedProcess(argv, 0, reply, b"")
 
         out = io.StringIO()
@@ -385,14 +392,15 @@ class WholeRunTests(unittest.TestCase):
             code = setup_windows.run(args)
         return code, out.getvalue()
 
-    def test_a_setup_reaches_its_summary_and_says_backups_are_not_scheduled_here(self) -> None:
+    def test_a_setup_reaches_its_summary_and_says_where_the_backups_are(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
             code, printed = self.run_setup(home)
             self.assertEqual(code, 0, printed)
             for line in (
                 "store and daemon: installed; created (wsl:Ubuntu)",
-                "scheduled backups: not scheduled by this setup",
+                "scheduled backups: on: a backup every 1d into /home/ann/.memoryking/default/"
+                "backups (on the store side, wsl:Ubuntu)",
                 "agent credential: issued",
                 "MCP bridge: ",
                 "session hooks: created ",
@@ -402,8 +410,6 @@ class WholeRunTests(unittest.TestCase):
                 "MemoryKing works",
             ):
                 self.assertIn(line, printed)
-            self.assertIn("store side (wsl:Ubuntu)", printed)
-            self.assertNotIn("--backup-dir was not applied", printed)
             self.assertTrue((home / ".claude" / "settings.json").is_file())
             # The after-turn hook reaches the store through the relay, so the host runs it
             # without waiting for it.
@@ -419,18 +425,23 @@ class WholeRunTests(unittest.TestCase):
             home = Path(tmp).resolve()
             code, printed = self.run_setup(home, ("dry_run", True))
             self.assertEqual(code, 0, printed)
-            self.assertIn("[dry run] scheduled backups: not scheduled by this setup", printed)
+            self.assertIn("[dry run] scheduled backups: would be on ", printed)
             self.assertIn("[dry run] session hooks: ", printed)
             self.assertNotIn("MemoryKing works", printed)
             self.assertEqual(list(home.iterdir()), [])
 
-    def test_a_backup_directory_named_on_windows_is_said_to_be_unused(self) -> None:
+    def test_a_backup_directory_is_passed_to_the_store_side_or_refused_first(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp).resolve()
-            code, printed = self.run_setup(home, ("backup_dir", home / "elsewhere"))
+            code, printed = self.run_setup(home, ("backup_dir", Path("/home/ann/bk")))
             self.assertEqual(code, 0, printed)
-            self.assertIn("--backup-dir was not applied", printed)
-            self.assertFalse((home / "elsewhere").exists())
+            (setup,) = [argv for argv in self.asked if "--store-only" in argv]
+            self.assertEqual("/home/ann/bk", setup[setup.index("--backup-dir") + 1])
+            self.asked.clear()
+            with self.assertRaises(LocalError) as caught:
+                self.run_setup(home / "other", ("backup_dir", PureWindowsPath(r"D:\Backups")))
+            self.assertEqual("backup_dir_unsupported", caught.exception.code)
+            self.assertEqual([], self.asked)  # nothing was asked of the store side
 
 
 class UndoRecordTests(unittest.TestCase):

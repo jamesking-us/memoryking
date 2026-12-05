@@ -185,6 +185,36 @@ class StdioBridge:
                 outgoing.flush()
 
 
+def relayed_client(args: argparse.Namespace) -> Callable[[], LocalClient]:
+    """The client of a per-folder bridge whose store is behind a relay (Windows). The folder is
+    the session's (CLAUDE_PROJECT_DIR, else this process's directory), resolved here; the
+    relay, started on the first tool call as a local bridge resolves its folder then, finds or
+    makes the folder's project on the store side and names it in its handshake."""
+    from memoryking import folders
+
+    def client() -> LocalClient:
+        key = folders.session_key(os.environ.get("CLAUDE_PROJECT_DIR") or os.getcwd())
+        if not folders.is_windows_key(key):
+            raise LocalError("per_folder_unsupported")  # through a relay only from Windows
+        endpoint, credential = connect(
+            args.relay,
+            args.socket,
+            args.credential,
+            args.relay_python,
+            args.relay_profile,
+            folder=folders.encode_key(key),
+        )
+        try:
+            project = endpoint.folder_project()
+        except LocalError:
+            endpoint.close()
+            raise
+        bindings = session_bindings.resolve(args.binding, profile=args.store_profile)
+        return LocalClient(endpoint, credential, project, bindings=bindings)
+
+    return client
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", type=Path, help="Default: the store profile's socket")
@@ -244,6 +274,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         name = args.store_profile or os.environ.get("MEMORYKING_PROFILE")
+        if args.per_folder == bool(args.project):
+            raise LocalError("project_required" if not args.per_folder else "invalid_request")
+        if args.relay and args.per_folder:
+            # Windows, one project per folder: the relay starts on the first tool call, asked
+            # for this session's folder, and the store side finds or makes its project there.
+            StdioBridge(relayed_client(args), args.profile, args.allow_chat_review).serve(
+                sys.stdin.buffer, sys.stdout.buffer
+            )
+            return 0
         if args.relay:
             # One relay for the bridge's lifetime: its start-up is paid once. With
             # --relay-profile the store side finds its socket and credential itself.
@@ -265,12 +304,8 @@ def main(argv: list[str] | None = None) -> int:
             def restart() -> bool:
                 return bool(daemon.ensure(name)["started"])
 
-        if args.per_folder == bool(args.project):
-            raise LocalError("project_required" if not args.per_folder else "invalid_request")
         client: Any
         if args.per_folder:
-            if args.relay:
-                raise LocalError("per_folder_unsupported")
             from memoryking import folders
 
             record = folders.Folders.for_credential(args.socket, args.credential)

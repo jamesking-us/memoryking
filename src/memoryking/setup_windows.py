@@ -9,7 +9,10 @@ Windows runs the agent-side tools but not the store. One run:
    own home; container: the image given with `--image`, after checking its version);
 3. runs the ordinary setup there in `--store-only` mode, which creates the store under the
    existing owner-only rules (refusing a Windows drive or other foreign file system),
-   starts the daemon, issues the agent's limited credential and names its profile;
+   schedules backups as on POSIX, starts the daemon, issues the agent's limited credential
+   and names its profile; without `--project` it also records the folder setup ran in
+   (resolved here, `folders.session_key`) and makes and grants its project there, with the
+   owner credential of that side, as `folders` does for every later folder;
 4. writes Claude Code's hooks and MCP bridge here, reaching the store through
    `memoryking relay --profile AGENT_PROFILE`: no store-side path, credential or secret is
    written on this side, and the hook strings read the same in Git Bash and PowerShell;
@@ -19,7 +22,8 @@ Windows runs the agent-side tools but not the store. One run:
 `--dry-run` prints every change and makes none; a second run changes nothing it does not
 need to; `--remove` puts Claude Code's files back byte for byte from the undo record in
 `%LOCALAPPDATA%\\MemoryKing\\setup` (or, where a file changed since, takes out only this
-setup's entries) and keeps the store, which it says how to remove.
+setup's entries), deletes the save hooks' cursor files it knows by name, and keeps the store
+side, which it says how to remove.
 """
 
 from __future__ import annotations
@@ -32,10 +36,18 @@ import re
 import subprocess
 import sys
 import time
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import Any
 
-from memoryking import __version__, host_hooks, semantic, setup_host
+from memoryking import (
+    __version__,
+    folders,
+    hook_cursor,
+    host_hooks,
+    relay_client,
+    semantic,
+    setup_host,
+)
 from memoryking.adapters import platform_support
 from memoryking.domain.local import LocalError
 from memoryking.relay_client import NAME, WSL_PYTHON
@@ -65,7 +77,14 @@ same() { [ -x "$py" ] && "$py" -c 'import sys, memoryking; sys.exit(memoryking._
 build() { [ -z "$built" ] || [ "$(cat "$dir/wheel.sha256" 2>/dev/null)" = "$built" ]; }
 if same && build && "$py" -c 'import onnxruntime, numpy, tokenizers' 2>/dev/null \\
    && { [ "$tok" = 0 ] || "$py" -c 'import tiktoken' 2>/dev/null; }; then
-  echo '{"installed":"already"}'; exit 0
+  # Where the installed build came from: pip records a direct URL (PEP 610) for a local
+  # wheel or checkout, and none for the package index.
+  if "$py" -c 'import sys, importlib.metadata as m; sys.exit(m.distribution("memoryking").read_text("direct_url.json") is None)' 2>/dev/null; then
+    echo '{"installed":"already","from":"local"}'
+  else
+    echo '{"installed":"already","from":"index"}'
+  fi
+  exit 0
 fi
 base=""
 for c in python3.13 python3.12 "$HOME/.local/bin/python3.13" "$HOME/.local/bin/python3.12" python3; do
@@ -157,11 +176,7 @@ def choose(wanted: str | None) -> tuple[str, str, list[str]]:
 
 def on_store_side(kind: str, name: str, *args: str) -> list[str]:
     """MemoryKing's Python on the store side, run with `args`, never through a shell here."""
-    if kind == "docker":
-        return ["docker", "exec", "-i", name, "python", *args]
-    return ["wsl.exe", "-d", name, "--exec", "/bin/sh", "-c", f'exec "{WSL_PYTHON}" "$@"', "sh"] + [
-        *args
-    ]
+    return relay_client.store_argv(f"{kind}:{name}", None, *args)
 
 
 def last_json(done: subprocess.CompletedProcess[bytes]) -> dict[str, Any]:
@@ -209,9 +224,11 @@ def install(kind: str, name: str, args: Any, say: dict[str, str]) -> None:
                 )
             source = str(args.wheel.resolve())
             built = hashlib.sha256(args.wheel.read_bytes()).hexdigest()
+        where = f"MemoryKing {__version__} in {name} at {WSL_PYTHON.rsplit('/bin/', 1)[0]}" + (
+            " with the tokenizers extra" if tokenizers else ""
+        )
         what = (
-            f"MemoryKing {__version__} in {name} at {WSL_PYTHON.rsplit('/bin/', 1)[0]}"
-            + (" with the tokenizers extra" if tokenizers else "")
+            where
             + (f" from {args.wheel.name}" if args.wheel else " from the package index")
             + ", its dependencies hash-checked from the locks this version ships"
         )
@@ -229,7 +246,15 @@ def install(kind: str, name: str, args: Any, say: dict[str, str]) -> None:
         if "error" in result:
             raise LocalError(str(result["error"]), detail={"backend": f"wsl:{name}"})
         if result.get("installed") == "already":
-            say["install"] = "already installed: " + what
+            # What is there may be a local build of this version, kept as it is: say so,
+            # never "from the package index" for a build that did not come from it.
+            if args.wheel is not None:
+                origin = f", the same build as {args.wheel.name}"
+            elif result.get("from") == "local":
+                origin = ", a local build (not from the package index), kept as it is"
+            else:
+                origin = ", from the package index"
+            say["install"] = "already installed: " + where + origin
             return
         say["install"] = what
         # A daemon started before this install still runs the code it loaded, even from a
@@ -289,13 +314,76 @@ def install(kind: str, name: str, args: Any, say: dict[str, str]) -> None:
     say["install"] = "started " + what + " (restarts with Docker Desktop)"
 
 
-def store(kind: str, name: str, args: Any, say: dict[str, str]) -> str:
-    """Run the ordinary setup on the store side in --store-only mode; the agent profile."""
+def store_backup_dir(kind: str, args: Any) -> str | None:
+    """`--backup-dir` as the store side spells it, or None when it was not given. It names a
+    directory there: an absolute Linux path, and with Docker one inside a volume, because
+    anything else in a container goes with the container (`docker rm`)."""
+    if getattr(args, "backup_dir", None) is None or getattr(args, "no_backups", False):
+        return None
+    path = PurePath(args.backup_dir).as_posix()
+    if not path.startswith("/") or path.startswith("//"):
+        raise LocalError("backup_dir_unsupported", detail={"path": str(args.backup_dir)})
+    if kind == "docker" and not any(
+        path.startswith(target + "/") for volume, target in VOLUMES if target != "/control"
+    ):
+        raise LocalError("backup_dir_unsupported", detail={"path": path})
+    return path
+
+
+def backups_line(kind: str, name: str, args: Any, said: str | None) -> str:
+    """The summary's line about scheduled backups, which the store side's own setup made
+    (`said`, its own words, or None in a dry run) and where they are."""
+    spec = f"{kind}:{name}"
+    if said is None:  # a dry run asks the store side nothing
+        if getattr(args, "no_backups", False):
+            return f"would be off on the store side ({spec}) (--no-backups)"
+        where = store_backup_dir(kind, args) or (
+            f"{CONTAINER_DATA}/backups"
+            if kind == "docker"
+            else (
+                f"{PurePath(args.data_dir).as_posix()}/backups"
+                if args.data_dir is not None
+                else f"~/.memoryking/{args.profile or 'default'}/backups"
+            )
+        )
+        said = (
+            f"would be on (a profile there that already has a schedule keeps it): a backup "
+            f"every {setup_host.BACKUP_EVERY} into {where}, the newest "
+            f"{setup_host.BACKUP_KEEP} kept"
+        )
+    line = f"{said} (on the store side, {spec})"
+    if kind == "docker" and not getattr(args, "no_backups", False):
+        line += (
+            f"; they are inside the container's volumes, so removing the container keeps them "
+            f"but removing the volumes, or Docker Desktop's disk, loses them with the store: "
+            f"copy them out with `docker cp {name}:{CONTAINER_DATA}/backups .`"
+        )
+    elif kind == "wsl" and not getattr(args, "no_backups", False):
+        line += (
+            "; they are on the distro's virtual disk with the store, so unregistering the "
+            "distro, or losing the Windows disk that holds it, loses them too: for a copy "
+            f"elsewhere, copy the backup directory out (`wsl -d {name} -- cp -r BACKUP_DIR "
+            "/mnt/d/...`)"
+        )
+    return line
+
+
+def store(
+    kind: str, name: str, args: Any, say: dict[str, str], key: str | None = None
+) -> tuple[str, str | None]:
+    """Run the ordinary setup on the store side in --store-only mode; the agent profile.
+
+    `key`, for a setup without `--project`, is the Windows key of the folder setup ran in:
+    the store side records it and makes and grants its project, as setup does on POSIX."""
     command = ["-m", "memoryking"]
     if args.profile:
         command += ["--profile", args.profile]
-    command += ["setup", "claude-code", "--project", args.project, "--store-only"]
-    command += ["--principal", args.principal]
+    command += ["setup", "claude-code"]
+    if key is None:
+        command += ["--project", args.project]
+    else:
+        command += ["--windows-folder", folders.encode_key(key)]
+    command += ["--store-only", "--principal", args.principal]
     if kind == "docker":
         command += ["--data-dir", CONTAINER_DATA]
     elif args.data_dir is not None:
@@ -304,19 +392,30 @@ def store(kind: str, name: str, args: Any, say: dict[str, str]) -> str:
         command += ["--expires", args.expires]
     if args.no_semantic:
         command += ["--no-semantic"]
+    if getattr(args, "no_backups", False):
+        command += ["--no-backups"]
+    backup_dir = store_backup_dir(kind, args)
+    if backup_dir is not None:
+        command += ["--backup-dir", backup_dir]
     if args.dry_run:
         say["store"] = (
             f"would create or reuse the store on the store side ({kind}:{name}), start its "
             "daemon and issue the agent credential"
         )
         say["credential"] = "issued on the store side; it never leaves it except through the relay"
+        if key is not None:
+            say["credential"] += (
+                f", granted on a project of its own for each folder when it is first opened "
+                f"({key} first), by the owner credential on the store side"
+            )
+        say["backups"] = backups_line(kind, name, args, None)
         say["semantic"] = (
             "skipped (--no-semantic): the store side keeps keyword search"
             if args.no_semantic
             else "the store side would download, verify and enable the local model if it has "
             "none. " + semantic.consent()
         )
-        return (args.profile or "default") + "-agent"
+        return (args.profile or "default") + "-agent", args.project
     if not args.no_semantic:
         # The store side prints this too, but its output is captured here: say it first.
         print(
@@ -337,7 +436,9 @@ def store(kind: str, name: str, args: Any, say: dict[str, str]) -> str:
     say["semantic"] = say["semantic"].replace(
         "`memoryking semantic enable` retries", "running this same setup command again retries"
     )
-    return str(result["agent_profile"])
+    say["backups"] = backups_line(kind, name, args, str(said.get("backups", "not reported")))
+    project = result.get("project", args.project)
+    return str(result["agent_profile"]), None if project is None else str(project)
 
 
 # The first Claude Code seen on Windows to run a hook's `command` with its `args` and no
@@ -508,51 +609,73 @@ def check(spec: str, agent: str, project: str) -> str:
     return f"MemoryKing works: {spec}, project {project}, version {__version__} on both sides"
 
 
-def backups_line(spec: str, args: Any) -> str:
-    """The summary's line about scheduled backups. The store and its daemon are on the store
-    side, whose setup (`--store-only`) keeps the profile's settings as they are, so this
-    setup schedules none and says so."""
-    line = (
-        f"not scheduled by this setup: the store is on the store side ({spec}), and backups "
-        "are scheduled there, in its profile or with `serve --backup-dir` (deployment guide, "
-        "Backup and recovery)"
-    )
-    if getattr(args, "backup_dir", None) is not None:
-        line += "; --backup-dir was not applied"
-    return line
+CURSOR_NAME = re.compile(r"(?:[0-9a-f]{32}\.(?:json|lock)|\.[0-9a-f]{32}\.\d+\.tmp)")
+
+
+def clear_cursors(dry: bool) -> list[str]:
+    """Remove the hook cursors the save hooks keep on this side (`hook_cursor`, in
+    `%LOCALAPPDATA%\\MemoryKing\\hook-cursors`): only files named as a cursor, its lock or
+    its temporary file are, and the directories only when that leaves them empty."""
+    where = hook_cursor.directory(None)
+    if where is None or not where.is_dir():
+        return []
+    ours = [entry for entry in where.iterdir() if CURSOR_NAME.fullmatch(entry.name)]
+    others = [entry for entry in where.iterdir() if entry not in ours]
+    if not dry:
+        for entry in ours:
+            if entry.is_file() and not entry.is_symlink():
+                entry.unlink(missing_ok=True)
+    done = [
+        f"hook cursors {'would be ' if dry else ''}removed: {len(ours)} file(s) in {where}"
+        + (f"; {len(others)} other file(s) there kept" if others else "")
+    ]
+    if not dry and not others:
+        for directory in (where, where.parent / "setup", where.parent):
+            try:
+                directory.rmdir()  # only when empty
+            except OSError:
+                pass
+    return done
 
 
 def run(args: Any) -> int:
     if args.host != "claude-code":
         raise LocalError("host_unsupported")
-    if args.project is None:
-        raise LocalError("per_folder_unsupported")  # the record of folders needs the local store
     home = Path.home()
     cwd = (args.cwd or Path.cwd()).resolve()
     files = WindowsRecord(args.dry_run)
     if args.remove:
+        prefix = "[dry run] " if args.dry_run else ""
         for line in files.restore_environment():
-            print(("[dry run] " if args.dry_run else "") + "user environment: " + line)
+            print(prefix + "user environment: " + line)
         code = setup_host.remove(args, files, home, cwd)
+        for line in clear_cursors(args.dry_run):
+            print(prefix + line)
         print(
-            "The store side is kept as well. To remove it: in WSL2, "
+            "The store side is kept as well, with its folder record, its scheduled backups "
+            "and the backups made. To remove it: in WSL2, "
             "`~/.local/share/memoryking/venv/bin/memoryking --profile default stop` there and "
             "delete ~/.memoryking and ~/.local/share/memoryking; "
             f"with Docker, `docker rm -f {CONTAINER}` and `docker volume rm "
             + " ".join(v for v, _ in VOLUMES)
-            + "` (this deletes the memory)."
+            + "` (this deletes the memory and the backups beside it)."
         )
         return code
     kind, name, seen = choose(args.backend)
     spec = f"{kind}:{name}"
+    # Without --project each folder is its own project: this one's key, resolved here.
+    key = folders.session_key(cwd) if args.project is None else None
+    if key is not None and not folders.is_windows_key(key):
+        raise LocalError("per_folder_unsupported")
+    store_backup_dir(kind, args)  # a backup directory the store side cannot use stops here
     say: dict[str, str] = {"semantic": "not changed on the store side"}
     print("found: " + ("; ".join(seen) if seen else "nothing") + f"; using {spec}")
     install(kind, name, args, say)
-    agent = store(kind, name, args, say)
-    say["backups"] = backups_line(spec, args)
+    agent, project = store(kind, name, args, say, key)
     python = platform_support.shell_program_path(sys.executable)
     relay = ["--relay", spec, "--relay-profile", agent]
-    command = [sys.executable, "-m", "memoryking", "mcp", *relay, "--project", args.project]
+    command = [sys.executable, "-m", "memoryking", "mcp", *relay]
+    command += ["--project", args.project] if args.project else ["--per-folder"]
     command += ["--profile", "lean"]
     for pair in args.binding:
         command += ["--binding", pair]
@@ -620,5 +743,5 @@ def run(args: Any) -> int:
     files.save()
     setup_host.summary(args, {**say, "store": f"{say['install']}; {say['store']}"}, printed, files)
     if not args.dry_run:
-        print(check(spec, agent, args.project))
+        print(check(spec, agent, str(project or args.project)))
     return 0

@@ -10,7 +10,10 @@ token read from `--credential`, after the same owner and mode check the client m
 when a credential file is named, so the token stays in a file on this side and reaches
 the other side only through the pipe. It then reads one request line at a time, opens a
 new connection to the daemon for it exactly as a local client does, and writes back the
-daemon's one reply line. It never parses or changes a request or a reply, so framing,
+daemon's one reply line. With `--folder` (a Windows session's folder, per-folder setup) it
+first finds or makes that folder's project on this side, exactly as a local hook does
+(`folders.relayed`: this side's record, lock and owner credential, which never leave it),
+and names the project, or the refusal, in the handshake. It never parses or changes a request or a reply, so framing,
 the size limit and `service_busy` reach the client as the daemon sent them. A request
 line longer than the daemon accepts is forwarded only up to the daemon's limit, which the
 daemon refuses as it would on the socket; the rest of that line is discarded.
@@ -65,13 +68,15 @@ def extras() -> list[str]:
     return ["tokenizers"] if importlib.util.find_spec("tiktoken") is not None else []
 
 
-def handshake(credential: Path | None) -> bytes:
+def handshake(credential: Path | None, folder: dict[str, str] | None = None) -> bytes:
     body: dict[str, object] = {"relay": PROTOCOL, "version": __version__, "extras": extras()}
     if credential is not None:
         from memoryking.adapters.local_files import private_file
 
         private_file(credential)
         body["credential"] = credential.read_text(encoding="utf-8").strip()
+    if folder is not None:
+        body["folder"] = folder
     return _line(body)
 
 
@@ -106,13 +111,15 @@ def serve(
     stdin: BinaryIO,
     stdout: BinaryIO,
     restart: Callable[[], object] | None = None,
+    folder: dict[str, str] | None = None,
 ) -> int:
     """Relay until stdin ends. `restart`, when given, starts the daemon again if it is gone:
-    a request that found no daemon never left, so sending it once more is safe."""
+    a request that found no daemon never left, so sending it once more is safe. `folder` is
+    what `folders.relayed` found for the folder the relay was asked about."""
     require_local_store()
     if socket_path.exists() or socket_path.is_symlink():
         check_socket(socket_path)
-    stdout.write(handshake(credential))
+    stdout.write(handshake(credential, folder))
     stdout.flush()
     while True:
         line = stdin.readline(REQUEST_LIMIT + 1)
@@ -150,6 +157,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--config", type=Path, help="Profiles file; default ~/.memoryking/config.toml"
     )
+    parser.add_argument(
+        "--folder",
+        help="A Windows session's folder (its encoded key): find or make its project here, "
+        "under this side's folder record and owner credential, and name it in the handshake",
+    )
+    parser.add_argument(
+        "--folder-seconds",
+        type=float,
+        default=10.0,
+        help="How long --folder may wait for another process making the same project",
+    )
     args = parser.parse_args(argv)
     try:
         restart = None
@@ -166,7 +184,14 @@ def main(argv: list[str] | None = None) -> int:
             restart()
         if args.socket is None:
             raise LocalError("socket_required")
-        return serve(args.socket, args.credential, sys.stdin.buffer, sys.stdout.buffer, restart)
+        folder = None
+        if args.folder is not None:
+            from memoryking import folders
+
+            folder = folders.relayed(args.socket, args.credential, args.folder, args.folder_seconds)
+        return serve(
+            args.socket, args.credential, sys.stdin.buffer, sys.stdout.buffer, restart, folder
+        )
     except LocalError as exc:
         sys.stdout.buffer.write(_refusal(exc.code))
         sys.stdout.buffer.flush()

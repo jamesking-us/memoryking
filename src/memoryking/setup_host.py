@@ -289,14 +289,12 @@ def ensure_store(
 ) -> tuple[dict[str, Any], bool]:
     """The profile's resolved settings, creating store and profile when `name` is new."""
     known = profiles.load(config)
-    store_only = getattr(args, "store_only", False)  # the Windows store side keeps its settings
     if name in known:
         profile = profiles.resolve(name, config)
         wanted = {**known[name], "autostart": True}
         if args.dashboard_port is not None:
             wanted["dashboard_port"] = args.dashboard_port
-        if not store_only:
-            say["backups"] = apply_backups(wanted, args, home, name, known[name])
+        say["backups"] = apply_backups(wanted, args, home, name, known[name])
         say["store"] = f"existing profile {name} at {profile['store']}"
         if wanted != known[name]:
             if not args.dry_run:
@@ -314,8 +312,7 @@ def ensure_store(
     values: dict[str, Any] = {"store": str(store), "control": str(control), "autostart": True}
     if args.dashboard_port is not None:
         values["dashboard_port"] = args.dashboard_port
-    if not store_only:
-        say["backups"] = apply_backups(values, args, home, name, None)
+    say["backups"] = apply_backups(values, args, home, name, None)
     if not args.dry_run:
         LocalStore.initialize(store, control)
         profiles.save(name, values, config)
@@ -388,7 +385,7 @@ def ensure_credential(
 
 
 def ensure_folder(
-    profile: dict[str, Any], args: Any, path: Path, folder: Path, say: dict[str, str]
+    profile: dict[str, Any], args: Any, path: Path, folder: Path | str, say: dict[str, str]
 ) -> str:
     """Per-folder setup: record when the agent's access ends, then connect this folder first
     (the owner's grant of the agent on its project, as for every later folder). Returns the
@@ -462,6 +459,15 @@ def run(args: Any) -> int:
     store_only = getattr(args, "store_only", False)
     if store_only:
         refuse_foreign_filesystem(args.data_dir or home / ".memoryking" / name)
+        if args.backup_dir is not None and not getattr(args, "no_backups", False):
+            # A Windows user's natural choice, /mnt/d/..., keeps no owner-only modes: the
+            # daemon would refuse it at its first backup; say so now instead.
+            try:
+                refuse_foreign_filesystem(args.backup_dir)
+            except LocalError:
+                raise LocalError(
+                    "backup_dir_unsupported", detail={"path": str(args.backup_dir)}
+                ) from None
     before = profiles.load(config).get(name, {})
     profile, created = ensure_store(name, args, home, config, say)
     control = Path(profile["control"])
@@ -483,14 +489,10 @@ def run(args: Any) -> int:
     if args.dry_run:
         say["store"] = store_line + ("; would start the daemon" if created else "")
     else:
-        if (
-            not created
-            and not store_only
-            and any(profile.get(f) != before.get(f) for f in BACKUP_FIELDS)
-        ):
+        if not created and any(profile.get(f) != before.get(f) for f in BACKUP_FIELDS):
             daemon.stop(profile)  # a running daemon reads the schedule when it starts
         started = daemon.ensure(name, config)
-        if "backup_dir" in profile and not store_only:
+        if "backup_dir" in profile:
             made = wait_first_backup(Path(profile["backup_dir"]))
             say["backups"] += (
                 " The first backup is made."
@@ -510,9 +512,14 @@ def run(args: Any) -> int:
     per_folder = args.project is None
     project = args.project
     if per_folder:
+        folder: Path | str
         if store_only:
-            raise LocalError("per_folder_unsupported")
-        folder = folders.repository_root(cwd)
+            # A Windows setup: the folder it ran in, resolved there, as its key (encoded).
+            if not getattr(args, "windows_folder", None):
+                raise LocalError("per_folder_unsupported")
+            folder = folders.decode_key(args.windows_folder)
+        else:
+            folder = folders.repository_root(cwd)
         if args.dry_run:
             say["credential"] = (
                 f"would issue {credential.name}: {', '.join(NEEDED)}, granted on a project of "
@@ -526,7 +533,10 @@ def run(args: Any) -> int:
         # The store side of a Windows setup: the host is configured on the Windows side,
         # which reaches this store through `memoryking relay --profile AGENT_PROFILE`.
         guarded_semantic(name, args, profile, say, project)
-        print(json.dumps({"agent_profile": agent_profile, "store": profile["store"], "say": say}))
+        reply = {"agent_profile": agent_profile, "store": profile["store"], "say": say}
+        if per_folder:
+            reply["project"] = project
+        print(json.dumps(reply))
         return 0
     command = bridge_command(
         agent_profile, args.project, args.binding, getattr(args, "scope", "user") == "project"
