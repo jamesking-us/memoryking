@@ -52,6 +52,10 @@ class WordingTests(unittest.TestCase):
         ):
             self.assertEqual(bd.rule(question), "counts", question)
 
+    def test_a_total_of_days_is_a_count_and_the_days_between_two_events_are_dates(self):
+        self.assertEqual(bd.rule("How many days did I spend rowing in total?"), "counts")
+        self.assertEqual(bd.rule("How many days passed between the storm and the repair?"), "dates")
+
     def test_other_questions_get_no_section(self):
         for question in (
             "What is the name of my boat?",

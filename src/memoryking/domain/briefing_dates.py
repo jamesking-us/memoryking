@@ -16,8 +16,9 @@ The wording rule (the question alone, case ignored):
   between dates (`how long is the drive`, `how many hours`) are not.
 * `counts`: the question asks for a count or a total (`domain.breadth.wants_breadth`).
 
-A question that matches both is a `dates` question: "how many days between" is arithmetic over
-two dates, which `wants_breadth` also leaves out.
+A question that matches both is a `counts` question ("how many days did I spend ... in total"
+asks for a total over records): "how many days between" is arithmetic over two dates, which
+`wants_breadth` leaves out, so it is a `dates` question.
 
 The section states no answer and quotes nothing but the question's own words. It holds at most
 `CEILING` characters and is left out when it would hold nothing to set out.
@@ -71,10 +72,10 @@ ASKING = frozenset(
 
 def rule(query: str) -> str | None:
     """`dates`, `counts` or None: which section the wording of the question asks for."""
-    if DATES.search(query):
-        return "dates"
     if wants_breadth(query):
         return "counts"
+    if DATES.search(query):
+        return "dates"
     return None
 
 
