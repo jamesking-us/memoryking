@@ -379,6 +379,13 @@
                           "off"
                         ]
                       },
+                      "dates_and_counts": {
+                        "enum": [
+                          "on",
+                          "off"
+                        ],
+                        "description": "off (default): a text briefing holds the records only. on: a text briefing without top_k, for a question whose wording asks for order, a date or a count, ends with a short section of dates and counts built from the records it shows (at most 1,200 characters, counted in the budget). Not offered to MCP tools."
+                      },
                       "time_range": {
                         "type": "object",
                         "additionalProperties": false,

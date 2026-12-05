@@ -5,6 +5,7 @@ import json
 import re
 import unittest
 from datetime import datetime, timezone
+from pathlib import Path
 
 import test_knowledge as knowledge
 import test_postgres_parity as pg
@@ -64,6 +65,37 @@ class WordingTests(unittest.TestCase):
             "",
         ):
             self.assertIsNone(bd.rule(question), question)
+
+
+class RequestFieldTests(unittest.TestCase):
+    def test_the_field_is_in_the_request_contract_and_in_no_tool_schema_a_model_reads(self):
+        contracts = Path(__file__).resolve().parents[1] / "contracts"
+        self.assertIn("dates_and_counts", (contracts / "retrieval-v1.schema.json").read_text())
+        for name in (
+            "retrieval.mcp.json",
+            "stdio.tools.json",
+            "stdio.tools.lean.json",
+        ):
+            self.assertNotIn("dates_and_counts", (contracts / name).read_text(), name)
+
+    def test_the_hook_client_asks_only_when_told_to(self):
+        from memoryking import hooks
+
+        sent = []
+        ask = hooks.request
+        hooks.request = lambda sock, token, op, body: (
+            sent.append(body) or {"incarnation": "i", "text": ""}
+        )
+        connection = hooks.connection
+        hooks.connection = lambda **w: ("s", "t", "p")
+        try:
+            hooks.recall("q")
+            hooks.recall("q", dates=True)
+        finally:
+            hooks.request, hooks.connection = ask, connection
+        args = [b["command"]["args"] for b in sent if "command" in b]
+        self.assertNotIn("dates_and_counts", args[0])
+        self.assertEqual(args[1]["dates_and_counts"], "on")
 
 
 class DatesTests(unittest.TestCase):
@@ -166,11 +198,46 @@ class SectionCases(LexicalCases):
         self.capture("c", "The boat needs paint before the island trip.", observed=at(2024, 4, 1))
 
     def text(self, query, **extra):
+        """A text briefing with the section asked for (it is off unless asked)."""
+        extra.setdefault("dates_and_counts", "on")
         return self.brief(query, format="text", **extra)["text"]
+
+    def test_by_default_a_briefing_has_no_section_and_is_what_it_was_before(self):
+        self.fill()
+        for query in (
+            "Which came first, the island trip or the paint?",
+            "How many islands did I visit?",
+        ):
+            plain = self.brief(query, format="text")
+            self.assertNotIn("## Dates and gaps", plain["text"])
+            self.assertNotIn("## Sessions that mention it", plain["text"])
+            self.assertNotIn("dates_and_counts", self.receipt(plain))
+            off = self.brief(query, format="text", dates_and_counts="off")
+            self.assertEqual(
+                re.sub(r"rcpt_[0-9a-f]+", "", off["text"]),
+                re.sub(r"rcpt_[0-9a-f]+", "", plain["text"]),
+            )
+            asked = self.brief(query, format="text", dates_and_counts="on")
+            self.assertIn("dates_and_counts", self.receipt(asked))
+            # what asking adds is the section and nothing else: the records, their order and
+            # their quotes are the same (this store holds three short records)
+            block = re.search(
+                r"\n## (Dates and gaps|Sessions that mention it)[^\n]*\n.*?(?=\n## )",
+                asked["text"],
+                re.S,
+            )
+            self.assertTrue(block)
+            strip = lambda t: re.sub(r"(rcpt_[0-9a-f]+|\d+ tokens)", "", t)  # noqa: E731
+            without = asked["text"].replace(block.group(0) + "\n", "\n", 1)
+            self.assertEqual(strip(without).replace("\n\n\n", "\n\n"), strip(plain["text"]))
 
     def test_a_dates_question_adds_one_section_and_the_receipt_says_so(self):
         self.fill()
-        packet = self.brief("Which came first, the island trip or the paint?", format="text")
+        packet = self.brief(
+            "Which came first, the island trip or the paint?",
+            format="text",
+            dates_and_counts="on",
+        )
         text = packet["text"]
         self.assertEqual(text.count("## Dates and gaps"), 1)
         self.assertLess(text.index("## Unreviewed observations"), text.index("## Dates and gaps"))
@@ -199,7 +266,7 @@ class SectionCases(LexicalCases):
     def test_the_section_is_counted_in_the_budget_and_the_briefing_replays(self):
         self.fill()
         query = "Which came first, the island trip or the paint?"
-        packet = self.brief(query, format="text", max_output_tokens=900)
+        packet = self.brief(query, format="text", max_output_tokens=900, dates_and_counts="on")
         self.assertLessEqual(packet["usage"]["output_tokens"], 900)
         output = []
         Retrieval(self.store).execute(

@@ -22,6 +22,7 @@ export interface Brief {
   as_of_ms?: number;
   salience?: "on" | "off";
   rerank?: "on" | "off";
+  dates_and_counts?: "on" | "off";
   time_range?: Record<string, unknown>;
 }
 

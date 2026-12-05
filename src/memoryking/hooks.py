@@ -220,9 +220,12 @@ def recall(
     offset: int | None = None,
     match: str | None = None,
     file: str | None = None,
+    dates: bool = False,
     **where: Any,
 ) -> dict[str, Any]:
     """A briefing through the socket, as cited Markdown by default; `as_of` in Unix ms.
+
+    `dates` asks a text briefing for its section of dates and counts, which is off by default.
 
     `limit` caps the items (default: as many distinct items as fit `budget`, up to 32) and
     `min_score_ppm` leaves out guidance that matches the query less well than that. `offset`
@@ -268,6 +271,8 @@ def recall(
         args["match"] = match
     if file:
         args["file"] = file
+    if dates:
+        args["dates_and_counts"] = "on"
     command = {
         "version": 1,
         "incarnation": context["incarnation"],
