@@ -75,6 +75,18 @@ class EmbeddingLoop:
             ).fetchall()
         return [row[0] for row in rows]
 
+    def has_work(self, project: str) -> bool:
+        """Whether a claim for the project could find anything, asked of the store itself with
+        plain reads (`Embeddings.has_work`, by the claim's own rules). An idle store is then
+        left alone: a claim request that finds nothing still costs a receipt, a lease
+        renewal and an anchor write, every interval, for as long as the daemon runs."""
+        from memoryking.adapters.embedding_store import Embeddings
+
+        with self.store.lock:
+            return Embeddings(self.store).has_work(
+                project, self.provider.fingerprint, self.store.clock.utc_ms()
+            )
+
     def enable_new_projects(self) -> None:
         """Create the missing partitions, at most once a minute and never above the limit."""
         with self.enable_lock:
@@ -125,6 +137,8 @@ class EmbeddingLoop:
         done = 0
         self.enable_new_projects()
         for project in self.projects():
+            if not self.has_work(project):
+                continue
             try:
                 client = self.client(project)
                 while done < self.batch and not self.stopping.is_set():

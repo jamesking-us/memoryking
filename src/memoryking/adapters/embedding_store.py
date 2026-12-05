@@ -31,6 +31,23 @@ OPENING_BYTES = 16384  # the most of a record that one input holds
 INPUT_BYTES = 131072  # the most text one model call holds (`domain.embeddings.validate_inputs`)
 LEASE_LIMIT = 4  # live job leases one tenant may hold when claiming one job at a time
 BATCH_LEASE_LIMIT = 64  # ... and when claiming in batches
+# What may be claimed, written once: `claim_one`, `claim_passage` and `claim_revision` hand out
+# work by these predicates, and `Embeddings.has_work` asks the same ones whether a claim could
+# find anything, so the indexing loop can leave an idle store alone without a second copy of
+# the rule.
+JOB_CLAIMABLE = (
+    "j.attempts<5 AND ((j.state='pending' AND j.available<=?) OR "
+    "(j.state='leased' AND j.lease_until<=?))"
+)
+PASSAGE_NEXT = (
+    "FROM embedding_vectors v WHERE v.tenant=? AND v.project=? AND v.fingerprint=? AND v.generation=? AND v.kind='observation' AND v.truncated=1 "
+    "AND NOT EXISTS(SELECT 1 FROM embedding_vectors n WHERE n.tenant=v.tenant AND n.project=v.project AND n.fingerprint=v.fingerprint AND n.generation=v.generation AND n.kind=v.kind AND n.subject=v.subject AND n.part=v.part+1) "
+)
+REVISION_UNEMBEDDED = (
+    "FROM revisions r JOIN families f ON r.tenant=f.tenant AND r.family=f.id WHERE r.tenant=? AND f.project=? AND r.purged=0 AND r.body IS NOT NULL "
+    "AND NOT EXISTS(SELECT 1 FROM embedding_vectors v WHERE v.tenant=r.tenant AND v.project=f.project AND v.fingerprint=? AND v.generation=? AND v.kind='claim' AND v.subject=r.id) "
+    "AND NOT EXISTS(SELECT 1 FROM embedding_skips k WHERE k.tenant=r.tenant AND k.fingerprint=? AND k.generation=? AND k.subject=r.id) "
+)
 VALIDATOR = Draft202012Validator(
     json.loads(Path(__file__).with_name("embedding.schema.json").read_text(encoding="utf-8"))
 )
@@ -334,9 +351,7 @@ class Embeddings:
         meaning. Only text the worker may read is released, and a vector is stored only for
         the exact text that was released (the lease names its hash)."""
         rows = self.db.execute(
-            "SELECT r.id FROM revisions r JOIN families f ON r.tenant=f.tenant AND r.family=f.id WHERE r.tenant=? AND f.project=? AND r.purged=0 AND r.body IS NOT NULL "
-            "AND NOT EXISTS(SELECT 1 FROM embedding_vectors v WHERE v.tenant=r.tenant AND v.project=f.project AND v.fingerprint=? AND v.generation=? AND v.kind='claim' AND v.subject=r.id) "
-            "AND NOT EXISTS(SELECT 1 FROM embedding_skips k WHERE k.tenant=r.tenant AND k.fingerprint=? AND k.generation=? AND k.subject=r.id) ORDER BY r.created,r.id LIMIT 32",
+            "SELECT r.id " + REVISION_UNEMBEDDED + "ORDER BY r.created,r.id LIMIT 32",
             (
                 who["tenant"],
                 args["project"],
@@ -526,9 +541,7 @@ class Embeddings:
         A vector row marked `truncated` has more passages after it; the next one is offered
         until the last, so a long capture is found by any of its passages."""
         rows = self.db.execute(
-            "SELECT v.* FROM embedding_vectors v WHERE v.tenant=? AND v.project=? AND v.fingerprint=? AND v.generation=? AND v.kind='observation' AND v.truncated=1 "
-            "AND NOT EXISTS(SELECT 1 FROM embedding_vectors n WHERE n.tenant=v.tenant AND n.project=v.project AND n.fingerprint=v.fingerprint AND n.generation=v.generation AND n.kind=v.kind AND n.subject=v.subject AND n.part=v.part+1) "
-            "ORDER BY v.position,v.subject LIMIT 16",
+            "SELECT v.* " + PASSAGE_NEXT + "ORDER BY v.position,v.subject LIMIT 16",
             (who["tenant"], args["project"], part["fingerprint"], part["generation"]),
         ).fetchall()
         for row in rows:
@@ -742,6 +755,54 @@ class Embeddings:
         )
         return part
 
+    def has_work(self, project: str, fingerprint: str, at: int) -> bool:
+        """Whether a claim for this project's partition could find, change or hand out anything.
+
+        The indexing loop asks this in process, with plain reads, before it makes a claim
+        request: a claim on an idle store still costs a receipt, a lease renewal and an anchor
+        write. It answers by the claim's own rules (the constants above and `schedule`'s
+        position test) and errs only toward yes: it leaves out who may read a record, so a
+        job nobody here may read keeps the loop claiming, as it always did, and never the
+        other way, so no work is missed."""
+        parts = self.db.execute(
+            "SELECT * FROM embedding_partitions WHERE project=? AND fingerprint=? AND state='experimental' AND incarnation=?",
+            (project, fingerprint, self.s.incarnation),
+        ).fetchall()
+        for part in parts:
+            tenant, generation = part["tenant"], part["generation"]
+            key = (tenant, project, fingerprint, generation)
+            checks: list[tuple[str, tuple[Any, ...]]] = [
+                # `schedule` makes jobs for events past the partition's scheduled position.
+                (
+                    "SELECT 1 FROM events WHERE tenant=? AND position>? LIMIT 1",
+                    (tenant, part["scheduled"]),
+                ),
+                # A job to hand out, or an expired lease `prepare` would retire.
+                (
+                    "SELECT 1 FROM embedding_jobs j JOIN observations o ON j.tenant=o.tenant AND j.observation=o.id WHERE j.tenant=? AND j.project=? AND j.fingerprint=? AND j.generation=? AND o.deleted=0 AND "
+                    + JOB_CLAIMABLE
+                    + " LIMIT 1",
+                    (*key, at, at),
+                ),
+                (
+                    "SELECT 1 FROM embedding_jobs WHERE tenant=? AND project=? AND fingerprint=? AND generation=? AND state='leased' AND lease_until<=? LIMIT 1",
+                    (*key, at),
+                ),
+                # Vectors an earlier release stored as JSON (`convert_legacy`).
+                (
+                    "SELECT 1 FROM embedding_items WHERE tenant=? AND project=? AND fingerprint=? AND generation=? LIMIT 1",
+                    key,
+                ),
+                ("SELECT 1 " + PASSAGE_NEXT + "LIMIT 1", key),
+                (
+                    "SELECT 1 " + REVISION_UNEMBEDDED + "LIMIT 1",
+                    (tenant, project, fingerprint, generation, fingerprint, generation),
+                ),
+            ]
+            if any(self.db.execute(sql, values).fetchone() is not None for sql, values in checks):
+                return True
+        return False
+
     def claim(self, who: dict[str, Any], args: dict[str, Any], at: int) -> dict[str, Any]:
         part = self.prepare(who, args, at)
         if self.live_leases(who, at) >= LEASE_LIMIT:
@@ -811,7 +872,9 @@ class Embeddings:
         self, who: dict[str, Any], part: Any, args: dict[str, Any], at: int
     ) -> dict[str, Any]:
         row = self.db.execute(
-            "SELECT j.* FROM embedding_jobs j JOIN observations o ON j.tenant=o.tenant AND j.observation=o.id WHERE j.tenant=? AND j.project=? AND j.fingerprint=? AND j.generation=? AND o.deleted=0 AND (o.readers='null' OR EXISTS(SELECT 1 FROM json_each(o.readers) WHERE value=?)) AND j.attempts<5 AND ((j.state='pending' AND j.available<=?) OR (j.state='leased' AND j.lease_until<=?)) ORDER BY j.position LIMIT 1",
+            "SELECT j.* FROM embedding_jobs j JOIN observations o ON j.tenant=o.tenant AND j.observation=o.id WHERE j.tenant=? AND j.project=? AND j.fingerprint=? AND j.generation=? AND o.deleted=0 AND (o.readers='null' OR EXISTS(SELECT 1 FROM json_each(o.readers) WHERE value=?)) AND "
+            + JOB_CLAIMABLE
+            + " ORDER BY j.position LIMIT 1",
             (
                 who["tenant"],
                 args["project"],
