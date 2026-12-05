@@ -205,3 +205,7 @@ Setup output in order, with paths shortened:
 - Undo command: `memoryking setup codex --remove`.
 
 Doctor: **13 OK, 1 WARN, 0 FAIL**. `WARN tokenizer exact tokenizer missing; a characters-per-token estimate is used and disclosed`. A new Codex session accepted the server and called its tools. Codex warned that `--dangerously-bypass-hook-trust` permits enabled hooks to run without review; no MCP-registration warning observed. Hooks enabled via `--enable hooks --dangerously-bypass-hook-trust`, JSON event output enabled, persistent sessions. No MCP override needed. Session count: 2 started.
+
+## 2026-12-05 16:00:52 UTC — WSL2 full-access retry, phase 2
+
+Passed the exact first-session prompt and note round trip. Codex called MCP server `memoryking` tools `remember`, `recall`, `feedback`, `fetch` and `save_progress`. Event records use separate server/tool fields and model-facing MCP names use `mcp__memoryking__<tool>`. The setup note was returned by recall and fetch and the agent saved the standing instruction and progress. Session-start output reached the model as a developer message, with status `no_relevant_memory`: no prior fact was available for the model to demonstrate in this session. The next alpha session's start briefing included saved material, independently visible in its model-context record. Session count: 3 started, including the active phase 3 session.
