@@ -209,6 +209,24 @@ class IdleLoopTests(DaemonCase):
         self.assertEqual(done, [1])
         self.assertEqual(sum(provider.calls), calls + 1)
 
+    def test_a_project_with_no_live_partition_is_left_to_the_claim_to_answer(self):
+        self.capture("k0", "An observation about the release train.")
+        loop, provider = self.loop()
+        self.settle(loop)
+        fingerprint = provider.fingerprint
+        with self.store.lock:
+            self.assertFalse(loop.has_work("p"))  # live partition, nothing to do
+            self.assertTrue(loop.has_work("no-such-project"))  # no row: the claim says so
+            for change in (
+                "state='disabled'",  # a claim answers embedding_disabled
+                "state='experimental',incarnation='hist_other'",  # history_changed
+            ):
+                self.store.db.execute(
+                    f"UPDATE embedding_partitions SET {change} WHERE project='p' AND fingerprint=?",
+                    (fingerprint,),
+                )
+                self.assertTrue(loop.has_work("p"), change)
+
     def test_pending_jobs_are_still_claimed(self):
         for n in range(6):
             self.capture(f"k{n}", f"Observation number {n} about the release train.")

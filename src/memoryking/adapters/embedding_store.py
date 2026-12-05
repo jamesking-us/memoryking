@@ -768,6 +768,11 @@ class Embeddings:
             "SELECT * FROM embedding_partitions WHERE project=? AND fingerprint=? AND state='experimental' AND incarnation=?",
             (project, fingerprint, self.s.incarnation),
         ).fetchall()
+        if not parts:
+            # No live partition: no row at all, one of another history (`history_changed`) or a
+            # disabled one (`embedding_disabled`). A claim answers each of those, so it is
+            # not for this check to call the case idle.
+            return True
         for part in parts:
             tenant, generation = part["tenant"], part["generation"]
             key = (tenant, project, fingerprint, generation)
