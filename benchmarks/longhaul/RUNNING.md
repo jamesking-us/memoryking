@@ -506,6 +506,8 @@ T7-3. **A driver in the repository** (`tools/longhaul_t7.py`): the go-ahead gate
 
 T8-1. **The comparison tool could not be restarted and kept no cap.** It announced calls in a ledger but did not read it, so a stopped run would have asked every question again, a failed command ended the whole run, the 440 was a check of the plan only, the commands ran in the operator's own environment, and it printed no analysis. It now keeps a result file a question and saves each answer and reply on arrival, counts the ledger against `--calls` under a lock before every call, records a call announced with no answer as lost and never asks it again, runs the reader and judge in the scrubbed environment with a fresh `HOME` as `t5-run` does, asserts that the two arms differ only by the section, and prints the per-type counts, the changed questions, the sign test and the lost and unparsed calls. [`ArmsTests`, `LedgerTests`, `SummaryTests`]
 
+**Record of this stage:** [2026-12-05-t8-8ab620e.md](results/2026-12-05-t8-8ab620e.md).
+
 ## Analysis, fixed before any real run
 
 - **Primary:** `memoryking` against each other arm, per track, paired by task. A task's outcome in an arm is its pass rate over its repetitions; the comparison is an exact two-sided sign test (the exact McNemar test) on the tasks where the two arms differ, ties dropped, so repetitions of one task never count as independent tasks. Wilson 95% intervals for every pass rate (the intervals treat runs as independent and are too narrow when there are repetitions; say so). Holm correction across the comparisons of one track.
