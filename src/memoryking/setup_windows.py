@@ -54,11 +54,17 @@ from memoryking.relay_client import NAME, WSL_PYTHON
 
 CONTAINER = "memoryking"
 # Named volumes only: a bind mount of a Windows folder would put the store on NTFS.
-VOLUMES = (
-    ("memoryking-data", "/data"),
-    ("memoryking-control", "/control"),
-    ("memoryking-home", "/home/memoryking"),
-)
+VOLUME_TARGETS = (("data", "/data"), ("control", "/control"), ("home", "/home/memoryking"))
+
+
+def volumes(name: str = CONTAINER) -> tuple[tuple[str, str], ...]:
+    """(volume, mount point in the container) for the container `name`. The default container
+    keeps the names it has always had (`memoryking-data`, ...); another container has volumes
+    of its own, `NAME-data`, `NAME-control` and `NAME-home`, so two containers never share a
+    store (two daemons on one store) and a scratch container never touches the real one."""
+    return tuple((f"{name}-{part}", target) for part, target in VOLUME_TARGETS)
+
+
 CONTAINER_DATA = "/data/memoryking"
 WINDOWS_HELP = {
     "wsl": "wsl --install  (https://learn.microsoft.com/windows/wsl/install)",
@@ -302,10 +308,10 @@ def install(kind: str, name: str, args: Any, say: dict[str, str]) -> None:
         say["install"] = f"container {name} already runs {image}"
         return
     create = ["docker", "run", "-d", "--name", name, "--init", "--restart", "unless-stopped"]
-    for volume, target in VOLUMES:
+    for volume, target in volumes(name):
         create += ["-v", f"{volume}:{target}"]
     create += ["--entrypoint", "sleep", image, "infinity"]
-    what = f"container {name} from {image}, named volumes {', '.join(v for v, _ in VOLUMES)}"
+    what = f"container {name} from {image}, named volumes {', '.join(v for v, _ in volumes(name))}"
     if args.dry_run:
         say["install"] = "would run " + " ".join(create)
         return
@@ -314,7 +320,7 @@ def install(kind: str, name: str, args: Any, say: dict[str, str]) -> None:
     say["install"] = "started " + what + " (restarts with Docker Desktop)"
 
 
-def store_backup_dir(kind: str, args: Any) -> str | None:
+def store_backup_dir(kind: str, args: Any, name: str = CONTAINER) -> str | None:
     """`--backup-dir` as the store side spells it, or None when it was not given. It names a
     directory there: an absolute Linux path, and with Docker one inside a volume, because
     anything else in a container goes with the container (`docker rm`)."""
@@ -324,7 +330,7 @@ def store_backup_dir(kind: str, args: Any) -> str | None:
     if not path.startswith("/") or path.startswith("//"):
         raise LocalError("backup_dir_unsupported", detail={"path": str(args.backup_dir)})
     if kind == "docker" and not any(
-        path.startswith(target + "/") for volume, target in VOLUMES if target != "/control"
+        path.startswith(target + "/") for volume, target in volumes(name) if target != "/control"
     ):
         raise LocalError("backup_dir_unsupported", detail={"path": path})
     return path
@@ -337,7 +343,7 @@ def backups_line(kind: str, name: str, args: Any, said: str | None) -> str:
     if said is None:  # a dry run asks the store side nothing
         if getattr(args, "no_backups", False):
             return f"would be off on the store side ({spec}) (--no-backups)"
-        where = store_backup_dir(kind, args) or (
+        where = store_backup_dir(kind, args, name) or (
             f"{CONTAINER_DATA}/backups"
             if kind == "docker"
             else (
@@ -394,7 +400,7 @@ def store(
         command += ["--no-semantic"]
     if getattr(args, "no_backups", False):
         command += ["--no-backups"]
-    backup_dir = store_backup_dir(kind, args)
+    backup_dir = store_backup_dir(kind, args, name)
     if backup_dir is not None:
         command += ["--backup-dir", backup_dir]
     if args.dry_run:
@@ -402,7 +408,10 @@ def store(
             f"would create or reuse the store on the store side ({kind}:{name}), start its "
             "daemon and issue the agent credential"
         )
-        say["credential"] = "issued on the store side; it never leaves it except through the relay"
+        say["credential"] = (
+            "would be issued on the store side if it is not there; it never leaves it except "
+            "through the relay"
+        )
         if key is not None:
             say["credential"] += (
                 f", granted on a project of its own for each folder when it is first opened "
@@ -649,6 +658,8 @@ def run(args: Any) -> int:
         for line in files.restore_environment():
             print(prefix + "user environment: " + line)
         code = setup_host.remove(args, files, home, cwd)
+        wanted = (args.backend or "").partition(":")
+        container = wanted[2] if wanted[0] == "docker" and NAME.fullmatch(wanted[2]) else CONTAINER
         for line in clear_cursors(args.dry_run):
             print(prefix + line)
         print(
@@ -656,9 +667,16 @@ def run(args: Any) -> int:
             "and the backups made. To remove it: in WSL2, "
             "`~/.local/share/memoryking/venv/bin/memoryking --profile default stop` there and "
             "delete ~/.memoryking and ~/.local/share/memoryking; "
-            f"with Docker, `docker rm -f {CONTAINER}` and `docker volume rm "
-            + " ".join(v for v, _ in VOLUMES)
-            + "` (this deletes the memory and the backups beside it)."
+            f"with Docker, `docker rm -f {container}` and `docker volume rm "
+            + " ".join(v for v, _ in volumes(container))
+            + "` (this deletes the memory and the backups beside it)"
+            + (
+                ""
+                if container != CONTAINER
+                else "; a container with another name has volumes "
+                "named after it: run this again with --backend docker:NAME to see them"
+            )
+            + "."
         )
         return code
     kind, name, seen = choose(args.backend)
@@ -667,7 +685,7 @@ def run(args: Any) -> int:
     key = folders.session_key(cwd) if args.project is None else None
     if key is not None and not folders.is_windows_key(key):
         raise LocalError("per_folder_unsupported")
-    store_backup_dir(kind, args)  # a backup directory the store side cannot use stops here
+    store_backup_dir(kind, args, name)  # a backup directory the store side cannot use stops here
     say: dict[str, str] = {"semantic": "not changed on the store side"}
     print("found: " + ("; ".join(seen) if seen else "nothing") + f"; using {spec}")
     install(kind, name, args, say)

@@ -354,6 +354,13 @@ def credential_usable(profile: dict[str, Any], path: Path, project: str) -> bool
     return set(NEEDED) <= set(context.get("capabilities", []))
 
 
+def has_same_token(path: Path, token: str) -> bool:
+    try:
+        return path.read_text(encoding="utf-8").strip() == token
+    except OSError:
+        return False
+
+
 def ensure_credential(
     profile: dict[str, Any], args: Any, path: Path, dry: bool, say: dict[str, str]
 ) -> None:
@@ -376,6 +383,13 @@ def ensure_credential(
     # Restating a grant returns the principal's current credential, so a second project (or
     # a lost file) never invalidates another host's credential; rotation stays explicit.
     token = request(Path(profile["socket"]), owner, "grant", grant)["credential"]
+    if has_same_token(path, token):
+        # The grant was asked for again and the principal's credential is the file's already:
+        # nothing was issued on this run, so the summary does not say it was.
+        say["credential"] = (
+            f"{path.name} kept (already there; its grant on project {args.project} was restated)"
+        )
+        return
     atomic(path, token.encode())
     say["credential"] = (
         f"issued {path.name} ({', '.join(NEEDED)}; "
@@ -394,14 +408,21 @@ def ensure_folder(
     record = folders.Folders(Path(profile["control"]), Path(profile["socket"]), args.principal)
     record.configure(expires)
     project = record.project_for(folder, revive=True)
-    if record.token and (not path.exists() or path.read_text(encoding="utf-8") != record.token):
+    written = bool(record.token) and not has_same_token(path, record.token)
+    if written:
         atomic(path, record.token.encode())
-    say["credential"] = (
-        f"issued {path.name} ({', '.join(NEEDED)}; "
-        + (f"expires in {args.expires}" if args.expires else "no expiry")
-        + f"); it is granted on a project when a folder is first opened. {folder} is project "
-        f"{project}"
+    ending = (
+        f"; it is granted on a project when a folder is first opened. {folder} is project {project}"
     )
+    if written:
+        say["credential"] = (
+            f"issued {path.name} ({', '.join(NEEDED)}; "
+            + (f"expires in {args.expires}" if args.expires else "no expiry")
+            + ")"
+            + ending
+        )
+    else:  # nothing was written on this run
+        say["credential"] = f"{path.name} kept (already there)" + ending
     return project
 
 

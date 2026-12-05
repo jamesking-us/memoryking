@@ -586,5 +586,240 @@ class StoreOnlyTests(unittest.TestCase):
         self.assertNotIn(platform_support.filesystem_type(self.home), {"9p", "drvfs"})
 
 
+class CredentialSummaryTests(unittest.TestCase):
+    """The summary says what this run did with the agent credential."""
+
+    def run_ensure(self, directory: Path, token: str, usable: bool) -> str:
+        from memoryking import setup_host
+
+        owner = directory / "owner.credential"
+        owner.write_text("owner-token\n", encoding="utf-8")
+        profile = {"credential": str(owner), "socket": str(directory / "s.sock")}
+        args = mock.Mock(principal="agent", project="p", expires=None)
+        say: dict[str, str] = {}
+        with (
+            mock.patch.object(setup_host, "credential_usable", return_value=usable),
+            mock.patch.object(setup_host, "request", return_value={"credential": token}),
+        ):
+            setup_host.ensure_credential(profile, args, directory / "agent.credential", False, say)
+        return say["credential"]
+
+    def test_a_credential_that_was_already_there_is_kept_not_issued(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            first = self.run_ensure(directory, "tok", usable=False)
+            self.assertTrue(first.startswith("issued agent.credential"), first)
+            # The store answers the restated grant with the credential the file holds.
+            again = self.run_ensure(directory, "tok", usable=False)
+            self.assertTrue(again.startswith("agent.credential kept (already there"), again)
+            self.assertNotIn("issued", again)
+            # A different credential (rotated, or a lost file) is written, and said.
+            changed = self.run_ensure(directory, "tok2", usable=False)
+            self.assertTrue(changed.startswith("issued agent.credential"), changed)
+            self.assertEqual((directory / "agent.credential").read_text(encoding="utf-8"), "tok2")
+
+    def test_a_setup_per_folder_says_issued_once_and_kept_after(self) -> None:
+        from memoryking import setup_host
+
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            profile = {"control": str(directory), "socket": str(directory / "s.sock")}
+            args = mock.Mock(principal="agent", expires=None)
+            fake = mock.Mock()
+            fake.token = "tok"
+            fake.project_for.return_value = "demo"
+            said = []
+            for _ in range(2):
+                say: dict[str, str] = {}
+                with mock.patch.object(setup_host.folders, "Folders", return_value=fake):
+                    setup_host.ensure_folder(
+                        profile, args, directory / "agent.credential", "/work/demo", say
+                    )
+                said.append(say["credential"])
+        self.assertTrue(said[0].startswith("issued agent.credential"), said[0])
+        self.assertTrue(said[1].startswith("agent.credential kept (already there)"), said[1])
+        self.assertIn("is project demo", said[1])
+
+    def test_a_dry_run_does_not_claim_the_credential_was_issued(self) -> None:
+        with (
+            mock.patch.object(setup_windows, "on_store_side"),
+            mock.patch.object(setup_windows, "quiet"),
+        ):
+            args = mock.Mock(
+                profile=None,
+                project="p",
+                principal="agent",
+                data_dir=None,
+                expires=None,
+                no_semantic=True,
+                dry_run=True,
+            )
+            say: dict[str, str] = {}
+            setup_windows.store("wsl", "Ubuntu", args, say)
+        self.assertTrue(say["credential"].startswith("would "), say["credential"])
+
+
+class DockerVolumeNameTests(unittest.TestCase):
+    """A container's volumes follow its name; the default container keeps the names it had."""
+
+    DEFAULT = (
+        ("memoryking-data", "/data"),
+        ("memoryking-control", "/control"),
+        ("memoryking-home", "/home/memoryking"),
+    )
+
+    def create_command(self, name: str, dry_run: bool) -> tuple[list[str], dict[str, str]]:
+        from types import SimpleNamespace
+
+        from memoryking import __version__
+
+        calls: list[list[str]] = []
+
+        def quiet(argv: list[str], timeout: float = 600) -> subprocess.CompletedProcess[bytes]:
+            calls.append(argv)
+            out = f"memoryking {__version__}\n" if argv[1] == "run" and "--rm" in argv else ""
+            code = 1 if argv[1] == "inspect" else 0  # no container of that name yet
+            return subprocess.CompletedProcess(argv, code, out.encode(), b"")
+
+        say: dict[str, str] = {}
+        args = SimpleNamespace(image="memoryking:local", dry_run=dry_run)
+        with (
+            mock.patch("importlib.util.find_spec", return_value=None),
+            mock.patch.object(setup_windows, "quiet", side_effect=quiet),
+        ):
+            setup_windows.install("docker", name, args, say)
+        created = [c for c in calls if c[1:3] == ["run", "-d"]]
+        return (created[0] if created else []), say
+
+    def test_the_default_container_keeps_the_volume_names_it_has_today(self) -> None:
+        self.assertEqual(setup_windows.volumes(), self.DEFAULT)
+        self.assertEqual(setup_windows.volumes("memoryking"), self.DEFAULT)
+        create, say = self.create_command("memoryking", dry_run=False)
+        self.assertEqual(
+            [create[i + 1] for i, word in enumerate(create) if word == "-v"],
+            [f"{v}:{t}" for v, t in self.DEFAULT],
+        )
+        self.assertIn("memoryking-data, memoryking-control, memoryking-home", say["install"])
+
+    def test_another_name_has_volumes_of_its_own_and_shares_none_with_the_default(self) -> None:
+        create, say = self.create_command("mk-check", dry_run=False)
+        mounted = [create[i + 1] for i, word in enumerate(create) if word == "-v"]
+        self.assertEqual(
+            mounted,
+            ["mk-check-data:/data", "mk-check-control:/control", "mk-check-home:/home/memoryking"],
+        )
+        self.assertFalse(any(m.startswith("memoryking-") for m in mounted))
+        self.assertIn("mk-check-data, mk-check-control, mk-check-home", say["install"])
+        dry, said = self.create_command("mk-check", dry_run=True)
+        self.assertIn("mk-check-control:/control", said["install"])
+        self.assertNotIn("memoryking-data", said["install"])
+
+    def test_the_backup_directory_rule_follows_the_container(self) -> None:
+        from types import SimpleNamespace
+
+        inside = SimpleNamespace(backup_dir=Path("/home/memoryking/backups"), no_backups=False)
+        self.assertEqual(
+            "/home/memoryking/backups", setup_windows.store_backup_dir("docker", inside, "mk-check")
+        )
+        outside = SimpleNamespace(backup_dir=Path("/control/backups"), no_backups=False)
+        with self.assertRaises(LocalError):
+            setup_windows.store_backup_dir("docker", outside, "mk-check")
+
+    def removal_text(self, backend: str | None) -> str:
+        from types import SimpleNamespace
+
+        args = SimpleNamespace(
+            host="claude-code", remove=True, dry_run=True, backend=backend, cwd=Path("/tmp")
+        )
+        record = mock.Mock()
+        record.restore_environment.return_value = []
+        out = io.StringIO()
+        with (
+            mock.patch.object(setup_windows, "WindowsRecord", return_value=record),
+            mock.patch.object(setup_windows.setup_host, "remove", return_value=0),
+            mock.patch.object(setup_windows, "clear_cursors", return_value=[]),
+            contextlib.redirect_stdout(out),
+        ):
+            setup_windows.run(args)
+        return out.getvalue()
+
+    def test_the_removal_instructions_name_the_containers_own_volumes(self) -> None:
+        text = self.removal_text("docker:mk-check")
+        self.assertIn("`docker rm -f mk-check`", text)
+        self.assertIn("docker volume rm mk-check-data mk-check-control mk-check-home`", text)
+        self.assertNotIn("memoryking-data", text)
+        default = self.removal_text(None)
+        self.assertIn("`docker rm -f memoryking`", default)
+        self.assertIn(
+            "docker volume rm memoryking-data memoryking-control memoryking-home`", default
+        )
+
+
+class DoctorOutputTests(unittest.TestCase):
+    """What `memoryking doctor` prints on the relay path, with the store side faked."""
+
+    BASE = "C:/py.exe -m memoryking.hook_cli --relay wsl:Ubuntu --relay-profile default-agent"
+
+    def run_doctor(
+        self, kinds: list[str], project: str | None, folders_reply: object = None
+    ) -> str:
+        events = {**hook_check.EVENTS, **hook_check.OPTIONAL}
+        tail = f" --project {project}" if project else ""
+        config = {
+            "hooks": {
+                events[kind]: [
+                    {"hooks": [{"type": "command", "command": f"{self.BASE} hook {kind}{tail}"}]}
+                ]
+                for kind in kinds
+            }
+        }
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            args = mock.Mock(replay_hooks=False, settings=str(path))
+            if folders_reply is None:
+                connect = mock.patch(
+                    "memoryking.relay_client.connect", side_effect=LocalError("relay_unavailable")
+                )
+                with connect, contextlib.redirect_stdout(out):
+                    hook_check.doctor(args)
+                return out.getvalue()
+            done = mock.Mock(returncode=0, stdout=b"")
+            with (
+                mock.patch("memoryking.relay_client.connect", return_value=(mock.Mock(), "c")),
+                mock.patch.object(setup_windows, "on_store_side", return_value=[]),
+                mock.patch.object(setup_windows, "quiet", return_value=done),
+                mock.patch("memoryking.folders.session_key", return_value="c:\\work\\demo"),
+                mock.patch("memoryking.folders.through_relay", return_value=folders_reply) as seen,
+                contextlib.redirect_stdout(out),
+            ):
+                hook_check.doctor(args)
+            self.assertEqual(seen.call_args.args[1], "list")  # reads the record, writes nothing
+        return out.getvalue()
+
+    def test_the_after_turn_hook_is_listed_when_installed(self) -> None:
+        text = self.run_doctor([*hook_check.EVENTS, "turn"], None)
+        self.assertIn("turn", text.splitlines()[0])
+        self.assertIn("after-turn hook: installed", text)
+
+    def test_the_after_turn_hook_is_said_to_be_left_out(self) -> None:
+        text = self.run_doctor(list(hook_check.EVENTS), None)
+        self.assertIn("after-turn hook: not installed (left out with --no-turn-hook", text)
+
+    def test_a_setup_without_a_project_is_a_project_per_folder_not_a_question_mark(self) -> None:
+        text = self.run_doctor(list(hook_check.EVENTS), None)
+        self.assertIn("a project per folder", text)
+        self.assertNotIn("project ?", text)
+        self.assertIn("project demo", self.run_doctor(list(hook_check.EVENTS), "demo"))
+
+    def test_doctor_names_this_folders_project_without_making_one(self) -> None:
+        kinds = list(hook_check.EVENTS)
+        known = {"items": [{"folder": "c:\\work\\demo", "project": "demo", "granted": True}]}
+        self.assertIn("this folder: project demo", self.run_doctor(kinds, None, known))
+        text = self.run_doctor(kinds, None, {"items": []})
+        self.assertIn("this folder: no project yet (made when a session opens it)", text)
+
+
 if __name__ == "__main__":
     unittest.main()
