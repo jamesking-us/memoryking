@@ -20,7 +20,7 @@ from memoryking.domain.local import LocalError
 class LexicalCases:
     clock_ms = 0
 
-    def capture(self, key, text, readers=None, observed=None, source="test"):
+    def capture(self, key, text, readers=None, observed=None):
         self.clock_ms += 1
         return self.store.capture(
             self.owner,
@@ -29,7 +29,7 @@ class LexicalCases:
             {
                 "version": 1,
                 "project": "q",
-                "source": source,
+                "source": "test",
                 "source_event": key,
                 "text": text,
                 "readers": readers,
@@ -200,91 +200,6 @@ class LexicalCases:
             self.assertEqual([fresh, stale], self.refs(packet))
             scores = {g["lexical_score_ppm"] for g in packet["guidance"]}
             self.assertEqual(1, len(scores))
-
-    # --- candidates spread over sessions (sessions-first-v1) --------------------------------
-
-    @staticmethod
-    def word(number):
-        """A word of its own for each number (letters only), so no two parts read alike."""
-        letters = ""
-        for _ in range(3):
-            number, digit = divmod(number, 26)
-            letters += chr(ord("a") + digit)
-        return "zq" + letters
-
-    def session_parts(self, number, parts):
-        """`parts` records of one hook-kept session, under the save hooks' key shape, each
-        matching "widget sprocket" alike."""
-        ident = f"{number:016x}"
-        return [
-            self.capture(
-                f"hp-{ident}-{part * 2048:x}-{number:06x}{part:06x}",
-                f"widget sprocket {self.word(number * 3 + part)}",
-                source="claude-session",
-            )
-            for part in range(parts)
-        ]
-
-    def crowd_of_sessions(self):
-        """An old session, then 100 newer ones of three parts each, every part matching alike:
-        the 257 newest matches are parts of only 86 sessions and leave the old one out."""
-        old = self.session_parts(0, 3)
-        for number in range(1, 101):
-            self.session_parts(number, 3)
-        return old
-
-    def tail(self, query, **extra):
-        """The last items of the ranked candidates (equal scores: oldest last)."""
-        return self.refs(self.page(query))
-
-    def page(self, query):
-        return self.brief(query, offset=256 - 32, top_k=32, max_output_tokens=65536)
-
-    def test_parts_of_one_session_count_once_so_the_candidates_reach_an_old_session(self):
-        old = self.crowd_of_sessions()
-        packet = self.page("widget sprocket")
-        # the newest part of the old session is its first found: it is a candidate
-        self.assertIn(old[2], self.refs(packet))
-        self.assertNotIn(old[1], self.refs(packet))
-        trace = self.lexical_trace(packet)
-        self.assertTrue(trace["candidate_limit_reached"])
-        self.assertEqual(
-            {
-                "rule": "sessions-first-v1",
-                "sessions": 101,
-                "sessions_without_rule": 86,
-                "parts_moved_out": 15,
-            },
-            trace["sessions_first"],
-        )
-
-    def test_a_purged_part_does_not_return_and_its_sibling_stands_for_the_session(self):
-        old = self.crowd_of_sessions()
-        self.store.purge(self.owner, old[2])
-        refs = self.tail("widget sprocket")
-        self.assertNotIn(old[2], refs)
-        self.assertIn(old[1], refs)
-
-    def test_a_part_the_reader_may_not_read_is_never_a_candidate(self):
-        hidden = self.capture(
-            "hp-00000000000000ff-0-a",
-            "widget sprocket zukatori",
-            readers=["someone_else"],
-            source="claude-session",
-        )
-        self.crowd_of_sessions()
-        packet = self.page("widget sprocket")
-        self.assertNotIn(hidden, self.refs(packet))
-        self.assertNotIn("zukatori", json.dumps(packet))
-        # the hidden session is not counted either: the search never returned it
-        self.assertEqual(101, self.lexical_trace(packet)["sessions_first"]["sessions"])
-
-    def test_records_that_are_not_hook_parts_keep_the_newest_first_window(self):
-        for number in range(300):
-            self.capture(f"note-{number}", f"widget sprocket {self.word(number)}")
-        trace = self.lexical_trace(self.brief("widget sprocket"))
-        self.assertTrue(trace["candidate_limit_reached"])
-        self.assertNotIn("sessions_first", trace)
 
     # --- statistics stay exact ------------------------------------------------------------
 

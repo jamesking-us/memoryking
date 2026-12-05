@@ -31,7 +31,6 @@ from memoryking.application import lexical_index
 from memoryking.application.retention import index_receipt
 from memoryking.application.store_core import StoreCore, Visibility
 from memoryking.contracts.canonical import canonical_bytes, canonical_hash
-from memoryking.domain import spread
 from memoryking.domain.anchors import KINDS as ANCHOR_KINDS
 from memoryking.domain.anchors import anchors_in
 from memoryking.domain.breadth import wants_breadth
@@ -1015,7 +1014,7 @@ class Retrieval:
         }
 
     SCOPE = (
-        "SELECT o.id,o.position,o.principal,o.source_event FROM observations o WHERE o.tenant=? AND o.project=? AND o.deleted=0 "
+        "SELECT o.id,o.position FROM observations o WHERE o.tenant=? AND o.project=? AND o.deleted=0 "
         "AND o.position<=? AND (o.readers='null' OR EXISTS(SELECT 1 FROM json_each(o.readers) WHERE value=?)) "
         "AND NOT EXISTS(SELECT 1 FROM observation_holds h WHERE h.tenant=o.tenant AND h.id=o.id AND h.state='held') AND "
     )
@@ -1166,33 +1165,16 @@ class Retrieval:
         terms one at a time from rare to common; within a step the newest come first.
         Every search carries the full authorization filter (tenant, project, not deleted,
         recorded position, readers, not held) before its limit, so a reader never competes
-        with, or is crowded out by, records they cannot read.
-
-        Parts of one session (the hooks' key names it, `domain.spread`) count once: the search
-        goes on until it holds more than 256 sessions (or `spread.ROWS` records), and the first
-        part of every session it found comes before the second part of any (`sessions-first-v1`).
-        On a store without hook parts every record is its own session and nothing changes."""
+        with, or is crowded out by, records they cannot read."""
         tenant, project = who["tenant"], args["project"]
         when, bounds = self._when(args)
         when, bounds = self._named(args, tenant, when, bounds)
         scope = (tenant, project, recorded, who["principal"], *bounds)
-        chosen: dict[str, str | None] = {}  # record -> its session, in the order found
-        named: set[str] = set()
+        chosen: dict[str, int] = {}
         every = args.get("match") == "all"
-
-        def keep(row: Any) -> None:
-            if row["id"] not in chosen:
-                session = spread.session_of(row["principal"], row["source_event"])
-                chosen[row["id"]] = session
-                if session is not None:
-                    named.add(session)
-
-        def sessions() -> int:
-            return len(named) + sum(1 for s in chosen.values() if s is None)
-
         if anchors and not every:
             hits: dict[str, int] = {}
-            anchor_rows: dict[str, Any] = {}
+            position: dict[str, int] = {}
             for anchor in anchors:
                 for row in self.db.execute(
                     self.SCOPE
@@ -1201,11 +1183,9 @@ class Retrieval:
                     (*scope, tenant, anchor),
                 ).fetchall():
                     hits[row["id"]] = hits.get(row["id"], 0) + 1
-                    anchor_rows[row["id"]] = row
-            for found in sorted(hits, key=lambda i: (-hits[i], -anchor_rows[i]["position"], i))[
-                :128
-            ]:
-                keep(anchor_rows[found])
+                    position[row["id"]] = row["position"]
+            for found in sorted(hits, key=lambda i: (-hits[i], -position[i], i))[:128]:
+                chosen[found] = position[found]
         # Rarest first; a term no document holds (frequency zero) goes last, so it is the
         # first one dropped and never empties a search that other terms could fill.
         ordered = sorted(
@@ -1218,43 +1198,22 @@ class Retrieval:
             searches = searches[:1]
         ran = 0
         for group in searches:
-            if sessions() > 256 or len(chosen) >= spread.ROWS:
+            if len(chosen) > 256:
                 break
             expression = self.s.dialect.lexical_expression([t.alternatives() for t in group])
             ran += 1
-            before = len(chosen)
-            limit = 257 + before
-            sql = (
+            for row in self.db.execute(
                 self.SCOPE
                 + when
                 + "o.id IN(SELECT id FROM lexical WHERE tenant=? AND "
                 + self.s.dialect.lexical_boolean()
-                + ") ORDER BY o.position DESC,o.id DESC LIMIT ?"
-            )
-            rows = self.db.execute(sql, (*scope, tenant, expression, limit)).fetchall()
-            for row in rows:
-                keep(row)
-            if len(rows) == limit and named and sessions() <= 256:
-                # Parts of the same sessions filled this step's window: read on in the same
-                # step, up to `spread.ROWS` more records, for further sessions. A store without
-                # hook parts never gets here and runs exactly the searches it did before.
-                for row in self.db.execute(
-                    sql, (*scope, tenant, expression, spread.ROWS + before)
-                ).fetchall():
-                    keep(row)
-        spread_out = spread.sessions_first(chosen.items())
-        ids = spread_out[:256] + (spread_out[256:257] if len(spread_out) > 256 else [])
-        selection: dict[str, Any] = {"searches": ran, "terms": len(qterms)}
-        newest = list(chosen)[:256]
-        if set(newest) != set(ids[:256]):
-            # The rule changed which records are candidates: the receipt says by how much.
-            selection["sessions_first"] = {
-                "rule": spread.RULE,
-                "sessions": spread.count(chosen[i] for i in ids[:256]),
-                "sessions_without_rule": spread.count(chosen[i] for i in newest),
-                "parts_moved_out": len(set(newest) - set(ids[:256])),
-            }
-        return ids, selection
+                + ") ORDER BY o.position DESC,o.id DESC LIMIT ?",
+                (*scope, tenant, expression, 257 + len(chosen)),
+            ).fetchall():
+                chosen.setdefault(row["id"], row["position"])
+        ids = list(chosen)
+        ids = ids[:256] + (ids[256:257] if len(ids) > 256 else [])
+        return ids, {"searches": ran, "terms": len(qterms)}
 
     @staticmethod
     def _named(
@@ -1884,11 +1843,6 @@ class Retrieval:
                         "selection": "informative_tiers_v1",
                         "searches": selection.get("searches", 0),
                         "statistics": "whole_project_current_corpus",
-                        **(
-                            {"sessions_first": selection["sessions_first"]}
-                            if "sessions_first" in selection
-                            else {}
-                        ),
                     }
                     if lexical_current
                     else {
