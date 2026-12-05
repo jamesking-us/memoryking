@@ -229,12 +229,20 @@ def _flat(value: Any) -> str:
     return ""
 
 
+def _kind(value: dict[str, Any]) -> str | None:
+    """A record's `type` when it is a name. A host's transcript also holds records that are
+    not conversation, such as a snapshot of the tools' schemas, where a property is itself
+    called `type` and its value is an object: that is nobody's kind of record."""
+    kind = value.get("type")
+    return kind if isinstance(kind, str) else None
+
+
 def _texts(value: Any, out: list[str], role: str | None = None) -> None:
     """Collect user turns, assistant text and tool errors from any transcript line shape.
 
     Tool-call inputs (file bodies, commands) and successful tool results are skipped."""
     if isinstance(value, dict):
-        kind = value.get("type")
+        kind = _kind(value)
         if kind in TOOL_CALLS or kind in SKIPPED or value.get("isMeta") is True:
             return
         if kind in TOOL_RESULTS:
@@ -261,6 +269,32 @@ def _texts(value: Any, out: list[str], role: str | None = None) -> None:
             _texts(item, out, role)
 
 
+# A transcript is the host's file and its records change with the host's versions. A record
+# this code cannot read is left out, never a reason to lose the session: a hook that raised
+# here stored nothing at all and the host went on without a word.
+UNREADABLE = (TypeError, AttributeError, KeyError, IndexError, RecursionError)
+
+
+def _line_texts(value: Any, out: list[str]) -> None:
+    """`_texts` for one whole transcript line; a line that cannot be read adds nothing."""
+    found: list[str] = []
+    try:
+        _texts(value, found)
+    except UNREADABLE:
+        return
+    out.extend(found)
+
+
+def _line_results(value: Any, out: list[str], names: dict[str, str]) -> None:
+    """`_results` for one whole transcript line; a line that cannot be read adds nothing."""
+    found: list[str] = []
+    try:
+        _results(value, found, names)
+    except UNREADABLE:
+        return
+    out.extend(found)
+
+
 # Tools whose results are not third-party text: MemoryKing's own, and the editors, whose result
 # echoes what the assistant itself wrote.
 OWN_TOOLS = re.compile(r"^(mcp__memoryking__|Edit$|Write$|MultiEdit$|NotebookEdit$|TodoWrite$)")
@@ -270,7 +304,7 @@ def _results(value: Any, out: list[str], names: dict[str, str]) -> None:
     """Collect what tools returned (results and errors alike) from any transcript line shape,
     only to compare a turn with it: it is never stored."""
     if isinstance(value, dict):
-        kind = value.get("type")
+        kind = _kind(value)
         call = value.get("id") or value.get("call_id")
         if kind in TOOL_CALLS:
             if isinstance(call, str) and isinstance(value.get("name"), str):
@@ -302,7 +336,7 @@ def third_party_index(path: str | Path | None, words: int = QUOTE_WORDS) -> Quot
         line = line.strip()
         if line.startswith("{"):
             try:
-                _results(json.loads(line), texts, names)
+                _line_results(json.loads(line), texts, names)
             except ValueError:
                 continue
     return QuoteIndex([scrub(t)[0] for t in texts], words)
@@ -337,7 +371,7 @@ def _pieces(raw: str) -> tuple[list[str], bool]:
         except ValueError:
             continue
         parsed = True
-        _texts(value, pieces)
+        _line_texts(value, pieces)
     return pieces, parsed
 
 
@@ -1196,7 +1230,7 @@ def _line_pieces(data: bytes, base: int) -> tuple[list[tuple[str, int, int]], in
                 value = None
             if value is not None:
                 found: list[str] = []
-                _texts(value, found)
+                _line_texts(value, found)
                 pieces.extend((p, base + position, base + min(end, len(data))) for p in found)
         position = end
         through = min(end, len(data))
@@ -1212,7 +1246,7 @@ def _results_of(data: bytes) -> list[str]:
         text = raw.decode("utf-8", "replace").strip()
         if text.startswith("{"):
             try:
-                _results(json.loads(text), texts, names)
+                _line_results(json.loads(text), texts, names)
             except ValueError:
                 continue
     return texts

@@ -661,9 +661,11 @@ class RefusalTests(unittest.TestCase):
         self.assertIn("Windows", hint("per_folder_unsupported"))
         self.assertIn("PostgreSQL profile pass --project", hint("per_folder_unsupported"))
 
-    def test_a_relayed_hook_from_posix_or_a_bridge_with_both_is_refused(self):
+    def test_a_relayed_hook_from_posix_is_refused(self):
         """Per-folder through a relay is for a Windows client, whose folder has a Windows key;
-        a POSIX client through a relay has none and is refused rather than filed by its path."""
+        a POSIX client through a relay has none and is refused rather than filed by its path.
+        On Windows the folder is accepted, and this relay, which names neither a profile nor
+        a socket, is what is refused."""
         env = {k: v for k, v in os.environ.items() if not k.startswith("MEMORYKING_")}
         hook = subprocess.run(
             [
@@ -683,7 +685,11 @@ class RefusalTests(unittest.TestCase):
             timeout=30,
         )
         self.assertEqual(2, hook.returncode)
-        self.assertEqual("per_folder_unsupported", json.loads(hook.stderr)["error"])
+        refused = "socket_required" if os.name == "nt" else "per_folder_unsupported"
+        self.assertEqual(refused, json.loads(hook.stderr)["error"])
+
+    def test_a_bridge_with_a_project_and_per_folder_is_refused(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MEMORYKING_")}
         both = subprocess.run(
             [
                 sys.executable,
