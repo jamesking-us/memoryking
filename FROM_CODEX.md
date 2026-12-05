@@ -187,3 +187,21 @@ The private backup matched the final `config.toml` byte for byte. SHA-256 before
 ## 2026-12-05 15:58:45 UTC — WSL2 full-access retry, phase 0
 
 The owner enabled full access. Same WSL2 host and Codex CLI 0.174.0, scratch HOME and real CODEX_HOME. Python 3.12.14 is available and was added to the child session’s PATH. Login status again reported `Logged in using ChatGPT`. The exact setup prompt started a real Codex turn in alpha. The earlier startup error is resolved. Fresh private `config.toml` backup SHA-256 `fc72dc886878208b6d7a4dde9fd74f7ce687d6cf7e925167b66ae903e4a670eb`; `hooks.json` absent and no existing MemoryKing MCP entry. Session count: 1 started.
+
+## 2026-12-05 15:59:21 UTC — WSL2 full-access retry, phase 1
+
+Passed. The agent checked OS, uv, Python and Git status, created a Python 3.12 venv and pip-installed MemoryKing, ran setup dry-run and real setup, checked Git status and the backup directory, then ran doctor. It also used built-in web lookup for the referenced repository/docs. `memoryking --version` independently returned `memoryking 0.5.0`.
+
+Setup output in order, with paths shortened:
+
+- ONNX Runtime warned: `GPU device discovery failed: device_discovery.cc:89 ReadFileContents Failed to open file: "/sys/class/drm/card0/device/vendor"`.
+- Downloaded and verified pinned `bge-small-en-v1-5-onnx` (128 MB, MIT, revision `5c38ec7c405e`).
+- Store/control created under the scratch home for profile default; daemon started in the background and starts on demand.
+- Scheduled backups every 1d, newest 14 retained under the scratch profile's backups directory; first backup made. Same-disk and control-directory cautions printed.
+- Limited agent credential issued and the first folder registered as project `alpha`.
+- Lean MCP bridge changed `~/.codex/config.toml` (real Codex home).
+- Session hooks created `~/.codex/hooks.json` (real Codex home), same principal as bridge; prompt-time recall enabled.
+- Semantic search enabled for `alpha`; indexing runs in the background.
+- Undo command: `memoryking setup codex --remove`.
+
+Doctor: **13 OK, 1 WARN, 0 FAIL**. `WARN tokenizer exact tokenizer missing; a characters-per-token estimate is used and disclosed`. A new Codex session accepted the server and called its tools. Codex warned that `--dangerously-bypass-hook-trust` permits enabled hooks to run without review; no MCP-registration warning observed. Hooks enabled via `--enable hooks --dangerously-bypass-hook-trust`, JSON event output enabled, persistent sessions. No MCP override needed. Session count: 2 started.
