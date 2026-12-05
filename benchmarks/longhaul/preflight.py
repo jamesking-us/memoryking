@@ -533,10 +533,12 @@ def preflight(
     mode: str = "plain",
     keep_texts: bool = False,
     only: set[str] | None = None,
+    ingest: str = "",
+    long_sessions: int = 0,
 ) -> list[dict]:
     """Rows for every task of a track at one size and seed (or the tasks named in `only`)."""
     check_args(track, size, seed, mode)
-    suite = gen.build(track, size, seed)
+    suite = gen.build(track, size, seed, long_sessions)
     rows: list[dict] = []
     base = Path(tempfile.mkdtemp(prefix="mk-pf-", dir=SHORT))
     try:
@@ -546,6 +548,8 @@ def preflight(
                 continue
             seeded = base / f"s{group.index}"
             system = mk.create()
+            if ingest:
+                system.ingest = ingest
             # `plain` is the hook capture alone; `user-scope` adds the save to the user scope that
             # the start briefing tells an agent to make for a preference stated for every project
             # (the benchmark arm's default, `systems/memoryking.py`).
@@ -651,12 +655,29 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seeds", nargs="+", type=int, default=[1, 2, 3])
     parser.add_argument("--mode", default="plain", choices=MODES)
     parser.add_argument("--json", help="write every row (with the shown texts) to this file")
+    parser.add_argument(
+        "--ingest", default="", help="how the arm is fed (default: the save hook, as installed)"
+    )
+    parser.add_argument(
+        "--long-sessions",
+        type=int,
+        default=0,
+        help="exchanges of plain work added to every session",
+    )
     args = parser.parse_args(argv)
     rows: list[dict] = []
     for seed in args.seeds:
         for size in args.size:
             for track in args.track:
-                got = preflight(track, size, seed, mode=args.mode, keep_texts=bool(args.json))
+                got = preflight(
+                    track,
+                    size,
+                    seed,
+                    mode=args.mode,
+                    keep_texts=bool(args.json),
+                    ingest=args.ingest,
+                    long_sessions=args.long_sessions,
+                )
                 rows += got
                 print(f"seed {seed} size {size} {track}: {len(got)} tasks", file=sys.stderr)
     if args.json:

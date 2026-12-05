@@ -131,6 +131,112 @@ class FakeBatchModel:
         return provider
 
 
+class IdleLoopTests(DaemonCase):
+    """An idle store is left alone: no claim request, so no receipt, lease renewal or anchor write."""
+
+    def loop(self):
+        from memoryking.embedding_loop import EmbeddingLoop
+
+        provider = FakeBatchModel()
+        self.store.embedder = provider
+        loop = EmbeddingLoop(
+            self.store, self.server.path, self.owner_file, provider, batch=4, records_per_call=4
+        )
+        loop.enable_new_projects()
+        return loop, provider
+
+    def settle(self, loop):
+        while loop.tick():
+            pass
+
+    def counts(self):
+        with self.store.lock:
+            return (
+                self.store.db.execute("SELECT count(*) FROM receipts").fetchone()[0],
+                self.store.db.total_changes,
+                dict(self.store.anchor),
+            )
+
+    def ticks(self, loop, n):
+        from memoryking import embedding_worker
+
+        with patch.object(embedding_worker, "run_batch", wraps=embedding_worker.run_batch) as run:
+            done = [loop.tick() for _ in range(n)]
+        return done, run.call_count
+
+    def test_an_idle_loop_makes_no_request_and_writes_nothing(self):
+        for n in range(3):
+            self.capture(f"k{n}", f"Observation number {n} about the release train.")
+        loop, provider = self.loop()
+        self.settle(loop)
+        self.assertEqual(sum(provider.calls), 3)
+        before = self.counts()
+        done, requests = self.ticks(loop, 20)
+        self.assertEqual(done, [0] * 20)
+        self.assertEqual(requests, 0)
+        self.assertEqual(self.counts(), before)  # no receipt, no row changed, anchor untouched
+
+    def test_a_record_added_while_idle_is_claimed_on_the_next_tick(self):
+        self.capture("k0", "The first observation about the release train.")
+        loop, provider = self.loop()
+        self.settle(loop)
+        self.assertEqual(self.ticks(loop, 3)[1], 0)
+        self.capture("k1", "A second observation, written while the loop was idle.")
+        done, requests = self.ticks(loop, 1)
+        self.assertEqual(done, [1])
+        self.assertGreaterEqual(requests, 1)
+        self.assertEqual(sum(provider.calls), 2)
+
+    def set_job(self, state, lease_until):
+        with self.store.lock:
+            self.store.db.execute(
+                "UPDATE embedding_jobs SET state=?,lease_until=?,attempts=1,fence=fence+1 WHERE position=(SELECT max(position) FROM embedding_jobs WHERE observation IS NOT NULL)",
+                (state, lease_until),
+            )
+            if self.store.db.in_transaction:
+                self.store.db.commit()
+
+    def test_a_job_whose_lease_has_expired_is_claimed_and_a_live_lease_is_not(self):
+        self.capture("k0", "An observation about the release train.")
+        loop, provider = self.loop()
+        self.settle(loop)
+        calls = sum(provider.calls)
+        self.set_job("leased", self.store.clock.utc_ms() + 3_600_000)  # held by a live worker
+        done, requests = self.ticks(loop, 3)
+        self.assertEqual((done, requests), ([0, 0, 0], 0))
+        self.set_job("leased", 1)  # the worker is gone and its lease ran out
+        done, requests = self.ticks(loop, 1)
+        self.assertEqual(done, [1])
+        self.assertEqual(sum(provider.calls), calls + 1)
+
+    def test_a_project_with_no_live_partition_is_left_to_the_claim_to_answer(self):
+        self.capture("k0", "An observation about the release train.")
+        loop, provider = self.loop()
+        self.settle(loop)
+        fingerprint = provider.fingerprint
+        with self.store.lock:
+            self.assertFalse(loop.has_work("p"))  # live partition, nothing to do
+            self.assertTrue(loop.has_work("no-such-project"))  # no row: the claim says so
+            for change in (
+                "state='disabled'",  # a claim answers embedding_disabled
+                "state='experimental',incarnation='hist_other'",  # history_changed
+            ):
+                self.store.db.execute(
+                    f"UPDATE embedding_partitions SET {change} WHERE project='p' AND fingerprint=?",
+                    (fingerprint,),
+                )
+                self.assertTrue(loop.has_work("p"), change)
+
+    def test_pending_jobs_are_still_claimed(self):
+        for n in range(6):
+            self.capture(f"k{n}", f"Observation number {n} about the release train.")
+        loop, provider = self.loop()
+        self.assertEqual(loop.tick(), 4)
+        self.assertEqual(loop.tick(), 2)
+        self.assertEqual(sum(provider.calls), 6)
+        self.assertEqual(self.ticks(loop, 2)[1], 0)
+
+
 class LoopTests(DaemonCase):
     def test_the_loop_indexes_in_batches_and_status_shows_progress_until_done(self):
         from memoryking.embedding_loop import EmbeddingLoop

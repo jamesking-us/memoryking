@@ -13,6 +13,9 @@ the briefing text:
   session is listed once; and against the haystack: the date is the date of the session the
   named item's text belongs to, and the listed sessions are distinct sessions.
 
+The briefing is asked for with its section (`dates_and_counts: "on"`; a briefing is without it by
+default).
+
 Nothing of the data is written to the output: question ids, types, counts and figures only.
 
     python tools/dates_coverage.py --seed 1 --seed 2 --stores /tmp/mk104/turn --output out.json
@@ -206,6 +209,12 @@ def main() -> int:
     parser.add_argument(
         "--build", action="store_true", help="seed a store that is not built yet (about 30 s each)"
     )
+    parser.add_argument(
+        "--default-briefing",
+        action="store_true",
+        help="ask for the briefing as a caller gets it by default, without the section (the "
+        "coverage figures of the product as it is; every row then has no section)",
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--daemon-src",
@@ -221,6 +230,8 @@ def main() -> int:
     )
     args = parser.parse_args()
     cc.REPEATS = max(1, args.repeats)
+    # the section is off by default; this asks for it, unless the default briefing is wanted
+    cc.arm.MemoryKing.dates_and_counts = not args.default_briefing
     if args.daemon_src:
         plain = cc.arm.MemoryKing._env
 

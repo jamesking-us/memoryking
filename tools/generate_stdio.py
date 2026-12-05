@@ -8,6 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+HIDDEN = {"retrieval": {"Brief": ("dates_and_counts",)}}
 DEFAULTED = ("project", "bindings", "max_output_tokens", "tokenizer")
 # Per tool, further fields the bridge fills: a checkpoint saves from a minimal body.
 TOOL_DEFAULTED = {
@@ -324,6 +325,11 @@ def generate():
         for name, actions, read_only in groups:
             branches = []
             defs = copy.deepcopy(schema["$defs"])
+            # Request fields for measuring and programs, not offered to a model (the tool
+            # schemas are short on purpose); the daemon still accepts them.
+            for hidden in HIDDEN.get(source, {}):
+                for field in HIDDEN[source][hidden]:
+                    defs[hidden]["properties"].pop(field, None)
             for branch in schema["oneOf"]:
                 if branch["properties"]["action"]["const"] not in actions:
                     continue
