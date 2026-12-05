@@ -1056,3 +1056,6 @@ Every step of the hand-over is done except the merge of the docs pull request (#
 - The image id the rehearsal reports (`e1c8e281...`) is not the registry digest; the digest `docker push` printed is the one signed and published.
 - This machine's stores are on 0.5.0: the WSL2 store side from PyPI, the container from the image by digest (volumes kept).
 - Still for later, unchanged: `check_docs.py`'s longhaul example on Windows, the cursor file left by `--remove`, and "from the package index" for a local build of the same version.
+
+### 2026-12-05 14:33 UTC: #29 is merged; 0.5.0 is finished
+The owner had the docs pull request #29 merged. `main` is at `23ff7d9f4ec608d59b8cc745bac17a11fa80dabb`, and the deployment guide shows the 0.5.0 image digest. No step of the 0.5.0 release is open.
