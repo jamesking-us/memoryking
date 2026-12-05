@@ -1,0 +1,242 @@
+"""A short section of dates and counts for a text briefing, built from the records it shows.
+
+A text briefing lists records by relevance and the arithmetic over them is left to the reader:
+which of two events came first, how many days lie between them, in how many sessions a thing
+was mentioned. When the wording of the question asks for that, the briefing adds one section
+after the items, with no model and nothing from the store beyond the items already rendered.
+
+The wording rule (the question alone, case ignored):
+
+* `dates`: the question asks about order, a date or a duration: `how many|long` followed within a
+  few words by a unit of time (`how many days`, `how long`), `when did|was|were`, `what date|day|
+  month|year`, `in what order`, `the order of`, `which ... first|earlier|later|before|after|most
+  recently`, `before or after`, `how much earlier|later`, `chronological`.
+* `counts`: the question asks for a count or a total (`domain.breadth.wants_breadth`).
+
+A question that matches both is a `dates` question: "how many days between" is arithmetic over
+two dates, which `wants_breadth` also leaves out.
+
+The section states no answer and quotes nothing but the question's own words. It holds at most
+`CEILING` characters and is left out when it would hold nothing to set out.
+
+* `dates`: the shown observations in date order, oldest first, one line per day (records of one
+  day share a line, which names their items), with the weekday, the days from the line above and
+  the days to the briefing's own date (the `as_of` instant when the question names one, else
+  the moment it was asked). Fewer than two different days: no section.
+* `counts`: the distinct sessions among the shown observations that hold a statement with the
+  words of the question, in date order, each with its date and the first item that holds such a
+  statement, and their number. The store has no session identity, so a session is what it can
+  tell: records of one source observed on one day. It is a count of occasions that mention the
+  thing, never of the things.
+"""
+
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from typing import Any
+
+from memoryking.domain.breadth import wants_breadth
+from memoryking.domain.briefing import FURTHER
+from memoryking.domain.lexicon import STOP, analyze
+
+RULE = "dates-and-counts-v1"
+CEILING = 1200  # characters of the section, headings included, fixed
+MAX_LINES = 14  # lines listed; a longer list keeps the best ranked days and says so
+
+_UNIT = r"(?:days?|weeks?|months?|years?|hours?|minutes?)"
+DATES = re.compile(
+    rf"\bhow (?:many|long)\b(?:\W+\w+){{0,3}}?\W+{_UNIT}\b"
+    r"|\bhow long\b"
+    r"|\bwhen (?:did|was|were|is|do|does|will)\b"
+    r"|\bwhat (?:date|day|month|year|time)\b"
+    r"|\bin what order\b|\border (?:of|in which)\b|\bchronolog"
+    r"|\bwhich\b[^?.]{0,60}?\b(?:first|earlier|earliest|later|latest|before|after|most recent(?:ly)?)\b"
+    r"|\bbefore or after\b|\bhow much (?:earlier|later|sooner)\b",
+    re.IGNORECASE,
+)
+# Words of a question that ask for the arithmetic and say nothing of the thing.
+ASKING = frozenset(
+    "many much total number amount altogether combined different times time overall count".split()
+)
+
+
+def rule(query: str) -> str | None:
+    """`dates`, `counts` or None: which section the wording of the question asks for."""
+    if DATES.search(query):
+        return "dates"
+    if wants_breadth(query):
+        return "counts"
+    return None
+
+
+def _day(ms: int) -> int:
+    return datetime.fromtimestamp(ms / 1000, timezone.utc).toordinal()
+
+
+def _label(ordinal: int) -> str:
+    return datetime.fromordinal(ordinal).strftime("%a %Y-%m-%d")
+
+
+def _numbered(shown: list[tuple[int, dict[str, Any]]]) -> list[tuple[int, int, dict[str, Any]]]:
+    """(item number, day, item) for each shown observation that is dated, one place a record."""
+    seen: set[str] = set()
+    result = []
+    for number, item in shown:
+        observed = item.get("observed_at_ms")
+        if (
+            item.get("authority") != "observed_episode"
+            or not isinstance(observed, int)
+            or observed <= 0
+            or item.get("selection_reason") == FURTHER
+            or str(item.get("reference")) in seen
+        ):
+            continue
+        seen.add(str(item.get("reference")))
+        result.append((number, _day(observed), item))
+    return result
+
+
+def _fit(head: list[str], lines: list[str], tail: list[str]) -> list[str] | None:
+    """The section within CEILING: lines are dropped from the end of `lines` until it fits."""
+    keep = lines[:MAX_LINES]
+    while keep:
+        text = "\n".join([*head, *keep, *tail])
+        if len(text) <= CEILING:
+            return [*head, *keep, *tail]
+        keep.pop()
+    return None
+
+
+def dated(shown: list[tuple[int, dict[str, Any]]], reference_ms: int) -> list[str]:
+    """The `dates` section: one line a day, oldest first (see the module note)."""
+    records = _numbered(shown)
+    days: dict[int, list[int]] = {}
+    for number, day, _ in records:
+        days.setdefault(day, []).append(number)
+    if len(days) < 2:
+        return []
+    now = _day(reference_ms)  # the date of the briefing
+    total = len(days)
+    if total > MAX_LINES:  # the days of the best ranked items
+        best = sorted(days, key=lambda d: min(days[d]))[:MAX_LINES]
+        days = {d: days[d] for d in best}
+    order = sorted(days)
+
+    def line(index: int, day: int) -> str:
+        items = ", ".join(f"g{n}" for n in sorted(days[day])[:4])
+        if len(days[day]) > 4:
+            items += ", ..."
+        since = "start" if index == 0 else f"+{day - order[index - 1]} d prev"
+        gap = now - day
+        to = f"{gap} d to ref" if gap >= 0 else f"{-gap} d after ref"
+        return f"- {_label(day)} · {items} · {since} · {to}"
+
+    note = (
+        "_Dates are when each record was observed (UTC), oldest first; `prev` is the days from the"
+        f" line above and `ref` the briefing's date, {_label(now)}."
+        + (
+            f" {len(order)} of the {total} dates, from the best ranked items."
+            if total > MAX_LINES
+            else ""
+        )
+        + " It sets out dates and gives no answer._"
+    )
+    fitted = _fit(
+        ["## Dates and gaps (from the items above)", "", note],
+        [line(i, d) for i, d in enumerate(order)],
+        [],
+    )
+    return fitted or []
+
+
+def keys(query: str) -> list[str]:
+    """The words of the question that name the thing: its stems, in order, without stop words
+    and the words that ask for a count."""
+    found: dict[str, str] = {}
+    for token, stemmed in analyze(query):
+        if token in STOP or token in ASKING or len(token) < 3:
+            continue
+        found.setdefault(stemmed or token, token)
+    return list(found.values())
+
+
+def _needed(count: int) -> int:
+    return count if count < 2 else max(2, -(-count // 2))
+
+
+def _matches(text: str, wanted: set[str]) -> bool:
+    """Whether one statement of `text` (a sentence or a line) holds enough of the words."""
+    need = _needed(len(wanted))
+    for statement in re.split(r"(?<=[.!?])\s+|\n+", text):
+        held = {s or t for t, s in analyze(statement)} & wanted
+        if len(held) >= need:
+            return True
+    return False
+
+
+def counted(query: str, shown: list[tuple[int, dict[str, Any]]]) -> list[str]:
+    """The `counts` section: the sessions that mention the question's words (see the note)."""
+    words = keys(query)
+    if not words:
+        return []
+    wanted = {s or t for t, s in analyze(" ".join(words))}
+    sessions: dict[tuple[str, int], int] = {}
+    # Every shown passage counts (a further passage of a record is a passage of its session);
+    # the item named is the lowest-numbered one that holds such a statement.
+    for number, item in shown:
+        observed = item.get("observed_at_ms")
+        if (
+            item.get("authority") != "observed_episode"
+            or not isinstance(observed, int)
+            or observed <= 0
+            or not _matches(str(item.get("text", "")), wanted)
+        ):
+            continue
+        key = (str(item.get("source", "")), _day(observed))
+        sessions[key] = min(number, sessions.get(key, number))
+    if not sessions:
+        return []
+    ordered = sorted(sessions.items(), key=lambda kv: (kv[0][1], kv[1]))
+    listed = [f"- {_label(day)} · g{number}" for (_, day), number in ordered]
+    note = (
+        "_Sessions (records of one source on one day) that hold a statement with the words"
+        f" {', '.join(f'`{w}`' for w in words[:6])}, oldest first. This counts sessions that"
+        " mention it, not how many things there are, and gives no answer._"
+    )
+    closing = f"Sessions that mention it: {len(ordered)}" + (
+        f" (the first {min(len(ordered), MAX_LINES)} listed)" if len(ordered) > MAX_LINES else ""
+    )
+    fitted = _fit(
+        ["## Sessions that mention it (from the items above)", "", note], listed, ["", closing]
+    )
+    return fitted or []
+
+
+def section(
+    query: str, shown: list[tuple[int, dict[str, Any]]], reference_ms: int
+) -> tuple[str | None, list[str]]:
+    """(the rule that applied, the lines of the section); no lines when there is nothing to set out."""
+    kind = rule(query)
+    if kind == "dates":
+        return kind, dated(shown, reference_ms)
+    if kind == "counts":
+        return kind, counted(query, shown)
+    return kind, []
+
+
+HEADINGS = {
+    "## Dates and gaps (from the items above)": "dates",
+    "## Sessions that mention it (from the items above)": "counts",
+}
+
+
+def section_trace(text: str) -> dict[str, Any] | None:
+    """What the receipt says of a rendered text: the rule and which section it added, or None.
+
+    Read from the text itself, so the trace and the delivered bytes cannot disagree; the
+    section is a function of the packet and the question, so a replay returns the same bytes."""
+    for line in text.splitlines():
+        if line in HEADINGS:
+            return {"rule": RULE, "section": HEADINGS[line]}
+    return None

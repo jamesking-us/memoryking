@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from memoryking.domain.briefing import FURTHER
+from memoryking.domain.briefing_dates import section
 from memoryking.domain.names import held, split
 from memoryking.domain.provenance import (
     ACCEPTED_PREFERENCE,
@@ -303,8 +304,18 @@ def _notes(item: dict[str, Any]) -> list[str]:
     return notes
 
 
-def render_brief(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+def _reference(packet: dict[str, Any]) -> int:
+    """The briefing's own date: the instant it is as of, else the moment it was asked."""
+    snapshot = packet.get("snapshot")
+    as_of = snapshot.get("as_of_ms") if isinstance(snapshot, dict) else None
+    evaluated = packet.get("evaluated_ms")
+    return as_of if isinstance(as_of, int) else evaluated if isinstance(evaluated, int) else 0
+
+
+def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list[dict[str, Any]]]:
+    """`dates`: add the section of dates or counts the wording of the question asks for."""
     lines: list[str] = []
+    shown: list[tuple[int, dict[str, Any]]] = []  # numbered observations, for that section
     sources: list[str] = []
     entries: list[dict[str, Any]] = []
     objective = packet.get("objective") or "briefing"
@@ -401,6 +412,7 @@ def render_brief(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
                 for item in items:
                     number += 1
                     tag = f"g{number}"
+                    shown.append((number, item))
                     notes = _notes(item)
                     if marks.get(id(item)):
                         notes.append("holds " + ", ".join(f"`{p}`" for p in marks[id(item)]))
@@ -465,6 +477,10 @@ def render_brief(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
             line, entry = _item_source(tag, item)
             sources.append(line)
             entries.append(entry)
+    if dates and not start:
+        extra = section(str(packet.get("objective") or ""), shown, _reference(packet))[1]
+        if extra:
+            lines.extend(["", *extra])
     conflicts = packet.get("conflicts", [])
     if conflicts:
         lines.extend(["", "## Conflicts"])
@@ -590,9 +606,11 @@ def render_resume(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     return "\n".join(lines) + "\n", entries
 
 
-def textualize(packet: dict[str, Any], kind: str, count: Any) -> dict[str, Any]:
+def textualize(
+    packet: dict[str, Any], kind: str, count: Any, dates: bool = False
+) -> dict[str, Any]:
     """Wrap a rendered packet in the text envelope, recounting its tokens."""
-    text, sources = render_brief(packet) if kind == "brief" else render_resume(packet)
+    text, sources = render_brief(packet, dates) if kind == "brief" else render_resume(packet)
     envelope: dict[str, Any] = {k: packet[k] for k in ENVELOPE_FIELDS if k in packet}
     envelope["format"] = "text"
     envelope["text"] = text
