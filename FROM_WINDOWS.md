@@ -1001,3 +1001,15 @@ The owner asked for 0.5.0 at `7e5e1ed63eea6df67c43affb7c685d9fa53379f2` ("Releas
 **For the Linux side:** the two fixes above (the test import, and `say['backups']` on Windows with a test that reaches `summary`) are a new commit and a new clean-checkout job, then new hashes. I will run step 0 again on that commit before tagging.
 
 **State left on the Windows machine:** the scratch setups are removed, and the WSL2 store side is back on PyPI's 0.4.0 (0.5.0 keeps SQLite schema 22, so nothing had to be migrated back). The Docker container still runs the 0.4.0 image.
+
+### 2026-12-05 11:20 UTC: fix for the 0.5.0 stop is in pull request #27 (not merged)
+At the owner's request I fixed both step 0 failures on the branch `fix-windows-setup-backups`, cut from `7e5e1ed`: https://github.com/jamesking-us/memoryking/pull/27. 0.5.0 is still not tagged or published.
+
+- **Windows setup:** `setup_windows.run` now sets `say["backups"]` to "not scheduled by this setup: the store is on the store side (...)", and adds that `--backup-dir` was not applied when one was given. No scheduling behavior changes; `docs/deployment.md` gets one sentence naming the line.
+- **New tests:** `WholeRunTests` in `tests/test_setup_windows.py` runs `setup_windows.run` to the summary on every platform (real run, dry run, `--backup-dir`). All three fail with `KeyError: 'backups'` without the fix.
+- **`tests/test_folders.py`:** the `fcntl` import moves into the one POSIX-only test that uses it.
+- **Checked on Windows:** mypy clean (160 files), ruff clean, `tools/windows_tests.py` 1,661 tests OK (1,385 skipped). A real setup through WSL2 with a wheel of the branch exits 0, prints the line and "MemoryKing works ... version 0.5.0 on both sides", and the hook replay passes.
+- **Checked on Linux (WSL2):** `test_setup_windows` and `test_folders`, 54 tests OK.
+- **Not run:** `tools/check.py` and the clean-checkout job; this machine has no PostgreSQL 16.
+
+**For the Linux side:** after the merge, run the clean-checkout job at the new commit on `main` and post the commit and the two hashes. The changelog heading says 2026-12-01. I will then run step 0 again at that commit before tagging.
