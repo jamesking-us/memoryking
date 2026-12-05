@@ -100,7 +100,7 @@ Prompt hook and `recall` with the task, current value first (of 40), base:
 | 200 long | 30 | 24 |
 | 2,000 long | 19 | 15 |
 
-With the tried rule every short-history T2 cell (all seven readers, both sizes) was identical to base. The long-history T2 run with the tried rule and the T2 runs on seed 32 had not finished when the change was reverted and are not reported; the decision did not depend on them, since the rule was already slower.
+With the tried rule every short-history T2 cell (all seven readers, both sizes) was identical to base. The long-history T2 run with the tried rule (it had finished seeds 1 and 2 and seed 3 at 200 sessions, with no summary yet) and the T2 runs on seed 32 (not started) were **stopped**, not finished, after the change had been reverted, and give no figure; the decision did not depend on them, since the rule was already slower.
 
 ## Time
 
@@ -117,7 +117,7 @@ Paired by store and round, tried against base: at 2,000 long sessions the hook's
 
 ## Context coverage and gates
 
-Hooks-shaped coverage with parts (`tools/context_coverage.py --unit parts2u --limit 20`, seeds 1 to 5, 80 questions, 73 scored), identical for the two codes: all evidence 0.904, any 0.973, strict 0.836, lenient 0.932 (the rule never acts there, the parts' keys are not hook keys). The same tool's turn shape has no hook keys either, so the tried code runs base's queries on it unchanged. The runs on the real-hook unit (`hookproduct`) and the full turn shape for the two codes had not finished when the change was reverted and are not reported.
+Hooks-shaped coverage with parts (`tools/context_coverage.py --unit parts2u --limit 20`, seeds 1 to 5, 80 questions, 73 scored), identical for the two codes: all evidence 0.904, any 0.973, strict 0.836, lenient 0.932 (the rule never acts there, the parts' keys are not hook keys). The same tool's turn shape has no hook keys either, so the tried code runs base's queries on it unchanged. The runs on the real-hook unit (`hookproduct`) and the full turn shape were **stopped**, not finished, after the change had been reverted: the base run on `hookproduct` was near its end (about 78 of 80 questions) with no summary written, and the tried-code `hookproduct` run and both turn-shape runs had not started. They give no figure; the decision did not depend on them.
 
 `tools/check.py` passed with the rule in place (commit `774d99e`), no threshold changed; the evidence-recall, retrieval-benchmark and stale-facts gate figures were identical for the two codes except seconds. The PostgreSQL suites passed with the rule (the lexical-search tests, 45, and the PostgreSQL test files, 380). After the revert `tools/check.py` passes again (see the last section).
 
