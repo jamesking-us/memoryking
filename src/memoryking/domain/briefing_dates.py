@@ -8,9 +8,12 @@ after the items, with no model and nothing from the store beyond the items alrea
 The wording rule (the question alone, case ignored):
 
 * `dates`: the question asks about order, a date or a duration: `how many|long` followed within a
-  few words by a unit of time (`how many days`, `how long`), `when did|was|were`, `what date|day|
-  month|year`, `in what order`, `the order of`, `which ... first|earlier|later|before|after|most
-  recently`, `before or after`, `how much earlier|later`, `chronological`.
+  few words by days, weeks, months or years; `how long have|had|has`; `when did|was|were`;
+  `what date|day|month|year`; `in what order`; `the order of`; `which|who|what ... first|earlier|
+  later|most recently`; `which ... before|after`; `before or after`; `how much earlier|later`;
+  `chronological`; and a date given relative to the day it is asked (`two weeks ago`, `last
+  week`, `last Tuesday`). A time of day (`what time`), a length of time that is not a distance
+  between dates (`how long is the drive`, `how many hours`) are not.
 * `counts`: the question asks for a count or a total (`domain.breadth.wants_breadth`).
 
 A question that matches both is a `dates` question: "how many days between" is arithmetic over
@@ -44,15 +47,19 @@ RULE = "dates-and-counts-v1"
 CEILING = 1200  # characters of the section, headings included, fixed
 MAX_LINES = 14  # lines listed; a longer list keeps the best ranked days and says so
 
-_UNIT = r"(?:days?|weeks?|months?|years?|hours?|minutes?)"
+_UNIT = r"(?:days?|weeks?|months?|years?)"
+_AGO = r"(?:an?|\d+|one|two|three|four|five|six|seven|eight|nine|ten|few|several)"
 DATES = re.compile(
     rf"\bhow (?:many|long)\b(?:\W+\w+){{0,3}}?\W+{_UNIT}\b"
-    r"|\bhow long\b"
+    r"|\bhow long (?:have|had|has|ago)\b"
     r"|\bwhen (?:did|was|were|is|do|does|will)\b"
-    r"|\bwhat (?:date|day|month|year|time)\b"
+    r"|\bwhat (?:date|day|month|year)\b"
     r"|\bin what order\b|\border (?:of|in which)\b|\bchronolog"
-    r"|\bwhich\b[^?.]{0,60}?\b(?:first|earlier|earliest|later|latest|before|after|most recent(?:ly)?)\b"
-    r"|\bbefore or after\b|\bhow much (?:earlier|later|sooner)\b",
+    r"|\b(?:which|who|what)\b[^?.]{0,80}?\b(?:first|earlier|earliest|later|latest|most recent(?:ly)?)\b"
+    r"|\bwhich\b[^?.]{0,60}?\b(?:before|after)\b"
+    r"|\bbefore or after\b|\bhow much (?:earlier|later|sooner)\b"
+    rf"|\b{_AGO}\s+{_UNIT}\s+ago\b"
+    r"|\blast (?:week|weekend|month|year|(?:mon|tues|wednes|thurs|fri|satur|sun)day)\b",
     re.IGNORECASE,
 )
 # Words of a question that ask for the arithmetic and say nothing of the thing.
