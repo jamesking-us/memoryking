@@ -387,8 +387,7 @@ def ensure_credential(
         # The grant was asked for again and the principal's credential is the file's already:
         # nothing was issued on this run, so the summary does not say it was.
         say["credential"] = (
-            f"{path.name} kept (already there; its grant on project {args.project} was "
-            "restated)"
+            f"{path.name} kept (already there; its grant on project {args.project} was restated)"
         )
         return
     atomic(path, token.encode())
@@ -413,8 +412,7 @@ def ensure_folder(
     if written:
         atomic(path, record.token.encode())
     ending = (
-        f"; it is granted on a project when a folder is first opened. {folder} is project "
-        f"{project}"
+        f"; it is granted on a project when a folder is first opened. {folder} is project {project}"
     )
     if written:
         say["credential"] = (
