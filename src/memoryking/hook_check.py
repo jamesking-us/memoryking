@@ -31,6 +31,8 @@ EVENTS = {
     "pre-compact": "PreCompact",
     "session-end": "SessionEnd",
 }
+# Installed by default, left out with `--no-turn-hook`: doctor lists it, the replay does not need it.
+OPTIONAL = {"turn": "Stop"}
 PROMPT_DEADLINE = 1.5
 
 
@@ -51,7 +53,7 @@ def commands(settings: Path) -> dict[str, Command]:
                     line = " ".join([line, *map(str, args)])
                 if "memoryking" in line and " hook " in line:
                     kind = line.split(" hook ", 1)[1].split()[0]
-                    if EVENTS.get(kind) == event:
+                    if (EVENTS | OPTIONAL).get(kind) == event:
                         found[kind] = (
                             [str(hook.get("command", "")), *map(str, args)]
                             if isinstance(args, list)
@@ -222,6 +224,28 @@ def settings_files(args: Any) -> list[Path]:
     return [path for path in found if path.is_file()]
 
 
+def folder_line(spec: str, profile: str, python: str | None) -> str:
+    """Which project this folder has, read from the store side's record of folders. Reading
+    only: a folder with no project yet is said so, and none is made (a session opening it makes
+    it), so doctor never creates a project or a grant."""
+    from types import SimpleNamespace
+
+    from memoryking import folders
+
+    owner = profile.removesuffix("-agent")
+    try:
+        key = folders.session_key(Path.cwd())
+        reply = folders.through_relay(
+            SimpleNamespace(relay=spec, relay_profile=owner, relay_python=python), "list"
+        )
+    except Exception:  # a lookup that fails leaves doctor's other findings as they are
+        return "this folder: not looked up (the store side's list of folders could not be read)"
+    for item in reply.get("items", []):
+        if item.get("folder") == key and item.get("granted"):
+            return f"this folder: project {item['project']}"
+    return "this folder: no project yet (made when a session opens it)"
+
+
 def doctor(args: Any) -> int:
     """`memoryking doctor` where the store is behind a relay (Windows), or `--replay-hooks`."""
     from memoryking import __version__
@@ -251,10 +275,21 @@ def doctor(args: Any) -> int:
         else "string form (Git Bash and PowerShell)"
     )
     print(f"hooks: {', '.join(sorted(found))} in {path}, {form}")
+    if "turn" in found:
+        print("after-turn hook: installed (saves each finished turn, Stop)")
+    else:
+        print(
+            "after-turn hook: not installed (left out with --no-turn-hook, or set up before it "
+            "existed; run `memoryking setup claude-code` again to add it)"
+        )
     if not spec or not profile:
         print("next step: run `memoryking setup claude-code` again; these hooks name no relay")
         return 1
-    print(f"back end: {spec}, store-side profile {profile}, project {where.get('project', '?')}")
+    project = where.get("project")
+    print(
+        f"back end: {spec}, store-side profile {profile}, "
+        + (f"project {project}" if project else "a project per folder")
+    )
     try:
         endpoint, _ = connect(spec, None, None, where.get("relay-python"), profile)
     except LocalError as exc:
@@ -274,6 +309,8 @@ def doctor(args: Any) -> int:
     print(
         f"store side: reachable through the relay; daemon running; version {__version__} on both sides"
     )
+    if not where.get("project"):
+        print(folder_line(spec, profile, where.get("relay-python")))
     kind, _, name = spec.partition(":")
     from memoryking.setup_windows import on_store_side, quiet
 

@@ -45,6 +45,7 @@ cannot drift from what the service says. Codes are grouped by their first word.
 | Code | What to do |
 | --- | --- |
 | `backup_archive_limit` | The backup exceeds its archive size limit. |
+| `backup_dir_unsupported` | On Windows --backup-dir is a store-side path: in WSL2 one on the distro's own disk (not /mnt/...), with Docker one inside a volume such as /home/memoryking/backups. |
 | `backup_invalid` | The backup manifest or files failed verification. |
 | `backup_requires_new_directory` | Back up into a new directory. |
 | `backup_requires_new_external_directory` | Back up into a new directory outside the store and control paths. |
@@ -374,6 +375,7 @@ cannot drift from what the service says. Codes are grouped by their first word.
 
 | Code | What to do |
 | --- | --- |
+| `folder_path_unsupported` | Through the relay a folder must be an absolute Windows path on a drive (C:\...) or a share (\\server\share\...); open the session there or set up with --project NAME. |
 | `folder_project_unavailable` | No project could be made for this folder: the agent credential is revoked, expired or replaced, or no free name was found; run `memoryking setup <host>` again. |
 | `folder_record_invalid` | The record of folders in the control directory (folders.json) is damaged; fix or remove it, then run `memoryking folders` to see what it holds. |
 | `folder_unknown` | No folder of that path is in the record; `memoryking folders` lists them. |
@@ -715,7 +717,7 @@ cannot drift from what the service says. Codes are grouped by their first word.
 
 | Code | What to do |
 | --- | --- |
-| `per_folder_unsupported` | Setup without --project (a project per folder) needs the local store on macOS or Linux; on Windows and with the shared PostgreSQL profile, pass --project NAME. |
+| `per_folder_unsupported` | A project per folder needs the local store (macOS, Linux, or a Windows setup without --project); with the shared PostgreSQL profile pass --project NAME. |
 
 ## plan
 

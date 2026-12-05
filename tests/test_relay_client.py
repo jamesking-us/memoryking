@@ -78,6 +78,28 @@ class RelayClientTests(unittest.TestCase):
         with mock.patch("importlib.util.find_spec", return_value=None):  # no tiktoken here
             RelayEndpoint(fake(lacking + ECHO)).close()
 
+    def test_a_closed_relay_cannot_take_a_byte_of_the_next_ones_handshake(self) -> None:
+        # The reader thread of a relay closes its own pipe, and `close` waits for it: a pipe
+        # closed under a read in flight gave that read the next relay's descriptor.
+        first = RelayEndpoint(fake(HELLO + ECHO))
+        first.close()
+        self.assertFalse(first.reader.is_alive())
+        assert first.process.stdout is not None
+        self.assertTrue(first.process.stdout.closed)
+        for _ in range(60):  # each handshake whole, one relay straight after another
+            with RelayEndpoint(fake(HELLO + ECHO)) as endpoint:
+                self.assertEqual(endpoint.credential, "tok-1")
+        refused = self.fails(
+            "relay_version_mismatch",
+            lambda: RelayEndpoint(
+                fake('out.write(b\'{"relay":1,"version":"0.0.0"}\\n\'); out.flush()\n')
+            ),
+        )
+        self.assertEqual(refused.detail["found"], "0.0.0")
+        slow = RelayEndpoint(fake(HELLO + "import time; time.sleep(60)\n"))
+        slow.close()  # a relay that does not go by itself is ended, and the reader with it
+        self.assertFalse(slow.reader.is_alive())
+
     def test_a_failed_handshake_never_carries_the_token(self) -> None:
         secret = "tok-SECRET-0123456789"
         handshakes = (

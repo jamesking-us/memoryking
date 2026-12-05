@@ -1261,7 +1261,7 @@ def main() -> int:
         "--project",
         help="One project for every folder (as before). Omit it and each folder, meaning the "
         "repository a session runs in, is its own project, made when first opened "
-        "(local store on macOS and Linux)",
+        "(the local store; on Windows, on its WSL2 or container store side)",
     )
     setup.add_argument("--principal", default="agent", help="Agent principal (default agent)")
     setup.add_argument(
@@ -1320,7 +1320,9 @@ def main() -> int:
     setup.add_argument(
         "--backup-dir",
         type=Path,
-        help="Keep scheduled backups here instead of beside the store, such as on another disk",
+        help="Keep scheduled backups here instead of beside the store, such as on another disk "
+        "(on Windows, a directory on the store side: a Linux path in WSL2, a volume's path in "
+        "the container)",
     )
     setup.add_argument("--dry-run", action="store_true", help="Print every change, make none")
     setup.add_argument("--remove", action="store_true", help="Undo this host's registration")
@@ -1346,6 +1348,8 @@ def main() -> int:
         help="Create the store, daemon and agent credential only, and print them as JSON "
         "(the store side of a Windows setup)",
     )
+    # The store side of a per-folder Windows setup: the folder it ran in, as an encoded key.
+    setup.add_argument("--windows-folder", help=argparse.SUPPRESS)
     setup.add_argument(
         "--user-environment",
         action="store_true",
@@ -1486,6 +1490,8 @@ def main() -> int:
         sub.add_argument("--json", action="store_true")
         if name != "list":
             sub.add_argument("folder", type=Path, help="A directory inside the repository")
+            # From `folders` on Windows: FOLDER is a Windows folder's encoded key.
+            sub.add_argument("--windows-key", action="store_true", help=argparse.SUPPRESS)
         if name == "point":
             sub.add_argument("project", help="The project to use for it (made if new)")
     fld.add_argument("--socket", type=Path)
@@ -1921,7 +1927,9 @@ def main() -> int:
                         print(f"  {field} = {value}")
             return 0
         profiles.apply(args, args.profile, args.config)
-        if args.relay:
+        if args.relay and args.command == "folders":
+            pass  # runs on the store side as a command of its own (`folders.through_relay`)
+        elif args.relay:
             attach_relay(args)
         else:
             autostart(args)
@@ -1946,6 +1954,8 @@ def main() -> int:
             }
             else set()
         )
+        if args.command == "folders" and args.relay:
+            optional = {"socket", "credential"}  # the store side finds its own
         if args.command in {"capture", "recall", "summarize"} and args.project is None:
             args.project = os.environ.get("MEMORYKING_PROJECT")
             if not args.project:

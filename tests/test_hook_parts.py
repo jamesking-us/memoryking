@@ -97,6 +97,90 @@ class PartsCase(unittest.TestCase):
         )
 
 
+# What a host writes between the turns of a real session, as shapes with invented values: a
+# snapshot of the prompt and the tools' schemas (a property is itself called `type`, and its
+# value is an object), and a record of a request's shape.
+SNAPSHOT = {
+    "type": "attachment",
+    "attachment": {
+        "type": "prompt_snapshot",
+        "systemPrompt": ["You are the harbour office's clerk and answer in one line."],
+        "tools": [
+            {
+                "name": "lookup_sailing",
+                "description": "Looks a sailing up in the timetable.",
+                "input_schema": {
+                    "type": "object",
+                    "properties": {
+                        "type": {"type": "string", "description": "The kind of sailing."},
+                        "content": {"type": "string"},
+                    },
+                },
+            }
+        ],
+    },
+}
+REQUEST_SHAPE = {
+    "type": "api-request-shape",
+    "tools": [{"name": "lookup_sailing", "input_schema": {"properties": {"type": {"a": 1}}}}],
+    "messages": [{"role": {"type": "user"}, "type": ["text"]}],
+}
+
+
+class HostRecordTests(PartsCase):
+    """A transcript holds records that are not conversation. They are left out and never stop
+    a capture: a hook that raised on one stored nothing of the whole session."""
+
+    def lines(self):
+        return [
+            SNAPSHOT,
+            {"type": "user", "message": {"role": "user", "content": "The ferry leaves at nine."}},
+            REQUEST_SHAPE,
+            {
+                "type": "assistant",
+                "message": {
+                    "role": "assistant",
+                    "content": [{"type": "text", "text": "Noted: the ferry leaves at nine."}],
+                },
+            },
+            SNAPSHOT,
+        ]
+
+    def test_a_session_with_schema_records_is_stored_and_holds_only_what_was_said(self):
+        self.write(self.lines())
+        summary = self.save()
+        self.assertTrue(summary["captured"], summary)
+        said = "\n".join(self.conversation())
+        self.assertIn("The ferry leaves at nine.", said)
+        self.assertIn("Noted: the ferry leaves at nine.", said)
+        for not_said in ("harbour office", "timetable", "kind of sailing", "lookup_sailing"):
+            self.assertNotIn(not_said, said)
+        self.assertEqual(1, self.count("Noted: the ferry leaves at nine."))
+        again = self.save()  # and a second run still adds nothing
+        self.assertFalse(again["captured"], again)
+
+    def test_the_older_readers_leave_such_records_out_too(self):
+        self.write(self.lines())
+        tail = host_hooks.transcript_tail(self.transcript)
+        self.assertIn("User: The ferry leaves at nine.", tail)
+        self.assertNotIn("harbour office", tail)
+        host_hooks.third_party_index(self.transcript)  # read to its end, nothing raised
+
+    def test_a_record_the_reader_cannot_read_is_left_out_and_the_rest_is_kept(self):
+        real = host_hooks._texts
+
+        def texts(value, out, role=None):
+            if isinstance(value, dict) and value.get("type") == "api-request-shape":
+                raise TypeError("a shape this version does not know")
+            return real(value, out, role)
+
+        self.write(self.lines())
+        with patch.object(host_hooks, "_texts", side_effect=texts):
+            summary = self.save()
+        self.assertTrue(summary["captured"], summary)
+        self.assertEqual(1, self.count("Noted: the ferry leaves at nine."))
+
+
 class WholeSessionTests(PartsCase):
     def test_a_session_far_longer_than_the_old_tail_is_stored_whole_in_parts_and_once(self):
         lines = [turn(n) for n in range(120)]  # about 80 KiB of conversation
