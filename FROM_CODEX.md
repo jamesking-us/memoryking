@@ -219,3 +219,21 @@ Normal exit added two `codex-session` records and one `user-codex` record. Proce
 ## 2026-12-05 16:04:37 UTC — WSL2 full-access retry, phase 4
 
 Passed both directions of isolation. In beta, MemoryKing did not supply alpha’s codename and the agent answered unknown. The beta session saved its invented project fact; in alpha the agent did not recover it and answered unknown. In alpha the assistant saved the standing date-format preference with `scope: user`. A new beta session received the preference in its session-start briefing, returned a one-line header with the date in ISO 8601, and created no file. `folders` listed `alpha → alpha [created]` and `beta → beta [created]`. Session count: 8 distinct sessions, 12 invocations including four resumes.
+
+## 2026-12-05 16:05:10 UTC — WSL2 full-access retry, phase 5
+
+Passed. `setup codex --remove` reported that it restored the MCP bridge configuration and deleted the hooks file. `--profile default stop` returned `{"running": false, "stopped": true}`; the scratch socket was gone. Backup and final `config.toml` compared byte for byte and both had SHA-256 `fc72dc886878208b6d7a4dde9fd74f7ce687d6cf7e925167b66ae903e4a670eb`. `hooks.json` was absent before and after. During the check, the real Codex directory saw session rollout JSONL, model metadata cache, other cache and temporary files, and SQLite databases or sidecars for logs, memories, state and thread history. This inventory includes ongoing activity from the coordinating Codex session. The login file was neither copied nor moved. The scratch tree was deleted, and the original `~/.memoryking` was left untouched apart from checking existence (no). No product changes. Session count: 8 distinct sessions, 12 invocations including four resumes.
+
+| Phase | Check | Result |
+| --- | --- | --- |
+| 0 | WSL2, CLI version, prerequisites, documented hook lifecycle and signed-in session | Passed |
+| 1 | Exact setup prompt, venv install, setup preview and summary, 0.5.0 version | Passed |
+| 1 | Doctor and fresh-session MCP registration | Passed |
+| 2 | Exact first-session prompt, note save/recall and MCP tool naming | Passed |
+| 2 | Session-start briefing delivered | Passed |
+| 2 | Prior fact in the first briefing | Not attempted (store had no prior project memory) |
+| 3 | First attempt obeyed the no-tools request | Failed (assistant made MCP calls) |
+| 3 | Hook-only repeat, long capture in parts, user record, hook timing and worker | Passed |
+| 3 | Resume captured only the new turns; fresh session recovered codename and ending | Passed |
+| 4 | Isolation in both directions, cross-project date preference and folder mappings | Passed |
+| 5 | Remove setup, stop service, verify config and hooks, inventory Codex files, delete scratch and protect the real store | Passed |
