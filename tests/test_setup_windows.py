@@ -659,6 +659,102 @@ class CredentialSummaryTests(unittest.TestCase):
         self.assertTrue(say["credential"].startswith("would "), say["credential"])
 
 
+class DockerVolumeNameTests(unittest.TestCase):
+    """A container's volumes follow its name; the default container keeps the names it had."""
+
+    DEFAULT = (
+        ("memoryking-data", "/data"),
+        ("memoryking-control", "/control"),
+        ("memoryking-home", "/home/memoryking"),
+    )
+
+    def create_command(self, name: str, dry_run: bool) -> tuple[list[str], dict[str, str]]:
+        from types import SimpleNamespace
+
+        from memoryking import __version__
+
+        calls: list[list[str]] = []
+
+        def quiet(argv: list[str], timeout: float = 600) -> subprocess.CompletedProcess[bytes]:
+            calls.append(argv)
+            out = f"memoryking {__version__}\n" if argv[1] == "run" and "--rm" in argv else ""
+            code = 1 if argv[1] == "inspect" else 0  # no container of that name yet
+            return subprocess.CompletedProcess(argv, code, out.encode(), b"")
+
+        say: dict[str, str] = {}
+        args = SimpleNamespace(image="memoryking:local", dry_run=dry_run)
+        with (
+            mock.patch("importlib.util.find_spec", return_value=None),
+            mock.patch.object(setup_windows, "quiet", side_effect=quiet),
+        ):
+            setup_windows.install("docker", name, args, say)
+        created = [c for c in calls if c[1:3] == ["run", "-d"]]
+        return (created[0] if created else []), say
+
+    def test_the_default_container_keeps_the_volume_names_it_has_today(self) -> None:
+        self.assertEqual(setup_windows.volumes(), self.DEFAULT)
+        self.assertEqual(setup_windows.volumes("memoryking"), self.DEFAULT)
+        create, say = self.create_command("memoryking", dry_run=False)
+        self.assertEqual(
+            [create[i + 1] for i, word in enumerate(create) if word == "-v"],
+            [f"{v}:{t}" for v, t in self.DEFAULT],
+        )
+        self.assertIn("memoryking-data, memoryking-control, memoryking-home", say["install"])
+
+    def test_another_name_has_volumes_of_its_own_and_shares_none_with_the_default(self) -> None:
+        create, say = self.create_command("mk-check", dry_run=False)
+        mounted = [create[i + 1] for i, word in enumerate(create) if word == "-v"]
+        self.assertEqual(
+            mounted,
+            ["mk-check-data:/data", "mk-check-control:/control", "mk-check-home:/home/memoryking"],
+        )
+        self.assertFalse(any(m.startswith("memoryking-") for m in mounted))
+        self.assertIn("mk-check-data, mk-check-control, mk-check-home", say["install"])
+        dry, said = self.create_command("mk-check", dry_run=True)
+        self.assertIn("mk-check-control:/control", said["install"])
+        self.assertNotIn("memoryking-data", said["install"])
+
+    def test_the_backup_directory_rule_follows_the_container(self) -> None:
+        from types import SimpleNamespace
+
+        inside = SimpleNamespace(backup_dir=Path("/home/memoryking/backups"), no_backups=False)
+        self.assertEqual(
+            "/home/memoryking/backups", setup_windows.store_backup_dir("docker", inside, "mk-check")
+        )
+        outside = SimpleNamespace(backup_dir=Path("/control/backups"), no_backups=False)
+        with self.assertRaises(LocalError):
+            setup_windows.store_backup_dir("docker", outside, "mk-check")
+
+    def removal_text(self, backend: str | None) -> str:
+        from types import SimpleNamespace
+
+        args = SimpleNamespace(
+            host="claude-code", remove=True, dry_run=True, backend=backend, cwd=Path("/tmp")
+        )
+        record = mock.Mock()
+        record.restore_environment.return_value = []
+        out = io.StringIO()
+        with (
+            mock.patch.object(setup_windows, "WindowsRecord", return_value=record),
+            mock.patch.object(setup_windows.setup_host, "remove", return_value=0),
+            mock.patch.object(setup_windows, "clear_cursors", return_value=[]),
+            contextlib.redirect_stdout(out),
+        ):
+            setup_windows.run(args)
+        return out.getvalue()
+
+    def test_the_removal_instructions_name_the_containers_own_volumes(self) -> None:
+        text = self.removal_text("docker:mk-check")
+        self.assertIn("`docker rm -f mk-check`", text)
+        self.assertIn("docker volume rm mk-check-data mk-check-control mk-check-home`", text)
+        self.assertNotIn("memoryking-data", text)
+        default = self.removal_text(None)
+        self.assertIn("`docker rm -f memoryking`", default)
+        self.assertIn(
+            "docker volume rm memoryking-data memoryking-control memoryking-home`", default
+        )
+
+
 class DoctorOutputTests(unittest.TestCase):
     """What `memoryking doctor` prints on the relay path, with the store side faked."""
 
