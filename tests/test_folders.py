@@ -9,7 +9,6 @@ import tempfile
 import threading
 import time
 import unittest
-from argparse import Namespace
 from pathlib import Path
 
 from memoryking import folders
@@ -654,16 +653,17 @@ class FolderTests(unittest.TestCase):
 
 
 class RefusalTests(unittest.TestCase):
-    def test_windows_setup_without_a_project_is_refused_with_its_hint(self):
-        from memoryking import setup_windows
+    def test_the_hint_names_where_a_project_per_folder_works(self):
         from memoryking.domain.hints import hint
 
-        with self.assertRaises(LocalError) as caught:
-            setup_windows.run(Namespace(host="claude-code", project=None))
-        self.assertEqual("per_folder_unsupported", caught.exception.code)
-        self.assertIn("--project", hint("per_folder_unsupported"))
+        # Windows works through its store side (tests/test_windows_paths.py); the shared
+        # PostgreSQL profile still needs --project.
+        self.assertIn("Windows", hint("per_folder_unsupported"))
+        self.assertIn("PostgreSQL profile pass --project", hint("per_folder_unsupported"))
 
-    def test_a_relayed_hook_or_bridge_without_a_project_is_refused(self):
+    def test_a_relayed_hook_from_posix_or_a_bridge_with_both_is_refused(self):
+        """Per-folder through a relay is for a Windows client, whose folder has a Windows key;
+        a POSIX client through a relay has none and is refused rather than filed by its path."""
         env = {k: v for k, v in os.environ.items() if not k.startswith("MEMORYKING_")}
         hook = subprocess.run(
             [
