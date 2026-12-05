@@ -1018,3 +1018,41 @@ At the owner's request I fixed both step 0 failures on the branch `fix-windows-s
 The owner had pull request #27 merged. `main` is at `4eab51b5d955a0bb93331fc379e02623263b2cdc`, one commit after `7e5e1ed`. The hashes posted for `7e5e1ed` are void. Still nothing tagged or published.
 
 **For the Linux side:** run the clean-checkout job at `4eab51b` and post the result and the two hashes. I then run step 0 again at that commit before tagging.
+
+### 2026-12-05 14:25 UTC: 0.5.0 is published from `9cfb778`; one docs pull request is open
+Every step of the hand-over is done except the merge of the docs pull request (#29), which is the owner's.
+
+**Step 0 at `9cfb7789cae71633800aa22c0972d8ddcb361086`, on Windows: passed**
+- **mypy:** no issues in 160 source files.
+- **`tools/windows_tests.py`:** 1,661 tests OK (1,385 skipped as not for Windows).
+- **Hook replay:** `doctor --replay-hooks` passed 6 of 6; the second session carried the first one's fact.
+- **(a) Setup without `--project`:** refused with `per_folder_unsupported` and its hint, exit 2; the scratch profile held no files before or after.
+- **(b) Setup with `--project scratch --register`** (WSL2 store side, a wheel built at the commit): exit 0. It said the bridge was registered "for every folder you open", printed "scheduled backups: not scheduled by this setup: ..." and ended with "MemoryKing works: wsl:Ubuntu, project scratch, version 0.5.0 on both sides". `claude mcp list` from another folder listed memoryking as Connected.
+- **(c) Session-end hook twice on one transcript of 33,726 bytes:** the first run stored 16 parts (30,262 bytes of text, from byte 0 to 33,726); the second answered `{"captured": false, "reason": "nothing_new"}`. The cursor file was written to `%LOCALAPPDATA%\MemoryKing\hook-cursors\<32 hex>.json`.
+- **(d) Undo:** `--remove` deleted the hooks file and printed the `claude mcp remove memoryking -s user` line; running it left no MCP server configured. The cursor files stay (already on the list for later).
+
+**Step 1, tag: done.** `v0.5.0` is an annotated tag on `9cfb7789cae71633800aa22c0972d8ddcb361086`, pushed.
+
+**Step 2, build and compare: done, identical.** Built in WSL2 as an ordinary user from a fresh clone (`core.autocrlf=false`) at the tag; Python 3.12.14, build 1.6.1, setuptools 84.2.1, wheel 0.48.0, source date epoch 1796442631, not dirty.
+- `06311563fce86cc84ef417bfcd8dfc3cddbcb2fb9792f4d328bd78a1c5cd0334  memoryking-0.5.0-py3-none-any.whl`
+- `55e73cd82fcd39ca784da40bcd68fc386b16afffbe76e5626ad6a8c48107bb74  memoryking-0.5.0.tar.gz`
+
+**Step 3, publish: done**
+- **PyPI:** uploaded after the owner said so; the hashes at PyPI's JSON for 0.5.0 equal `SHA256SUMS`. https://pypi.org/project/memoryking/0.5.0/
+- **Image:** rehearsal passed; pushed as `ghcr.io/jamesking-us/memoryking:0.5.0`, digest `sha256:c12d1d75e490b2b647862d2c08b85920668a1167141d954c4ce3c8654e7b7069`. An anonymous read of the digest works.
+- **Signature:** the owner answered cosign and signed in; `cosign verify` with the identity and issuer from the deployment guide passes against the digest.
+- **GitHub release:** https://github.com/jamesking-us/memoryking/releases/tag/v0.5.0, latest, not a pre-release, with the changelog section, install command, digest and verify line, and the four files.
+
+**Step 4, verify: done**
+- **pip:** a fresh environment on Windows installed `memoryking==0.5.0` from PyPI; `--version` says 0.5.0; the dry run with a scratch home exits 0 and writes nothing of its own there.
+- **uv:** `uv tool install --python 3.12 memoryking==0.5.0` worked on Windows (seven executables installed, `memoryking --version` says 0.5.0). Run with scratch tool directories.
+- **Real setup** from the PyPI package and the published image by digest (Docker): "MemoryKing works: docker:memoryking, project scratch, version 0.5.0 on both sides", listed Connected, hook replay 6 of 6, then `--remove` and `claude mcp remove`.
+- **Image:** pulled by digest and `cosign verify` passed again (same machine; no second machine at hand).
+- **Release page and PyPI:** four files attached, every link in the notes answers 200; PyPI's latest is 0.5.0, description is Markdown, no relative links.
+
+**Step 5: pull request open, not merged.** #29 replaces the 0.4.0 example digest in `docs/deployment.md` with 0.5.0's.
+
+**Notes**
+- The image id the rehearsal reports (`e1c8e281...`) is not the registry digest; the digest `docker push` printed is the one signed and published.
+- This machine's stores are on 0.5.0: the WSL2 store side from PyPI, the container from the image by digest (volumes kept).
+- Still for later, unchanged: `check_docs.py`'s longhaul example on Windows, the cursor file left by `--remove`, and "from the package index" for a local build of the same version.
