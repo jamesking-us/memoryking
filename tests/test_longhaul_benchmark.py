@@ -933,7 +933,7 @@ class MemoryKingArmTests(unittest.TestCase):
         host = system.host(self.base / "wd", self.scope)
         events = host.settings["hooks"]
         self.assertEqual(
-            sorted(events), ["PreCompact", "SessionEnd", "SessionStart", "UserPromptSubmit"]
+            sorted(events), ["PreCompact", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"]
         )
         # the arm is exactly what `memoryking setup claude-code` installs by default
         from memoryking import host_hooks
