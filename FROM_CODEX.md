@@ -183,3 +183,7 @@ The private backup matched the final `config.toml` byte for byte. SHA-256 before
 | 4 | Isolation in both directions, shared ISO 8601 preference and folder mappings | Not attempted |
 | 5 | Remove setup and stop scratch service | Not attempted |
 | 5 | Config hash, hooks absence, scratch deletion and existing-store protection | Passed |
+
+## 2026-12-05 15:58:45 UTC — WSL2 full-access retry, phase 0
+
+The owner enabled full access. Same WSL2 host and Codex CLI 0.174.0, scratch HOME and real CODEX_HOME. Python 3.12.14 is available and was added to the child session’s PATH. Login status again reported `Logged in using ChatGPT`. The exact setup prompt started a real Codex turn in alpha. The earlier startup error is resolved. Fresh private `config.toml` backup SHA-256 `fc72dc886878208b6d7a4dde9fd74f7ce687d6cf7e925167b66ae903e4a670eb`; `hooks.json` absent and no existing MemoryKing MCP entry. Session count: 1 started.
