@@ -168,6 +168,7 @@ def check(item: dict, text: str, kind: str, lines: list[str]) -> dict:
             source, observed = sources.get(number, (None, None))
             if observed != match.group(2):
                 problems.append("date not the item's")
+            source = bd.origin(str(source)) if bd else source
             if (source, observed) in pairs:
                 problems.append("session listed twice")
             pairs.add((str(source), str(observed)))

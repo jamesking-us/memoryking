@@ -138,6 +138,15 @@ class CountsTests(unittest.TestCase):
         self.assertIn("not how many things there are", "\n".join(lines))
         self.assertLessEqual(len("\n".join(lines)), bd.CEILING)
 
+    def test_the_two_records_the_hooks_keep_of_one_session_are_one_session(self):
+        shown = [
+            observation(1, at(2024, 3, 9), "I visited an island by ferry.", "claude-session"),
+            observation(2, at(2024, 3, 9), "User: I visited an island by ferry.", "user-claude"),
+            observation(3, at(2024, 3, 9), "I visited an island by ferry.", "codex-session"),
+        ]
+        rows = [x for x in bd.counted(self.QUESTION, shown) if x.startswith("- ")]
+        self.assertEqual(rows, ["- Sat 2024-03-09 · g1", "- Sat 2024-03-09 · g3"])
+
     def test_no_matching_statement_leaves_the_section_out(self):
         self.assertEqual(bd.counted(self.QUESTION, [observation(1, at(2024, 3, 9))]), [])
 

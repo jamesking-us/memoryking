@@ -29,7 +29,8 @@ The section states no answer and quotes nothing but the question's own words. It
 * `counts`: the distinct sessions among the shown observations that hold a statement with the
   words of the question, in date order, each with its date and the first item that holds such a
   statement, and their number. The store has no session identity, so a session is what it can
-  tell: records of one source observed on one day. It is a count of occasions that mention the
+  tell: records of one source observed on one day (the two records the save hooks keep of a
+  session, `<host>-session` and `user-<host>`, are one source). It is a count of occasions that mention the
   thing, never of the things.
 """
 
@@ -168,6 +169,13 @@ def keys(query: str) -> list[str]:
     return list(found.values())
 
 
+def origin(source: str) -> str:
+    """The host a source names. The save hooks keep a session as two records, under
+    `<host>-session` and `user-<host>`, which are one session here."""
+    source = source.removeprefix("user-")
+    return source.removesuffix("-session")
+
+
 def _needed(count: int) -> int:
     return count if count < 2 else max(2, -(-count // 2))
 
@@ -200,14 +208,14 @@ def counted(query: str, shown: list[tuple[int, dict[str, Any]]]) -> list[str]:
             or not _matches(str(item.get("text", "")), wanted)
         ):
             continue
-        key = (str(item.get("source", "")), _day(observed))
+        key = (origin(str(item.get("source", ""))), _day(observed))
         sessions[key] = min(number, sessions.get(key, number))
     if not sessions:
         return []
     ordered = sorted(sessions.items(), key=lambda kv: (kv[0][1], kv[1]))
     listed = [f"- {_label(day)} · g{number}" for (_, day), number in ordered]
     note = (
-        "_Sessions (one source, one day) that hold a statement with the words"
+        "_Sessions (one source, one day) that hold a statement with the words"  # see `origin`
         f" {', '.join(f'`{w}`' for w in words[:6])}, oldest first. This counts sessions that"
         " mention it, not how many things there are; no answer is given._"
     )
