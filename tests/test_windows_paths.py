@@ -801,6 +801,24 @@ class PerFolderSetupTests(WindowsCase):
         self.assertRegex(made, r"^delta-[0-9a-f]{6}$")
         self.assertNotIn("delta", self.store.agent_grants())
 
+    def test_the_relay_makes_projects_only_for_the_agent_and_only_for_windows_folders(self):
+        before = self.store.projects()
+        grants = self.store.request("grants", {})["items"]
+        windows = folders.encode_key(self.windows.key(self.windows.root / "src" / "Eta"))
+        cases = (
+            ("default", windows, "folder_project_unavailable"),  # the owner's own relay
+            ("default-agent", folders.encode_key("/home/ann/app"), "folder_path_unsupported"),
+            ("default-agent", folders.encode_key(str(self.store.home)), "folder_path_unsupported"),
+        )
+        for profile, encoded, code in cases:
+            endpoint, _ = relay_client.connect(SPEC, None, None, None, profile, folder=encoded)
+            with endpoint:
+                with self.assertRaises(LocalError) as caught:
+                    endpoint.folder_project()
+            self.assertEqual(code, caught.exception.code, profile)
+        self.assertEqual(before, self.store.projects())
+        self.assertEqual(grants, self.store.request("grants", {})["items"])  # none was made
+
     def test_hooks_that_meet_a_new_folder_together_make_one_project(self):
         encoded = folders.encode_key(self.windows.key(self.windows.root / "src" / "Epsilon"))
         found: list[str] = []
