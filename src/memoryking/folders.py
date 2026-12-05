@@ -29,10 +29,13 @@ second project.
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
+import ntpath
 import os
 import re
+import sys
 import time
 from pathlib import Path
 from typing import Any
@@ -118,10 +121,101 @@ def repository_root(directory: Path | str, home: Path | None = None) -> Path:
         return Path(os.path.realpath(directory)) if directory else Path(".")
 
 
-def project_name(folder: Path, taken: Any) -> list[str]:
+# --- A Windows session's folder --------------------------------------------------------
+#
+# On Windows the session runs there and the record is on the store side (WSL2 or a
+# container), so the folder is resolved on Windows and crosses the relay as a key: the
+# repository root as Windows spells it, made canonical so that one folder has one key however
+# it was reached. The store side accepts only this form from the relay, so a Windows key can
+# never be, or collide with, a folder of the store side's own (those start with `/`).
+
+WINDOWS = sys.platform == "win32"
+WINDOWS_KEY_LIMIT = 8000  # well inside Windows' 32,767-character command line once encoded
+_DRIVE = re.compile(r"[a-z]:\\")
+_UNC = re.compile(r"\\\\[^\\]+\\[^\\]+")
+
+
+def windows_key(path: str) -> str:
+    """The canonical key of a Windows folder: backslashes, no `\\\\?\\` long-path prefix (a
+    `\\\\?\\UNC\\` one becomes `\\\\`), `.` and `..` resolved, no trailing separator but on a
+    drive's root, and lower case, because Windows compares names case-insensitively (one
+    folder reached as `C:\\Src\\App` and `c:\\src\\app` is one key). Only a drive path
+    (`c:\\...`) or a share (`\\\\server\\share\\...`) is a key; anything else is refused."""
+    if not isinstance(path, str) or any(ord(c) < 32 for c in path):
+        raise LocalError("folder_path_unsupported")
+    text = path.replace("/", "\\")
+    if text[:8].upper() == "\\\\?\\UNC\\":
+        text = "\\\\" + text[8:]
+    elif text.startswith("\\\\?\\"):
+        text = text[4:]
+    elif text.startswith("\\\\.\\"):
+        raise LocalError("folder_path_unsupported")  # a device, not a folder
+    text = ntpath.normpath(text)
+    if len(text) > 3 and text.endswith("\\"):
+        text = text.rstrip("\\")
+    key = text.lower()
+    if len(key) > WINDOWS_KEY_LIMIT or not (_DRIVE.match(key) or _UNC.match(key)):
+        raise LocalError("folder_path_unsupported")
+    if _DRIVE.match(key) is None and key.count("\\") < 3:
+        raise LocalError("folder_path_unsupported")
+    return key
+
+
+def is_windows_key(key: str) -> bool:
+    try:
+        return windows_key(key) == key
+    except LocalError:
+        return False
+
+
+def encode_key(key: str) -> str:
+    """A key as it crosses a command line: base64url of its UTF-8, so no shell, `wsl.exe` or
+    `docker exec` quoting, backslash or code page can change it on the way. The leading `k`
+    keeps an argument parser from reading one that starts with `-` as an option."""
+    return "k" + base64.urlsafe_b64encode(key.encode("utf-8")).decode("ascii").rstrip("=")
+
+
+def decode_key(text: str) -> str:
+    """The Windows key an encoded argument carries; anything that is not one is refused."""
+    if not isinstance(text, str) or not re.fullmatch(r"k[A-Za-z0-9_-]{1,11000}", text):
+        raise LocalError("folder_path_unsupported")
+    try:
+        body = text[1:]
+        raw = base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)).decode("utf-8")
+    except (ValueError, UnicodeError):
+        raise LocalError("folder_path_unsupported") from None
+    if not is_windows_key(raw):
+        raise LocalError("folder_path_unsupported")
+    return raw
+
+
+def spelled(path: Path) -> str:
+    """A resolved path as this operating system spells it. (Tests that play the Windows side
+    on POSIX replace this one function, and with it only the spelling of the path.)"""
+    return str(path)
+
+
+def session_key(start: Path | str, windows: bool | None = None) -> str:
+    """The key of the folder a session in `start` belongs to: its repository root, found as
+    `repository_root` finds it, then on Windows made canonical by `windows_key`."""
+    root = repository_root(start)
+    if WINDOWS if windows is None else windows:
+        return windows_key(spelled(root))
+    return str(root)
+
+
+def _base_name(folder: Path | str) -> str:
+    key = str(folder)
+    if is_windows_key(key):
+        return ntpath.basename(key)
+    return Path(key).name
+
+
+def project_name(folder: Path | str, taken: Any) -> list[str]:
     """Candidate names for `folder`, in the order to try them: its base name, then the base
     name with a short suffix derived from the path, then that with a counter."""
-    base = re.sub(r"[^A-Za-z0-9_-]+", "-", folder.name).strip("-_")[:NAME_LIMIT].strip("-_")
+    name = _base_name(folder)
+    base = re.sub(r"[^A-Za-z0-9_-]+", "-", name).strip("-_")[:NAME_LIMIT].strip("-_")
     base = base or "folder"
     digest = hashlib.sha256(str(folder).encode("utf-8", "replace")).hexdigest()[:6]
     names = [base, f"{base}-{digest}"]
@@ -209,7 +303,7 @@ class Folders:
         except (ValueError, UnicodeError) as exc:
             raise LocalError("folder_record_invalid") from exc
 
-    def lookup(self, folder: Path) -> str | None:
+    def lookup(self, folder: Path | str) -> str | None:
         """The project of a folder whose entry is complete; no lock, no request."""
         entry = self.load()["folders"].get(str(folder))
         return entry["project"] if entry and entry["granted"] else None
@@ -217,7 +311,9 @@ class Folders:
     def entries(self) -> list[dict[str, Any]]:
         out = []
         for path, entry in sorted(self.load()["folders"].items()):
-            out.append({"folder": path, "exists": Path(path).is_dir(), **entry})
+            # A Windows folder's existence is seen on Windows (`folders` there fills it in).
+            exists = None if is_windows_key(path) else Path(path).is_dir()
+            out.append({"folder": path, "exists": exists, **entry})
         return out
 
     # writing
@@ -254,7 +350,7 @@ class Folders:
             return True
         return False
 
-    def _choose(self, folder: Path, data: dict[str, Any], owner: str) -> str:
+    def _choose(self, folder: Path | str, data: dict[str, Any], owner: str) -> str:
         if len(data["folders"]) >= MAX_FOLDERS:
             raise LocalError("folder_project_unavailable")
         used = {entry["project"] for entry in data["folders"].values()}
@@ -297,7 +393,7 @@ class Folders:
 
     def project_for(
         self,
-        folder: Path,
+        folder: Path | str,
         *,
         timeout: float = LOCK_SECONDS,
         project: str | None = None,
@@ -342,7 +438,20 @@ class Folders:
             self._save(data)
             return str(entry["project"])
 
-    def forget(self, folder: Path) -> bool:
+    def for_relay(self, key: str, timeout: float = LOCK_SECONDS) -> str:
+        """The project of a Windows folder, for a relay started beside this record.
+
+        The same `project_for` a local hook runs, on this side, under this side's lock and
+        with this side's owner credential: a Windows key (nothing else), never a revival, and
+        only for the agent principal a per-folder setup recorded here, so a relay started
+        for another credential (the owner's, say) cannot make projects for that one."""
+        if not is_windows_key(key):
+            raise LocalError("folder_path_unsupported")
+        if self.load().get("agent", {}).get("principal") != self.principal:
+            raise LocalError("folder_project_unavailable")
+        return self.project_for(key, timeout=min(max(timeout, 0.1), LOCK_SECONDS))
+
+    def forget(self, folder: Path | str) -> bool:
         """Drop the folder's entry. The project, its memory and the agent's grant stay."""
         with _Lock(self.control / LOCK, LOCK_SECONDS):
             data = self.load()
@@ -362,33 +471,75 @@ def from_control(control: Path, socket: Path) -> Folders:
     return Folders(control, socket, str(principal))
 
 
+def relayed(socket: Path, credential: Path | None, encoded: str, seconds: float) -> dict[str, Any]:
+    """What a relay asked about a folder hands back in its handshake: `{"project": NAME}`, or
+    `{"error": CODE}`. Run on the store side, next to the record and the owner credential,
+    neither of which crosses to the Windows side; only the project's name does."""
+    try:
+        if credential is None:
+            raise LocalError("per_folder_unsupported")
+        key = decode_key(encoded)
+        return {"project": Folders.for_credential(socket, credential).for_relay(key, seconds)}
+    except LocalError as exc:
+        return {"error": exc.code}
+    except OSError:
+        return {"error": "folder_project_unavailable"}
+
+
+def exists_here(key: str) -> bool | None:
+    """Whether a folder of the record is a directory, seen from the side that runs the
+    session (a Windows key is checked on Windows, where its folder is; elsewhere unknown)."""
+    if is_windows_key(key):
+        return os.path.isdir(key) if WINDOWS else None
+    return Path(key).is_dir()
+
+
+def show(args: Any, action: str, result: dict[str, Any]) -> None:
+    if action != "list":
+        print(
+            json.dumps(result) if args.json else "\n".join(f"{k}: {v}" for k, v in result.items())
+        )
+        return
+    items = result["items"]
+    if args.json:
+        print(json.dumps({"items": items}))
+        return
+    for item in items:
+        note = "  (folder no longer exists)" if item["exists"] is False else ""
+        note += "" if item["granted"] else "  (not yet connected)"
+        print(f"{item['folder']}  ->  {item['project']}  [{item['origin']}]{note}")
+    if not items:
+        print("No folders yet: each is added when a session first opens it.")
+
+
+def valid_project(name: str) -> str:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", name) or name.startswith(USER_PREFIX):
+        raise LocalError("invalid_identifier")
+    return name
+
+
 def command(args: Any) -> int:
     """`memoryking folders [list|point|remove]`, run with the owner's profile."""
+    action = getattr(args, "folders_command", None) or "list"
+    if getattr(args, "relay", None):
+        show(args, action, through_relay(args, action))
+        return 0
     if args.socket is None or args.credential is None:
         raise LocalError("profile_required")
     record = from_control(Path(args.credential).parent, Path(args.socket))
-    action = getattr(args, "folders_command", None) or "list"
     if action == "list":
-        items = record.entries()
-        if args.json:
-            print(json.dumps({"items": items}))
-        for item in [] if args.json else items:
-            note = "" if item["exists"] else "  (folder no longer exists)"
-            note += "" if item["granted"] else "  (not yet connected)"
-            print(f"{item['folder']}  ->  {item['project']}  [{item['origin']}]{note}")
-        if not items and not args.json:
-            print("No folders yet: each is added when a session first opens it.")
+        show(args, action, {"items": record.entries()})
         return 0
-    folder = repository_root(args.folder)
+    # A Windows folder arrives from `folders` on Windows as its encoded key (`through_relay`).
+    windows = bool(getattr(args, "windows_key", False))
+    folder: Path | str = decode_key(str(args.folder)) if windows else repository_root(args.folder)
     if action == "point":
-        if not re.fullmatch(r"[A-Za-z0-9_-]{1,96}", args.project) or args.project.startswith(
-            USER_PREFIX
-        ):
-            raise LocalError("invalid_identifier")
-        project = record.project_for(folder, project=args.project, revive=True)
+        project = record.project_for(folder, project=valid_project(args.project), revive=True)
         result: dict[str, Any] = {"folder": str(folder), "project": project, "origin": "pointed"}
     else:
-        if not record.forget(folder) and not record.forget(Path(os.path.realpath(args.folder))):
+        if not record.forget(folder) and (
+            windows or not record.forget(Path(os.path.realpath(args.folder)))
+        ):
             raise LocalError("folder_unknown", detail={"folder": str(folder)})
         result = {
             "folder": str(folder),
@@ -397,5 +548,30 @@ def command(args: Any) -> int:
             "a project again, under a new name, when a session next opens it, or point it "
             "back with `memoryking folders point`",
         }
-    print(json.dumps(result) if args.json else "\n".join(f"{k}: {v}" for k, v in result.items()))
+    show(args, action, result)
     return 0
+
+
+def through_relay(args: Any, action: str) -> dict[str, Any]:
+    """`memoryking folders` typed on Windows: the folder is resolved here, as a hook resolves
+    it, and the command runs on the store side with that side's profile (the relay profile,
+    by default `default`), where the record and the owner credential are. It is the command a
+    person at this machine could type into WSL2 or the container; nothing crosses but the
+    folder's key, the project's name and the reply."""
+    from memoryking import relay_client
+
+    words = ["-m", "memoryking", "--profile", args.relay_profile or "default", "folders", action]
+    words.append("--json")
+    if action != "list":
+        words += ["--windows-key", encode_key(session_key(args.folder))]
+        if action == "point":
+            words.append(valid_project(args.project))
+    reply = relay_client.run_on_store_side(
+        relay_client.store_argv(args.relay, args.relay_python, *words)
+    )
+    if "error" in reply:
+        raise LocalError(str(reply["error"]), detail={"backend": args.relay})
+    if action == "list":
+        for item in reply.get("items", []):
+            item["exists"] = exists_here(item["folder"])
+    return reply

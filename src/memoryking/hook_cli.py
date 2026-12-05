@@ -156,8 +156,15 @@ def attach_relay(args: argparse.Namespace) -> None:
     """Send this command's requests through a relay; the token stays on the store's side."""
     if not hasattr(args, "socket"):
         raise LocalError("relay_invalid")
+    folder, seconds = relayed_folder(args)
     endpoint, credential = connect(
-        args.relay, args.socket, args.credential, args.relay_python, args.relay_profile
+        args.relay,
+        args.socket,
+        args.credential,
+        args.relay_python,
+        args.relay_profile,
+        folder=folder,
+        folder_seconds=seconds,
     )
     atexit.register(endpoint.close)
     args.socket = endpoint
@@ -198,18 +205,50 @@ def silent(args: argparse.Namespace, raw: str, argv: list[str]) -> bool:
         return False
 
 
+def session_directory(args: argparse.Namespace, event: dict[str, Any]) -> str:
+    """The directory the host started the session in, when it says so, as the bridge uses: a
+    command that moves to another repository mid-session must not move the hooks to that
+    repository's project while the memory tools stay with this one."""
+    started_in = os.environ.get("CLAUDE_PROJECT_DIR") if args.host == "claude" else None
+    return str(started_in or event["cwd"])
+
+
+def relayed_folder(args: argparse.Namespace) -> tuple[str | None, float | None]:
+    """For a per-folder hook through a relay (Windows): the session's folder, resolved here
+    and encoded, for the relay to find or make its project on the store side; and how long
+    that may take (a prompt hook's deadline). (None, None) for any other hook."""
+    if not getattr(args, "per_folder", False):
+        return None, None
+    from memoryking import folders, host_hooks
+
+    raw = getattr(args, "stdin_text", None)
+    if raw is None:  # `memoryking hook` reaches here before it read the event: read it now
+        raw = "" if sys.stdin.isatty() else platform_support.read_stdin_text()
+        args.stdin_text = raw
+    event = host_hooks.read_event(raw)
+    key = folders.session_key(session_directory(args, event))
+    if not folders.is_windows_key(key):
+        raise LocalError("per_folder_unsupported")  # through a relay only from Windows
+    seconds = None
+    if args.kind == "prompt":
+        seconds = args.deadline if args.deadline is not None else host_hooks.PROMPT_DEADLINE
+    return folders.encode_key(key), seconds
+
+
 def folder_project(args: argparse.Namespace, event: dict[str, Any], timeout: float = 10.0) -> str:
     """The project of the folder the session runs in, made when it is new."""
     from memoryking import folders
+    from memoryking.relay_client import RelayEndpoint
 
-    if args.relay or args.socket is None or not isinstance(args.credential, Path):
+    if args.relay:
+        # The relay found or made it on the store side, before it served (`relayed_folder`).
+        if not isinstance(args.socket, RelayEndpoint):
+            raise LocalError("per_folder_unsupported")
+        return args.socket.folder_project()
+    if args.socket is None or not isinstance(args.credential, Path):
         raise LocalError("per_folder_unsupported")
     record = folders.Folders.for_credential(args.socket, args.credential)
-    # The directory the host started the session in, when it says so, as the bridge uses: a
-    # command that moves to another repository mid-session must not move the hooks to that
-    # repository's project while the memory tools stay with this one.
-    started_in = os.environ.get("CLAUDE_PROJECT_DIR") if args.host == "claude" else None
-    folder = folders.repository_root(started_in or event["cwd"])
+    folder = folders.repository_root(session_directory(args, event))
     return record.project_for(folder, timeout=timeout)
 
 
@@ -344,8 +383,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         profiles.apply(args, args.profile, args.config)
         words = list(sys.argv[1:] if argv is None else argv)
-        if args.per_folder and (args.project or args.relay):
-            raise LocalError("invalid_request" if args.project else "per_folder_unsupported")
+        if args.per_folder and args.project:
+            raise LocalError("invalid_request")
         if not args.spool:
             args.stdin_text = "" if sys.stdin.isatty() else platform_support.read_stdin_text()
             if silent(args, args.stdin_text, words):

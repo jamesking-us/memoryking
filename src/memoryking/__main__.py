@@ -1340,6 +1340,8 @@ def main() -> int:
         help="Create the store, daemon and agent credential only, and print them as JSON "
         "(the store side of a Windows setup)",
     )
+    # The store side of a per-folder Windows setup: the folder it ran in, as an encoded key.
+    setup.add_argument("--windows-folder", help=argparse.SUPPRESS)
     setup.add_argument(
         "--user-environment",
         action="store_true",
@@ -1480,6 +1482,8 @@ def main() -> int:
         sub.add_argument("--json", action="store_true")
         if name != "list":
             sub.add_argument("folder", type=Path, help="A directory inside the repository")
+            # From `folders` on Windows: FOLDER is a Windows folder's encoded key.
+            sub.add_argument("--windows-key", action="store_true", help=argparse.SUPPRESS)
         if name == "point":
             sub.add_argument("project", help="The project to use for it (made if new)")
     fld.add_argument("--socket", type=Path)
@@ -1909,7 +1913,9 @@ def main() -> int:
                         print(f"  {field} = {value}")
             return 0
         profiles.apply(args, args.profile, args.config)
-        if args.relay:
+        if args.relay and args.command == "folders":
+            pass  # runs on the store side as a command of its own (`folders.through_relay`)
+        elif args.relay:
             attach_relay(args)
         else:
             autostart(args)
@@ -1934,6 +1940,8 @@ def main() -> int:
             }
             else set()
         )
+        if args.command == "folders" and args.relay:
+            optional = {"socket", "credential"}  # the store side finds its own
         if args.command in {"capture", "recall", "summarize"} and args.project is None:
             args.project = os.environ.get("MEMORYKING_PROJECT")
             if not args.project:

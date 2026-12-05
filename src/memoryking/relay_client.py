@@ -105,6 +105,18 @@ class RelayEndpoint:
             )
         credential = hello.get("credential")
         self.credential: str | None = credential if isinstance(credential, str) else None
+        # The project of the folder the relay was asked about (`--folder`), or why not.
+        folder = hello.get("folder")
+        self.folder: dict[str, Any] | None = folder if isinstance(folder, dict) else None
+
+    def folder_project(self) -> str:
+        """The project the store side made or found for the folder this relay was started
+        for; the refusal it gave otherwise."""
+        found = self.folder or {"error": "per_folder_unsupported"}
+        project = found.get("project")
+        if isinstance(project, str) and project:
+            return project
+        raise LocalError(str(found.get("error") or "folder_project_unavailable"))
 
     def _read(self, stream: IO[bytes]) -> None:
         while True:
@@ -200,12 +212,46 @@ NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
 WSL_PYTHON = "$HOME/.local/share/memoryking/venv/bin/python"
 
 
+def store_argv(spec: str, python: str | None, *args: str) -> list[str]:
+    """MemoryKing's Python on the store's side, run with `args`, never through a shell on
+    this side: `docker exec -i CONTAINER python ...`, or `wsl.exe -d DISTRO --exec ...` with
+    the interpreter setup installs (`WSL_PYTHON`, expanded by `sh` there) or `python`."""
+    kind, _, name = spec.partition(":")
+    if kind not in {"wsl", "docker"} or not NAME.fullmatch(name):
+        raise LocalError("relay_invalid")
+    if kind == "docker":
+        return ["docker", "exec", "-i", name, python or "python", *args]
+    if python is not None:
+        return ["wsl.exe", "-d", name, "--exec", python, *args]
+    script = f'exec "{WSL_PYTHON}" "$@"'
+    return ["wsl.exe", "-d", name, "--exec", "/bin/sh", "-c", script, "sh", *args]
+
+
+def run_on_store_side(argv: list[str], timeout: float = 120) -> dict[str, Any]:
+    """Run a command `store_argv` built and return the JSON object it printed last (an
+    `error` when it printed none)."""
+    try:
+        done = subprocess.run(argv, capture_output=True, timeout=timeout, check=False)
+    except (OSError, subprocess.SubprocessError):
+        return {"error": "relay_unavailable"}
+    for stream in (done.stdout, done.stderr):
+        for line in reversed(stream.decode("utf-8", errors="replace").splitlines()):
+            if line.strip().startswith("{"):
+                value = _parse(line.strip().encode())
+                if isinstance(value, dict):
+                    return value
+    return {"error": "relay_unavailable"}
+
+
 def relay_argv(
     spec: str,
     socket: str | None,
     credential: str | None,
     python: str | None,
     profile: str | None = None,
+    *,
+    folder: str | None = None,
+    folder_seconds: float | None = None,
 ) -> list[str]:
     """The command that starts the relay on the store's side, chosen explicitly.
 
@@ -215,6 +261,9 @@ def relay_argv(
     this side ever sees the command (`wsl.exe --exec`, `docker exec`). Without `python`,
     WSL2 runs the interpreter setup installs (`WSL_PYTHON`, expanded by `sh` there) and the
     container its own `python`.
+
+    `folder`, an encoded Windows folder key (`folders.encode_key`), asks the relay to find or
+    make that folder's project on its side before it serves, and to name it in its handshake.
     """
     kind, _, name = spec.partition(":")
     if kind not in {"wsl", "docker"} or not NAME.fullmatch(name):
@@ -235,12 +284,13 @@ def relay_argv(
         tail += ["--socket", socket]
     if credential is not None:
         tail += ["--credential", credential]
-    if kind == "docker":
-        return ["docker", "exec", "-i", name, python or "python", *tail]
-    if python is not None:
-        return ["wsl.exe", "-d", name, "--exec", python, *tail]
-    script = f'exec "{WSL_PYTHON}" "$@"'
-    return ["wsl.exe", "-d", name, "--exec", "/bin/sh", "-c", script, "sh", *tail]
+    if folder is not None:
+        if not re.fullmatch(r"k[A-Za-z0-9_-]{1,11000}", folder):
+            raise LocalError("folder_path_unsupported")
+        tail += ["--folder", folder]
+        if folder_seconds is not None:
+            tail += ["--folder-seconds", f"{max(0.1, float(folder_seconds)):.2f}"]
+    return store_argv(spec, python, *tail)
 
 
 def remote(path: Any) -> str | None:
@@ -256,9 +306,20 @@ def connect(
     credential: Any,
     python: str | None = None,
     profile: str | None = None,
+    *,
+    folder: str | None = None,
+    folder_seconds: float | None = None,
 ) -> tuple[RelayEndpoint, RelayCredential]:
     """Start a relay and return it with the credential it handed over."""
-    argv = relay_argv(spec, remote(socket), remote(credential), python, profile)
+    argv = relay_argv(
+        spec,
+        remote(socket),
+        remote(credential),
+        python,
+        profile,
+        folder=folder,
+        folder_seconds=folder_seconds,
+    )
     endpoint = RelayEndpoint(argv)
     return endpoint, RelayCredential(endpoint)
 
