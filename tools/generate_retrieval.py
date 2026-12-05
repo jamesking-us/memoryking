@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 from pathlib import Path
 from typing import Any
@@ -84,8 +85,16 @@ def generate() -> dict[Path, bytes]:
         + ";"
     )
 
-    def standalone(node: dict[str, Any]) -> dict[str, Any]:
-        return {"$schema": schema["$schema"], **node, "$defs": schema["$defs"]}
+    def standalone(node: dict[str, Any], defs: dict[str, Any] | None = None) -> dict[str, Any]:
+        return {"$schema": schema["$schema"], **node, "$defs": defs or schema["$defs"]}
+
+    # Request fields for measuring and for programs, which the MCP tools do not offer: their
+    # schemas are kept short on purpose, so a model is never shown them.
+    not_for_mcp = {"Brief": ("dates_and_counts",)}
+    mcp_defs = copy.deepcopy(schema["$defs"])
+    for def_name, fields in not_for_mcp.items():
+        for field in fields:
+            del mcp_defs[def_name]["properties"][field]
 
     mcp = {
         "schema_version": 1,
@@ -109,7 +118,8 @@ def generate() -> dict[Path, bytes]:
                             for n in schema["oneOf"]
                             if n["properties"]["action"]["const"] in actions
                         ]
-                    }
+                    },
+                    mcp_defs,
                 ),
             }
         )

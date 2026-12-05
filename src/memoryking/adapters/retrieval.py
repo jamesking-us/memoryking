@@ -1021,9 +1021,15 @@ class Retrieval:
 
     @staticmethod
     def _dates(args: dict[str, Any]) -> bool:
-        """Whether a text briefing may carry the section of dates and counts (`domain.briefing_dates`):
-        not one for a named count, which is the caller's own list, and not the JSON form."""
-        return args.get("format") == "text" and args.get("top_k") is None
+        """Whether a text briefing carries the section of dates and counts (`domain.briefing_dates`).
+        Only when the request asks for it (`dates_and_counts: "on"`): a comparison with a reader
+        showed no gain from it, so a briefing is without it by default. Never for a named count,
+        which is the caller's own list, and not for the JSON form."""
+        return (
+            args.get("format") == "text"
+            and args.get("top_k") is None
+            and args.get("dates_and_counts") == "on"
+        )
 
     @staticmethod
     def _breadth(args: dict[str, Any]) -> bool:

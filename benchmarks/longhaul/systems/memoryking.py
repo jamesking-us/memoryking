@@ -191,6 +191,9 @@ class MemoryKing:
     #: Retrieve through the daemon instead of the in-process store the seeding used (the in-process
     #: store keeps the seeding clock; the daemon runs on the real one, as an installed MemoryKing does).
     via_daemon = False
+    #: ask the briefing for its section of dates and counts (off in the product; the tools that
+    #: measure the section set it)
+    dates_and_counts = False
     #: What `memoryking setup` leaves once the embeddings libraries and the model are present: the
     #: daemon loads the installed, verified model by itself and enables each project that has memory;
     #: the arm waits for the index, and fails loudly if a briefing did not use the semantic channel.
@@ -746,6 +749,7 @@ class MemoryKing:
             query[:2048],
             budget=max(1, budget_chars // 3),
             text=True,
+            dates=self.dates_and_counts,
             socket=self.socket,
             credential=cred,
             project=scope.project,

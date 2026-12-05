@@ -26,7 +26,7 @@ import context_coverage as cc  # noqa: E402
 from context_coverage import lme  # noqa: E402
 
 
-def lap(item: dict, stores: Path, src: Path, calls: int) -> float:
+def lap(item: dict, stores: Path, src: Path, calls: int, dates: bool) -> float:
     plain = cc.arm.MemoryKing._env
 
     def env(self):  # type: ignore[no-untyped-def]
@@ -35,6 +35,7 @@ def lap(item: dict, stores: Path, src: Path, calls: int) -> float:
     cc.arm.MemoryKing._env = env
     system = cc.arm.create_semantic()
     system.ingest = cc.UNITS["turn"]
+    system.dates_and_counts = dates  # only code with the section can be asked for it
     root = cc.stores_path(stores, item)
     system.prepare(root)
     try:
@@ -77,7 +78,7 @@ def main() -> int:
         laps: dict[str, list[float]] = {"before": [], "after": []}
         for _ in range(args.rounds):
             for side, src in (("before", args.before_src), ("after", args.after_src)):
-                laps[side].append(lap(item, args.stores, src, args.calls))
+                laps[side].append(lap(item, args.stores, src, args.calls, side == "after"))
         rows.append({"id": item["question_id"], "type": item["question_type"], **laps})
         print(item["question_type"], rows[-1]["before"], rows[-1]["after"], file=sys.stderr)
     load.append(os.getloadavg())
