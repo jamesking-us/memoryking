@@ -55,7 +55,11 @@ class BreadthCases(LexicalCases):
 
     def shown(self, query, budget):
         # every passage of a long record matches; only the length of the first quote is measured
-        with mock.patch.object(retrieval, "FURTHER_COUNT", 0):
+        # (the section of dates and counts, which takes room of its own, is tested in test_briefing_dates)
+        with (
+            mock.patch.object(retrieval, "FURTHER_COUNT", 0),
+            mock.patch.object(retrieval.Retrieval, "_dates", staticmethod(lambda args: False)),
+        ):
             packet = self.brief(query, format="text", max_output_tokens=budget)
         return packet, [source["id"] for source in packet["sources"]]
 

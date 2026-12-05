@@ -49,6 +49,7 @@ from memoryking.domain.briefing import (
     term_window,
     terms,
 )
+from memoryking.domain.briefing_dates import section_trace
 from memoryking.domain.briefing_text import render_brief, textualize
 from memoryking.domain.duplicates import duplicate_clusters, family, holders, shape
 from memoryking.domain.lexicon import (
@@ -401,7 +402,8 @@ class Retrieval:
         """What the budget counts: the text the model reads when the caller asked for text."""
         if args.get("format") != "text":
             return None
-        return lambda packet: render_brief(packet)[0]
+        dates = Retrieval._dates(args)
+        return lambda packet: render_brief(packet, dates)[0]
 
     def textual(
         self, args: dict[str, Any], kind: str, raw: bytes, diag: dict[str, Any]
@@ -410,10 +412,14 @@ class Retrieval:
         if args.get("format") != "text":
             return raw, diag
         count, _ = counter(args["tokenizer"])
-        envelope = textualize(json.loads(raw), kind, count)
+        dates = self._dates(args)
+        packet = json.loads(raw)
+        envelope = textualize(packet, kind, count, dates)
         raw = canonical_bytes(envelope)
+        added = section_trace(envelope["text"]) if dates and packet.get("mode") != "start" else None
         diag = {
             **diag,
+            **({"dates_and_counts": added} if added else {}),
             "format": "text",
             "usage": {
                 **diag.get("usage", {}),
@@ -1012,6 +1018,12 @@ class Retrieval:
         "AND o.position<=? AND (o.readers='null' OR EXISTS(SELECT 1 FROM json_each(o.readers) WHERE value=?)) "
         "AND NOT EXISTS(SELECT 1 FROM observation_holds h WHERE h.tenant=o.tenant AND h.id=o.id AND h.state='held') AND "
     )
+
+    @staticmethod
+    def _dates(args: dict[str, Any]) -> bool:
+        """Whether a text briefing may carry the section of dates and counts (`domain.briefing_dates`):
+        not one for a named count, which is the caller's own list, and not the JSON form."""
+        return args.get("format") == "text" and args.get("top_k") is None
 
     @staticmethod
     def _breadth(args: dict[str, Any]) -> bool:
