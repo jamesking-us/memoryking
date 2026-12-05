@@ -402,7 +402,10 @@ def store(
             f"would create or reuse the store on the store side ({kind}:{name}), start its "
             "daemon and issue the agent credential"
         )
-        say["credential"] = "issued on the store side; it never leaves it except through the relay"
+        say["credential"] = (
+            "would be issued on the store side if it is not there; it never leaves it except "
+            "through the relay"
+        )
         if key is not None:
             say["credential"] += (
                 f", granted on a project of its own for each folder when it is first opened "

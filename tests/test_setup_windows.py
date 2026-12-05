@@ -586,5 +586,101 @@ class StoreOnlyTests(unittest.TestCase):
         self.assertNotIn(platform_support.filesystem_type(self.home), {"9p", "drvfs"})
 
 
+class CredentialSummaryTests(unittest.TestCase):
+    """The summary says what this run did with the agent credential."""
+
+    def run_ensure(self, directory: Path, token: str, usable: bool) -> str:
+        from memoryking import setup_host
+
+        owner = directory / "owner.credential"
+        owner.write_text("owner-token\n", encoding="utf-8")
+        profile = {"credential": str(owner), "socket": str(directory / "s.sock")}
+        args = mock.Mock(principal="agent", project="p", expires=None)
+        say: dict[str, str] = {}
+        with (
+            mock.patch.object(setup_host, "credential_usable", return_value=usable),
+            mock.patch.object(setup_host, "request", return_value={"credential": token}),
+        ):
+            setup_host.ensure_credential(profile, args, directory / "agent.credential", False, say)
+        return say["credential"]
+
+    def test_a_credential_that_was_already_there_is_kept_not_issued(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            first = self.run_ensure(directory, "tok", usable=False)
+            self.assertTrue(first.startswith("issued agent.credential"), first)
+            # The store answers the restated grant with the credential the file holds.
+            again = self.run_ensure(directory, "tok", usable=False)
+            self.assertTrue(again.startswith("agent.credential kept (already there"), again)
+            self.assertNotIn("issued", again)
+            # A different credential (rotated, or a lost file) is written, and said.
+            changed = self.run_ensure(directory, "tok2", usable=False)
+            self.assertTrue(changed.startswith("issued agent.credential"), changed)
+            self.assertEqual((directory / "agent.credential").read_text(encoding="utf-8"), "tok2")
+
+    def test_a_dry_run_does_not_claim_the_credential_was_issued(self) -> None:
+        with (
+            mock.patch.object(setup_windows, "on_store_side"),
+            mock.patch.object(setup_windows, "quiet"),
+        ):
+            args = mock.Mock(
+                profile=None,
+                project="p",
+                principal="agent",
+                data_dir=None,
+                expires=None,
+                no_semantic=True,
+                dry_run=True,
+            )
+            say: dict[str, str] = {}
+            setup_windows.store("wsl", "Ubuntu", args, say)
+        self.assertTrue(say["credential"].startswith("would "), say["credential"])
+
+
+class DoctorOutputTests(unittest.TestCase):
+    """What `memoryking doctor` prints on the relay path, with the store side faked."""
+
+    BASE = "C:/py.exe -m memoryking.hook_cli --relay wsl:Ubuntu --relay-profile default-agent"
+
+    def run_doctor(self, kinds: list[str], project: str | None) -> str:
+        events = {**hook_check.EVENTS, **hook_check.OPTIONAL}
+        tail = f" --project {project}" if project else ""
+        config = {
+            "hooks": {
+                events[kind]: [
+                    {"hooks": [{"type": "command", "command": f"{self.BASE} hook {kind}{tail}"}]}
+                ]
+                for kind in kinds
+            }
+        }
+        out = io.StringIO()
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "settings.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            args = mock.Mock(replay_hooks=False, settings=str(path))
+            failure = LocalError("relay_unavailable")
+            with (
+                mock.patch("memoryking.relay_client.connect", side_effect=failure),
+                contextlib.redirect_stdout(out),
+            ):
+                hook_check.doctor(args)
+        return out.getvalue()
+
+    def test_the_after_turn_hook_is_listed_when_installed(self) -> None:
+        text = self.run_doctor([*hook_check.EVENTS, "turn"], None)
+        self.assertIn("turn", text.splitlines()[0])
+        self.assertIn("after-turn hook: installed", text)
+
+    def test_the_after_turn_hook_is_said_to_be_left_out(self) -> None:
+        text = self.run_doctor(list(hook_check.EVENTS), None)
+        self.assertIn("after-turn hook: not installed (left out with --no-turn-hook", text)
+
+    def test_a_setup_without_a_project_is_a_project_per_folder_not_a_question_mark(self) -> None:
+        text = self.run_doctor(list(hook_check.EVENTS), None)
+        self.assertIn("a project per folder", text)
+        self.assertNotIn("project ?", text)
+        self.assertIn("project demo", self.run_doctor(list(hook_check.EVENTS), "demo"))
+
+
 if __name__ == "__main__":
     unittest.main()
