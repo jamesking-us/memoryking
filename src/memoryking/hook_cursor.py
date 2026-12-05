@@ -13,6 +13,11 @@ by the host, two hooks racing after the lock timed out, a cursor lost) is a repl
 not a second record. Without a cursor (an unwritable directory) the hook captures the newest
 window of the transcript, as the hooks did before, and says so.
 
+It also holds where the user's turns not yet in a record of their own begin (`users`): the
+after-turn hook stores the conversation and leaves that record to the next hook that ends a
+stretch of the session. A cursor without it (written before the after-turn hook) reads as one
+whose user's turns are recorded up to its offset.
+
 The file holds offsets and hashes, never transcript text. It lives next to the profile's
 credential when there is one (the same private directory the daemon uses), and otherwise in the
 user's state directory; the Windows hooks, whose store is behind a relay, keep theirs on the

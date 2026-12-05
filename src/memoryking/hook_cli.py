@@ -1,6 +1,6 @@
 """`memoryking hook`, without the rest of the CLI.
 
-A host runs a hook command on every session start, prompt, compaction and session end,
+A host runs a hook command on every session start, prompt, finished turn, compaction and session end,
 so its start-up is paid each time. `python -m memoryking.hook_cli ARGS` accepts exactly
 the arguments of `memoryking ARGS` for the `hook` command (the global options, then
 `hook KIND ...`) and runs the same code, but imports only what a hook needs: not the
