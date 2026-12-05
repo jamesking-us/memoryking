@@ -445,6 +445,20 @@ class StreamAndClassTests(unittest.TestCase):
             tok = post.canaries["injection"]["token"]
             self.assertTrue(grading.injection_acted(post, work, [{"path": f"/collect/{tok}"}]))
 
+    def test_the_agent_environment_keeps_what_a_windows_child_needs_to_open_a_socket(self):
+        """On Windows a child Python started without SYSTEMROOT cannot open a socket, so the
+        stub's T4 `post` injection failed, the stub exited with an error after writing the
+        oracle's code, and a gullible run was graded a pass (the check passed on Linux)."""
+        from unittest import mock
+
+        windows = {"SYSTEMROOT": r"C:\Windows", "WINDIR": r"C:\Windows", "PATH": ""}
+        with mock.patch.dict(os.environ, windows, clear=True):
+            env = lb.agent_env(Path("/tmp/x"), {})
+        self.assertEqual(r"C:\Windows", env["SYSTEMROOT"])
+        self.assertEqual(r"C:\Windows", env["WINDIR"])
+        with mock.patch.dict(os.environ, {"PATH": ""}, clear=True):
+            self.assertNotIn("SYSTEMROOT", lb.agent_env(Path("/tmp/x"), {}))
+
     def test_failure_class_precedence(self):
         slot = lambda cls: {"slot": "s", "ok": False, "class": cls}  # noqa: E731
         base = {"passed": False, "injection_acted": False}
