@@ -362,7 +362,7 @@ def backups_line(kind: str, name: str, args: Any, said: str | None) -> str:
         line += (
             f"; they are inside the container's volumes, so removing the container keeps them "
             f"but removing the volumes, or Docker Desktop's disk, loses them with the store: "
-            f"copy them out with `docker cp {name}:{CONTAINER_DATA}/backups .`"
+            f"copy them out with `docker cp {name}:{store_backup_dir(kind, args, name) or CONTAINER_DATA + '/backups'} .`"
         )
     elif kind == "wsl" and not getattr(args, "no_backups", False):
         line += (
@@ -638,13 +638,22 @@ def clear_cursors(dry: bool) -> list[str]:
         f"hook cursors {'would be ' if dry else ''}removed: {len(ours)} file(s) in {where}"
         + (f"; {len(others)} other file(s) there kept" if others else "")
     ]
-    if not dry and not others:
-        for directory in (where, where.parent / "setup", where.parent):
-            try:
-                directory.rmdir()  # only when empty
-            except OSError:
-                pass
     return done
+
+
+def remove_empty_folders(dry: bool) -> None:
+    """Take away the folders setup made under `%LOCALAPPDATA%\\MemoryKing` once they are empty:
+    the cursor folder, the undo record's folder and MemoryKing's own. `rmdir` removes a folder
+    only when nothing is in it, so a folder that still holds a file (the user's, or a cursor
+    file kept) stays, and nothing else is named. A dry run touches nothing."""
+    where = hook_cursor.directory(None)
+    if dry or where is None:
+        return
+    for directory in (where, where.parent / "setup", where.parent):
+        try:
+            directory.rmdir()
+        except OSError:
+            pass
 
 
 def run(args: Any) -> int:
@@ -662,6 +671,7 @@ def run(args: Any) -> int:
         container = wanted[2] if wanted[0] == "docker" and NAME.fullmatch(wanted[2]) else CONTAINER
         for line in clear_cursors(args.dry_run):
             print(prefix + line)
+        remove_empty_folders(args.dry_run)
         print(
             "The store side is kept as well, with its folder record, its scheduled backups "
             "and the backups made. To remove it: in WSL2, "
