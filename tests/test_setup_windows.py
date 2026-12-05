@@ -322,6 +322,109 @@ class UpgradeTests(unittest.TestCase):
         self.assertTrue(say["install"].startswith("already installed"))
 
 
+class WholeRunTests(unittest.TestCase):
+    """`run` from its first line to the summary, with only the store side and Claude Code's
+    own program replaced. The summary is shared with the POSIX setup, so a line added there
+    must have its text here too: without this a missing one is found only on Windows."""
+
+    def run_setup(self, home: Path, *extra: tuple[str, object]) -> tuple[int, str]:
+        from types import SimpleNamespace
+
+        args = SimpleNamespace(
+            host="claude-code",
+            project="scratch",
+            profile=None,
+            principal="agent",
+            data_dir=None,
+            expires=None,
+            task=None,
+            binding=[],
+            scope="user",
+            cwd=home,
+            backend="wsl:Ubuntu",
+            wheel=None,
+            image=None,
+            dashboard_port=None,
+            backup_dir=None,
+            no_backups=False,
+            no_semantic=False,
+            no_hooks=False,
+            no_prompt_hook=False,
+            no_user_preferences=False,
+            user_environment=False,
+            register=False,
+            remove=False,
+            dry_run=False,
+        )
+        for name, value in extra:
+            setattr(args, name, value)
+        reply = json.dumps(
+            {
+                "agent_profile": "default-agent",
+                "say": {"store": "created", "credential": "issued", "semantic": "on"},
+            }
+        ).encode()
+
+        def install(kind: str, name: str, args: object, say: dict[str, str]) -> None:
+            say["install"] = "installed"
+
+        def quiet(argv: list[str], timeout: float = 600) -> subprocess.CompletedProcess[bytes]:
+            return subprocess.CompletedProcess(argv, 0, reply, b"")
+
+        out = io.StringIO()
+        with (
+            mock.patch.dict(os.environ, {"LOCALAPPDATA": str(home / "local")}),
+            mock.patch.object(Path, "home", return_value=home),
+            mock.patch.object(setup_windows, "choose", return_value=("wsl", "Ubuntu", ["WSL2"])),
+            mock.patch.object(setup_windows, "install", side_effect=install),
+            mock.patch.object(setup_windows, "quiet", side_effect=quiet),
+            mock.patch.object(setup_windows, "claude_version", return_value=(2, 1, 330)),
+            mock.patch.object(setup_windows, "check", return_value="MemoryKing works"),
+            contextlib.redirect_stdout(out),
+        ):
+            code = setup_windows.run(args)
+        return code, out.getvalue()
+
+    def test_a_setup_reaches_its_summary_and_says_backups_are_not_scheduled_here(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            code, printed = self.run_setup(home)
+            self.assertEqual(code, 0, printed)
+            for line in (
+                "store and daemon: installed; created (wsl:Ubuntu)",
+                "scheduled backups: not scheduled by this setup",
+                "agent credential: issued",
+                "MCP bridge: ",
+                "session hooks: created ",
+                "semantic search: on",
+                "user environment: not changed",
+                "undo: memoryking setup claude-code --project scratch --remove",
+                "MemoryKing works",
+            ):
+                self.assertIn(line, printed)
+            self.assertIn("store side (wsl:Ubuntu)", printed)
+            self.assertNotIn("--backup-dir was not applied", printed)
+            self.assertTrue((home / ".claude" / "settings.json").is_file())
+
+    def test_a_dry_run_reaches_its_summary_and_writes_nothing(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            code, printed = self.run_setup(home, ("dry_run", True))
+            self.assertEqual(code, 0, printed)
+            self.assertIn("[dry run] scheduled backups: not scheduled by this setup", printed)
+            self.assertIn("[dry run] session hooks: ", printed)
+            self.assertNotIn("MemoryKing works", printed)
+            self.assertEqual(list(home.iterdir()), [])
+
+    def test_a_backup_directory_named_on_windows_is_said_to_be_unused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp).resolve()
+            code, printed = self.run_setup(home, ("backup_dir", home / "elsewhere"))
+            self.assertEqual(code, 0, printed)
+            self.assertIn("--backup-dir was not applied", printed)
+            self.assertFalse((home / "elsewhere").exists())
+
+
 class UndoRecordTests(unittest.TestCase):
     def test_remove_puts_files_back_byte_for_byte_and_then_the_record_goes(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

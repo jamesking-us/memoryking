@@ -508,6 +508,20 @@ def check(spec: str, agent: str, project: str) -> str:
     return f"MemoryKing works: {spec}, project {project}, version {__version__} on both sides"
 
 
+def backups_line(spec: str, args: Any) -> str:
+    """The summary's line about scheduled backups. The store and its daemon are on the store
+    side, whose setup (`--store-only`) keeps the profile's settings as they are, so this
+    setup schedules none and says so."""
+    line = (
+        f"not scheduled by this setup: the store is on the store side ({spec}), and backups "
+        "are scheduled there, in its profile or with `serve --backup-dir` (deployment guide, "
+        "Backup and recovery)"
+    )
+    if getattr(args, "backup_dir", None) is not None:
+        line += "; --backup-dir was not applied"
+    return line
+
+
 def run(args: Any) -> int:
     if args.host != "claude-code":
         raise LocalError("host_unsupported")
@@ -535,6 +549,7 @@ def run(args: Any) -> int:
     print("found: " + ("; ".join(seen) if seen else "nothing") + f"; using {spec}")
     install(kind, name, args, say)
     agent = store(kind, name, args, say)
+    say["backups"] = backups_line(spec, args)
     python = platform_support.shell_program_path(sys.executable)
     relay = ["--relay", spec, "--relay-profile", agent]
     command = [sys.executable, "-m", "memoryking", "mcp", *relay, "--project", args.project]

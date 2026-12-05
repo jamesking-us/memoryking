@@ -1,7 +1,6 @@
 """One setup, one project per folder: the record, the hooks, the bridge and the commands,
 through real processes and a real daemon (no model, no network)."""
 
-import fcntl
 import json
 import os
 import subprocess
@@ -608,6 +607,8 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(["first", "fresh"], sorted(agent, key=["first", "fresh"].index))
 
     def test_a_prompt_hook_that_cannot_finish_the_grant_in_time_adds_nothing(self):
+        import fcntl  # POSIX only, like this class: at the top it broke the import on Windows
+
         self.setup_in(self.repo("first"))
         fresh = self.repo("fresh")
         lock = os.open(self.control() / "folders.lock", os.O_RDWR | os.O_CREAT, 0o600)
