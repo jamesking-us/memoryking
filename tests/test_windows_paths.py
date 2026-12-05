@@ -290,6 +290,14 @@ class BackupArgumentTests(unittest.TestCase):
         self.assertIn("off", off)
         self.assertNotIn("unregistering", off)
 
+    def test_the_docker_copy_hint_names_the_directory_used_and_the_containers_name(self):
+        default = setup_windows.backups_line("docker", "mk-check", self.args(), None)
+        self.assertIn("`docker cp mk-check:/data/memoryking/backups .`", default)
+        named = self.args(backup_dir=PurePosixPath("/home/memoryking/backups"))
+        line = setup_windows.backups_line("docker", "mk-check", named, None)
+        self.assertIn("`docker cp mk-check:/home/memoryking/backups .`", line)
+        self.assertNotIn("/data/memoryking/backups", line)
+
     def test_the_store_side_is_asked_for_exactly_the_backups_named_on_windows(self):
         seen: list[list[str]] = []
 
@@ -928,6 +936,35 @@ class DryRunAndRemovalTests(unittest.TestCase):
         self.assertNotIn("MemoryKing works", printed)
         self.assertEqual(before, self.snapshot())
         self.assertEqual([], list(self.store.home.iterdir()))
+
+    def test_a_refused_setup_leaves_no_folder_behind(self):
+        before = self.snapshot()
+        with self.windows:
+            with self.assertRaises(LocalError) as caught:
+                self.windows.setup(self.app, backup_dir=PureWindowsPath(r"D:\backups"))
+        self.assertEqual("backup_dir_unsupported", caught.exception.code)
+        self.assertEqual(before, self.snapshot())
+
+    def test_remove_takes_memorykings_empty_folders_even_when_no_hook_ever_ran(self):
+        before = self.snapshot()
+        mine = self.windows.local / "MemoryKing"
+        with self.windows:
+            code, printed = self.windows.setup(self.app, user_environment=False)
+            self.assertEqual(0, code, printed)
+            self.assertTrue((mine / "setup" / "claude-code.json").is_file())
+            self.assertFalse((mine / "hook-cursors").exists())  # no hook has run
+            code, removed = self.windows.setup(self.app, remove=True)
+            self.assertEqual(0, code, removed)
+        self.assertFalse(mine.exists(), removed)
+        self.assertEqual(before, self.snapshot())
+
+    def test_remove_keeps_a_folder_that_holds_a_file_of_the_users(self):
+        mine = self.windows.local / "MemoryKing"
+        with self.windows:
+            self.assertEqual(0, self.windows.setup(self.app, user_environment=False)[0])
+            (mine / "setup" / "notes.txt").write_text("not ours")
+            self.assertEqual(0, self.windows.setup(self.app, remove=True)[0])
+        self.assertEqual(["notes.txt"], [p.name for p in (mine / "setup").iterdir()])
 
     def test_remove_leaves_nothing_of_memorykings_on_the_windows_side_but_says_what_it_keeps(self):
         before = self.snapshot()
