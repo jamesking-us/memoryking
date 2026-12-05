@@ -201,6 +201,10 @@ def main() -> int:
     parser.add_argument("--budget-chars", type=int, default=12000)
     parser.add_argument("--unit", choices=sorted(cc.UNITS), default="turn")
     parser.add_argument("--repeats", type=int, default=3)
+    parser.add_argument("--limit", type=int, help="only the first N questions of each draw")
+    parser.add_argument(
+        "--build", action="store_true", help="seed a store that is not built yet (about 30 s each)"
+    )
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument(
         "--daemon-src",
@@ -240,10 +244,11 @@ def main() -> int:
     started = time.perf_counter()
     try:
         for seed in seeds:
-            for number, item in enumerate(lme.select(data, cc.SIZE, seed), 1):
+            for number, item in enumerate(lme.select(data, cc.SIZE, seed)[: args.limit], 1):
                 if item["question_id"] in rows:
                     continue
-                if not (cc.stores_path(args.stores, item) / "seeded").exists():
+                seeded = (cc.stores_path(args.stores, item) / "seeded").exists()
+                if not (seeded or args.build):
                     continue
                 first.clear()
                 row = cc.ask(item, args.stores, args.budget_chars, False, args.unit)
