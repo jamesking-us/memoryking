@@ -9,7 +9,10 @@ Windows runs the agent-side tools but not the store. One run:
    own home; container: the image given with `--image`, after checking its version);
 3. runs the ordinary setup there in `--store-only` mode, which creates the store under the
    existing owner-only rules (refusing a Windows drive or other foreign file system),
-   starts the daemon, issues the agent's limited credential and names its profile;
+   schedules backups as on POSIX, starts the daemon, issues the agent's limited credential
+   and names its profile; without `--project` it also records the folder setup ran in
+   (resolved here, `folders.session_key`) and makes and grants its project there, with the
+   owner credential of that side, as `folders` does for every later folder;
 4. writes Claude Code's hooks and MCP bridge here, reaching the store through
    `memoryking relay --profile AGENT_PROFILE`: no store-side path, credential or secret is
    written on this side, and the hook strings read the same in Git Bash and PowerShell;
@@ -19,7 +22,8 @@ Windows runs the agent-side tools but not the store. One run:
 `--dry-run` prints every change and makes none; a second run changes nothing it does not
 need to; `--remove` puts Claude Code's files back byte for byte from the undo record in
 `%LOCALAPPDATA%\\MemoryKing\\setup` (or, where a file changed since, takes out only this
-setup's entries) and keeps the store, which it says how to remove.
+setup's entries), deletes the save hooks' cursor files it knows by name, and keeps the store
+side, which it says how to remove.
 """
 
 from __future__ import annotations

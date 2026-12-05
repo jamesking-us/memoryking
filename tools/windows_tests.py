@@ -15,7 +15,7 @@ run too (`tests/test_relay_windows.py`: the relay, the hooks and the bridge thro
 `wsl.exe` or `docker exec`, and a Windows folder's own project resolved by Windows itself).
 Without them those tests are skipped, and the runner says so in its last line; with
 `--require-relay` that is a failure. Before a release, run it with a relay
-(docs/windows-checks.md).
+(tools/windows-checks.md).
 """
 
 from __future__ import annotations
@@ -133,7 +133,7 @@ def main() -> int:
     if relay_skipped:
         print(
             f"the real-relay tests did not run ({len(relay_skipped)} skipped): pass --relay "
-            "wsl:DISTRO --relay-python PATH (docs/windows-checks.md)"
+            "wsl:DISTRO --relay-python PATH (tools/windows-checks.md)"
         )
     else:
         print("the real-relay tests ran against " + os.environ.get("MEMORYKING_TEST_RELAY", "?"))

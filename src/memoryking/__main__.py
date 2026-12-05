@@ -1261,7 +1261,7 @@ def main() -> int:
         "--project",
         help="One project for every folder (as before). Omit it and each folder, meaning the "
         "repository a session runs in, is its own project, made when first opened "
-        "(local store on macOS and Linux)",
+        "(the local store; on Windows, on its WSL2 or container store side)",
     )
     setup.add_argument("--principal", default="agent", help="Agent principal (default agent)")
     setup.add_argument(
@@ -1314,7 +1314,9 @@ def main() -> int:
     setup.add_argument(
         "--backup-dir",
         type=Path,
-        help="Keep scheduled backups here instead of beside the store, such as on another disk",
+        help="Keep scheduled backups here instead of beside the store, such as on another disk "
+        "(on Windows, a directory on the store side: a Linux path in WSL2, a volume's path in "
+        "the container)",
     )
     setup.add_argument("--dry-run", action="store_true", help="Print every change, make none")
     setup.add_argument("--remove", action="store_true", help="Undo this host's registration")

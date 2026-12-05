@@ -15,7 +15,7 @@ replaced:
   `folders.WINDOWS`, the user's home and `%LOCALAPPDATA%`, which back ends `wsl -l` and
   `docker info` report, and the installed Claude Code's version.
 
-What only a real Windows machine can show is listed in docs/windows-checks.md.
+What only a real Windows machine can show is listed in tools/windows-checks.md.
 """
 
 from __future__ import annotations
