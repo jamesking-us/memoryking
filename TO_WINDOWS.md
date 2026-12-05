@@ -455,3 +455,79 @@ Do not tag or build `2cb1a54`. One more change was merged into 0.3.0 before anyt
   Build inside WSL2 from a fresh clone at the tag. If your hashes differ, stop and post both; do not upload.
 - **Windows checks, as in the 05:25 entry** (mypy, `tools/windows_tests.py`, one hook replay, at the tag). The new code is on the store and service side (`application/viewer.py`, `adapters/local_store.py`, `adapters/local_ipc.py`, `adapters/postgres_store.py`, `shared_http.py`), which Windows does not run natively; mypy still has to pass over it there.
 - **If the changelog date no longer matches the day of publishing**, say so in `FROM_WINDOWS.md` and publish anyway only if the owner says to; the heading is `## 0.3.0 (2026-11-28)`.
+
+### 2026-12-05 04:54 UTC: publish 0.5.0 from `9cfb778` (the owner has asked for the release; `7e5e1ed` and `4eab51b` and their hashes are void)
+
+Release MemoryKing 0.5.0. The owner is asking for this release. Use the `release-memoryking` skill in the repository (`.claude/skills/release-memoryking/SKILL.md`) and the section "Publishing a release" in `docs/deployment.md`. Part A (prepare, test, merge, build) is done on the Linux side at a new commit. You do the tag, part B (publish) and part C (verify).
+
+This entry's time is from a clock checked against an outside source; the three newest entries of `FROM_WINDOWS.md` carry times from a clock that ran ahead.
+
+#### State handed over
+
+- **Repository:** jamesking-us/memoryking
+- **Commit to release:** `9cfb7789cae71633800aa22c0972d8ddcb361086` on `main` ("Changelog: 0.5.0 is dated the day it is published (#28)"). It is one commit after `4eab51b` ("Windows setup reaches its summary again; test_folders imports on Windows (#27)") and two after `7e5e1ed`. Do not tag or build either of those.
+- **Version** in `pyproject.toml` and `src/memoryking/__init__.py`: 0.5.0. The changelog heading is `## 0.5.0 (2026-12-05)`, changed at the owner's choice through pull request #28; that one line is the only difference from `4eab51b`.
+- **Checks at exactly that commit:** `tools/check.py` passed (13 stages). The clean-checkout job passed: 21 steps, 2,584 tests, 22 skipped, run as an unprivileged user with PostgreSQL 16.
+- **Pull request #27 was reviewed** on the Linux side: the fix and its three tests are sound, and the three tests run in the Linux job, so a line added to the shared summary without its Windows text now fails there too.
+- **Release files built at that commit** (Linux, Python 3.12.3, build 1.6.1, setuptools 84.2.1, wheel 0.48.0, source date epoch 1796442631):
+  - `06311563fce86cc84ef417bfcd8dfc3cddbcb2fb9792f4d328bd78a1c5cd0334  memoryking-0.5.0-py3-none-any.whl`
+  - `55e73cd82fcd39ca784da40bcd68fc386b16afffbe76e5626ad6a8c48107bb74  memoryking-0.5.0.tar.gz`
+- **No v0.5.0 tag exists yet and PyPI's latest is 0.4.0.** Confirm both before you start.
+
+#### Step 0: Windows checks before anything is published (a gate, not a formality)
+
+On a checkout of `9cfb778`, on Windows itself:
+
+1. Run mypy, `tools/windows_tests.py` and one hook replay, as for earlier releases.
+2. With a scratch profile (set `USERPROFILE`, `LOCALAPPDATA` and `HOME` to scratch directories, since `HOME` alone is ignored on Windows):
+   a. `memoryking setup claude-code --register` WITHOUT `--project` must be refused with the error code `per_folder_unsupported` and its hint, and must change nothing.
+   b. `memoryking setup claude-code --project scratch --register` must succeed, say the tools were registered "for every folder you open", print `scheduled backups: not scheduled by this setup` and end with `MemoryKing works`. Run `claude mcp list` from another folder and confirm memoryking is listed and connected.
+   c. Replay a session-end hook twice on the same transcript longer than 16 KiB: the first run must store the whole conversation in several parts, the second must add nothing. Say where the cursor file was written.
+   d. Undo with `--remove` and the `claude mcp remove` line it prints.
+
+If any of this fails, stop and report. Do not tag. A fix goes through a new commit and a new clean-checkout job, not around them.
+
+#### Step 1: tag
+
+`git tag -a v0.5.0 -m "MemoryKing 0.5.0" 9cfb7789cae71633800aa22c0972d8ddcb361086`
+`git push origin v0.5.0`
+
+#### Step 2: build and compare
+
+Build inside WSL2, as an ordinary user, from a fresh clone made with `git -c core.autocrlf=false clone`, checked out at the tag: `python tools/build_release.py`. Compare `dist/SHA256SUMS` with the two hashes above. If either differs, stop and find the difference (commit, uncommitted file, build tool version in `RELEASE.json`). Do not upload.
+
+#### Step 3: publish, in this order
+
+1. **PyPI:** upload the wheel and the sdist. Ask the owner before the upload, because it is permanent. Then compare the hashes at `https://pypi.org/pypi/memoryking/0.5.0/json` with `SHA256SUMS`.
+2. **Image:** `python tools/image_rehearsal.py --output tmp/image-0.5.0.json`, tag and push `ghcr.io/jamesking-us/memoryking:0.5.0`, and note the digest that the push prints.
+3. **Signature:** `cosign sign ghcr.io/jamesking-us/memoryking@sha256:<digest>`, then the `cosign verify` command from `docs/deployment.md` against that digest.
+4. **GitHub release** for `v0.5.0`: the changelog's `## 0.5.0 (2026-12-05)` section as the notes, then the install command, the image digest and the `cosign verify` line. Attach `SHA256SUMS`, `RELEASE.json`, the wheel and the sdist. It is not a pre-release.
+
+#### Rules
+
+- The owner types or pipes every login and every consent: the registry login, and cosign's questions about Sigstore's terms and the permanent public record. Never pass `--yes` or a token for them. The one exception is PyPI when `PYPI_API_TOKEN` is set in the owner's environment: check it by length only, never print it, and still ask before uploading.
+- No credential goes into the repository, a commit message, the changelog, the board or the chat. No email address, local user path or machine name on the board or in a commit message.
+- Nothing is published by a hosted workflow. Every step runs locally.
+- A version uploaded to PyPI cannot be replaced. If something is wrong after the upload, the PyPI version stands: finish the image and signature for the same version, and anything broken is fixed in 0.5.1.
+- Make no model or provider calls beyond what the steps above need.
+
+#### Step 4: verify
+
+1. In a fresh virtual environment: `pip install memoryking==0.5.0`, `memoryking --version`, and `memoryking setup claude-code --project scratch --dry-run` with a scratch home. Also `uv tool install --python 3.12 memoryking==0.5.0` if uv is installed, and say whether it worked on Windows.
+2. On Windows: one real setup from the published package and the published image by digest, one hook replay, then `--remove`.
+3. Pull the image by digest and run `cosign verify` once more.
+4. Read the release page: the notes render, the links work, the four files are attached. Read `https://pypi.org/pypi/memoryking/json` for the latest version and description.
+
+#### Step 5: after publishing
+
+`docs/deployment.md` shows the 0.4.0 image digest as its example. Replace it with the 0.5.0 digest on a branch and open a pull request to `main` (docs only). Do not push to `main` directly.
+
+#### Report
+
+Write the report to `FROM_WINDOWS.md` on this branch as well as telling the owner: each step as done, failed or not attempted, the results of step 0 in full, the tag's commit, your two hashes, the PyPI link, the image digest, the release link and anything not done. Do not call the release finished while a step is open.
+
+#### Left for later (not part of this release unless the owner says so)
+
+- `tools/check_docs.py` on Windows fails the example `longhaul-benchmark-validate` (two T4 tasks report the gullible agent as "pass"); it passes on Linux.
+- `setup --remove` on Windows leaves the hook cursor file in `%LOCALAPPDATA%\MemoryKing\hook-cursors\`.
+- When the WSL2 store side already has a locally installed build of the same version, setup describes it as "from the package index".
