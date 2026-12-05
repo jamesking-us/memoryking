@@ -4,7 +4,7 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 ## Unreleased
 
-## 0.5.0 (2026-12-01)
+## 0.5.0 (2026-12-05)
 
 Phase 9 of the [roadmap](https://github.com/jamesking-us/memoryking/blob/main/docs/roadmap.md), all but one check that needs Codex. What you will notice: one `memoryking setup` now gives every folder its own project, so two repositories no longer share a memory; the session hooks keep a whole session, in parts, where they kept only its newest 16 KiB; a new store is backed up every day without being asked; and the install is one line with uv. Install with `uv tool install --python 3.12 memoryking==0.5.0` or `pip install memoryking==0.5.0`, then `memoryking setup claude-code --register`; the local-daemon image is `ghcr.io/jamesking-us/memoryking:0.5.0`. **After upgrading, run setup again**: it rewrites the hook commands with full paths, turns on backups for a store that has none, and, when run without `--project`, files memory by folder from then on. A setup made with `--project NAME` keeps working unchanged until you do. Nothing is migrated and nothing already stored is rewritten; a session now takes about eight records where it took two, for about the same bytes. On 112 LongMemEval questions that nothing had used, fed only what its own hooks store, MemoryKing answered 104 correctly, against 101 for 0.4.0, 95 for Basic Memory 1.0.0 and 83 for MCP Memory Service 13.0.0; the leads over the two other products passed their tests and the gain over 0.4.0 did not (see below and the [record](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-12-01-t7-ec076ec.md)). Not supported yet for per-folder projects and scheduled backups: the Windows setup and the shared PostgreSQL profile.
 
