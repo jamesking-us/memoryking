@@ -24,6 +24,12 @@ without following a link and must be a regular file of this user, private, and a
 credential in this same control directory); its event must be a string of at most `MAX_EVENT`
 characters. A record that fails any of this is removed and no worker is started for it.
 Windows has no local store and runs the capture inside the hook.
+
+The after-turn hook (`turn`) of every host hands its capture over the same way, so the end of a
+turn never waits for it: its record holds only what the capture needs of the event (the session,
+the transcript's path, the folder and the end of the turn's last message), the worker waits up to
+`host_hooks.TURN_SETTLE_SECONDS` for the host to write that message to the transcript, writes
+down where the turn ended (`limit`) and stores the session up to there and no further.
 """
 
 from __future__ import annotations
@@ -53,13 +59,24 @@ NAME = re.compile(r"^[0-9a-f]{40}\.json$")
 
 
 def eligible(args: Any, remainder: bool = False) -> bool:
-    """Only a Codex session-end hook on a local store (never Windows, which has none), and
-    never the worker itself. With `remainder`, a session-end hook of any host: the one that
-    ran out of time before it had stored the whole transcript hands the rest to a worker."""
+    """Only a Codex session-end hook, or the after-turn hook of any host, on a local store (never
+    Windows, which has none), and never the worker itself. With `remainder`, a session-end hook
+    of any host: the one that ran out of time before it had stored the whole transcript hands the
+    rest to a worker."""
+    hosts = ("claude", "codex", "grok")
     return (
         platform_support.LOCAL_STORE_SUPPORTED
-        and args.kind == "session-end"
-        and (args.host == "codex" or (remainder and args.host in ("claude", "grok")))
+        and (
+            (
+                args.kind == "session-end"
+                and (args.host == "codex" or (remainder and args.host in hosts))
+            )
+            or (
+                args.kind == "turn"
+                and args.host in hosts
+                and not getattr(args, "background", False)
+            )
+        )
         and not args.spool
         and not args.relay
         and isinstance(args.credential, Path)
@@ -149,9 +166,43 @@ def valid(body: dict[str, Any], where: Path) -> Any:
         or isinstance(tries, bool)
         or not isinstance(tries, int)
         or directory(parsed) != where
+        or not _limit_ok(body.get("limit"))
     ):
         return None
     return parsed
+
+
+def _limit_ok(limit: Any) -> bool:
+    return limit is None or (isinstance(limit, int) and not isinstance(limit, bool) and limit >= 0)
+
+
+TURN_FIELDS = (
+    "session_id",
+    "sessionId",
+    "transcript_path",
+    "transcriptPath",
+    "cwd",
+    "hook_event_name",
+    "hookEventName",
+    "turn_id",
+)
+TURN_MESSAGE = 1_000  # characters of the turn's last message kept, to know when it is written
+
+
+def _turn_event(raw: str) -> str:
+    """What the capture of a turn needs of the host's event; the rest (the whole last message,
+    the host's lists of tasks) is left out of the record."""
+    try:
+        event = json.loads(raw) if raw.strip() else {}
+    except ValueError:
+        return raw
+    if not isinstance(event, dict):
+        return raw
+    kept = {key: event[key] for key in TURN_FIELDS if key in event}
+    last = event.get("last_assistant_message")
+    if isinstance(last, str) and last:
+        kept["last_assistant_message"] = last[-TURN_MESSAGE:]
+    return json.dumps(kept, sort_keys=True)
 
 
 def hand_off(args: Any, argv: list[str]) -> bool:
@@ -164,6 +215,8 @@ def hand_off(args: Any, argv: list[str]) -> bool:
         if raw is None:
             raw = "" if sys.stdin.isatty() else platform_support.read_stdin_text()
         args.stdin_text = raw  # the hook does the work itself if the hand-off fails
+        if getattr(args, "kind", None) == "turn":
+            raw = _turn_event(raw)
         if len(raw) > MAX_EVENT:
             return False
         where = directory(args)
@@ -233,7 +286,7 @@ def finish(args: Any, record: Path, started_with: list[str]) -> int:
             mine is None
             or not NAME.match(record.name)
             or record.parent.resolve() != where.resolve()
-            or args.kind != "session-end"
+            or args.kind not in ("session-end", "turn")
         ):
             return 1
         handle = _open_directory(where)
@@ -269,16 +322,29 @@ def finish(args: Any, record: Path, started_with: list[str]) -> int:
             from memoryking import hook_cli
 
             event_args["project"] = hook_cli.folder_project(args, event)
+        limit = None
+        if args.kind == "turn":
+            limit = body.get("limit")
+            if limit is None:
+                # Where the turn ends, once the host has written its last message; kept in the
+                # record, so a worker started again later does not read a turn begun since.
+                limit = host_hooks.turn_end(event, host_hooks.TURN_SETTLE_SECONDS)
+                if limit is None:
+                    record.unlink(missing_ok=True)  # no transcript: nothing to capture
+                    return 0
+                body["limit"] = limit
+                atomic(record, json.dumps(body).encode())
         # A long transcript takes several runs; the worker has no host deadline, only its own.
         for _ in range(MAX_RUNS):
             summary = host_hooks.save(
                 event,
-                "session-end",
+                args.kind,
                 host=args.host,
                 task=args.task,
                 user_preferences=False if args.no_user_preferences else None,
                 observed_ms=int(body["at"]),
                 budget=host_hooks.WORKER_SECONDS,
+                limit=limit,
                 **event_args,
             )
             if not summary.get("remaining"):

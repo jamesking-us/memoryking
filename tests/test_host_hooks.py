@@ -98,8 +98,9 @@ class HostHookTests(unittest.TestCase):
             ),
             {},
         )
+        # `Stop` is the end of a turn; the command's own kind decides what a hook does.
         self.assertEqual(
-            (codex["host"], codex["kind"], codex["last_message"]), ("codex", "session-end", "Done.")
+            (codex["host"], codex["kind"], codex["last_message"]), ("codex", "turn", "Done.")
         )
         grok = host_hooks.read_event(
             json.dumps({"hookEventName": "SessionStart", "sessionId": "s3", "cwd": "/g"}),
@@ -460,8 +461,14 @@ class HostHookTests(unittest.TestCase):
         self.assertEqual(first["config"], second["config"])
         self.assertEqual(
             sorted(config["hooks"]),
-            ["PreCompact", "SessionEnd", "SessionStart", "UserPromptSubmit"],
+            ["PreCompact", "SessionEnd", "SessionStart", "Stop", "UserPromptSubmit"],
         )
+        turn = config["hooks"]["Stop"]
+        self.assertEqual(len(turn), 1)
+        self.assertIn("hook turn --host claude --project demo", turn[0]["hooks"][0]["command"])
+        self.assertEqual(turn[0]["hooks"][0]["timeout"], host_hooks.TURN_HOST_SECONDS)
+        self.assertNotIn("--task", turn[0]["hooks"][0]["command"])  # a turn saves no checkpoint
+        self.assertNotIn("async", turn[0]["hooks"][0])
         prompt = config["hooks"]["UserPromptSubmit"]
         self.assertEqual(len(prompt), 1)
         self.assertIn("hook prompt --host claude --project demo", prompt[0]["hooks"][0]["command"])
@@ -478,9 +485,16 @@ class HostHookTests(unittest.TestCase):
         self.assertIn("--task retry-fix", start["hooks"][0]["command"])
         without = host_hooks.install(host="claude", prompts=False, **common)
         self.assertEqual(
-            sorted(without["config"]["hooks"]), ["PreCompact", "SessionEnd", "SessionStart"]
+            sorted(without["config"]["hooks"]), ["PreCompact", "SessionEnd", "SessionStart", "Stop"]
         )
         self.assertNotIn("UserPromptSubmit", without["events"])
+        no_turn = host_hooks.install(host="claude", turns=False, **common)
+        self.assertNotIn("Stop", no_turn["config"]["hooks"])
+        self.assertNotIn("Stop", no_turn["events"])
+        self.assertEqual(
+            {k: v for k, v in config["hooks"].items() if k != "Stop"},
+            no_turn["config"]["hooks"],
+        )  # everything else exactly as with it
         self.assertEqual(len(without["config"]["hooks"]["PreCompact"]), 2)
         host_hooks.install(host="claude", **common)
         removed = host_hooks.install(host="claude", remove=True, **common)
@@ -496,11 +510,13 @@ class HostHookTests(unittest.TestCase):
             self.assertEqual(result["path"], str(home / relative))
             self.assertTrue((home / relative).exists())
             written = json.loads((home / relative).read_text())
-            events = ["PreCompact", "SessionEnd", "SessionStart"]
+            events = ["PreCompact", "SessionEnd", "SessionStart", "Stop"]
             # Grok ignores hook output, so a recall-at-prompt hook there would only cost time.
             self.assertEqual(
                 sorted(written["hooks"]), events + (["UserPromptSubmit"] if host == "codex" else [])
             )
+            command = written["hooks"]["Stop"][0]["hooks"][0]["command"]
+            self.assertIn("hook turn --host " + host, command)
         self.assertIsNotNone(result["note"])
         preview = host_hooks.install(
             host="claude", write=False, **{**common, "cwd": self.root / "elsewhere"}

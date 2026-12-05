@@ -1289,6 +1289,12 @@ def main() -> int:
         "hook if an earlier run installed it)",
     )
     setup.add_argument(
+        "--no-turn-hook",
+        action="store_true",
+        help="Install the session hooks without the hook that saves the session after each turn "
+        "(and remove that hook if an earlier run installed it)",
+    )
+    setup.add_argument(
         "--no-user-preferences",
         action="store_true",
         help='Do not let the save hooks add a standing personal preference you state ("in all '
@@ -1830,6 +1836,12 @@ def main() -> int:
         help="Leave out the prompt-time recall hook (and remove it from the config)",
     )
     inst.add_argument(
+        "--no-turn-hook",
+        action="store_true",
+        help="Leave out the hook that saves the session after each turn (and remove it from the "
+        "config)",
+    )
+    inst.add_argument(
         "--no-user-preferences",
         action="store_true",
         help="Do not let the save hooks add a standing personal preference the user states to "
@@ -2112,6 +2124,7 @@ def main() -> int:
                 write=not args.print,
                 prompts=not args.no_prompt_hook,
                 preferences=not args.no_user_preferences,
+                turns=not args.no_turn_hook,
             )
             if args.print:
                 print(json.dumps(result["config"], indent=2))

@@ -32,7 +32,16 @@ BINDING_HELP = (
     "Where this session works, such as environment=prod; repeatable. Also "
     "MEMORYKING_BINDINGS and the named profile's bindings"
 )
-KINDS = ("session-start", "pre-compact", "session-end", "prompt")
+KINDS = ("session-start", "pre-compact", "session-end", "prompt", "turn")
+
+
+TURN_OFF = "MEMORYKING_TURN_HOOK"  # set to 0, off, false or no to save nothing after each turn
+
+
+def turn_wanted(environ: dict[str, str] | None = None) -> bool:
+    """False when `MEMORYKING_TURN_HOOK` turns the after-turn capture off for this session."""
+    env = os.environ if environ is None else environ
+    return env.get(TURN_OFF, "").strip().lower() not in {"0", "off", "false", "no"}
 
 
 def light(launcher: list[str]) -> list[str]:
@@ -144,6 +153,12 @@ def add_hook_arguments(hk: argparse.ArgumentParser) -> None:
         action="store_true",
         help="pre-compact and session-end: do not add a standing personal preference the user "
         "stated to their own memory (or MEMORYKING_USER_PREFERENCES=off)",
+    )
+    hk.add_argument(
+        "--background",
+        action="store_true",
+        help="turn: the host runs this hook without waiting for it (Claude Code `async`), so "
+        "the capture may take longer than a turn's end is allowed to",
     )
     add_binding(hk)
     hk.add_argument("--spool", help=argparse.SUPPRESS)  # internal: finish a recorded session end
@@ -291,12 +306,20 @@ def run(args: argparse.Namespace) -> int:
                 )
             )
         else:
+            timing: dict[str, Any] = {}
+            if args.kind == "turn" and args.background:
+                # Nobody waits for this hook: let the host finish writing the turn first.
+                timing = {
+                    "budget": host_hooks.TURN_BACKGROUND_SECONDS,
+                    "limit": host_hooks.turn_end(payload, host_hooks.TURN_SETTLE_SECONDS),
+                }
             summary = host_hooks.save(
                 payload,
                 args.kind,
                 host=args.host,
                 task=args.task,
                 user_preferences=False if args.no_user_preferences else None,
+                **timing,
                 **where,
             )
             print(json.dumps(summary), file=sys.stderr)
@@ -338,6 +361,23 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
 
 
 def main(argv: list[str] | None = None) -> int:
+    words = list(sys.argv[1:] if argv is None else argv)
+    at = words.index("hook") + 1 if "hook" in words else len(words)
+    if words[at : at + 1] != ["turn"]:
+        return _main(argv)
+    # A host reads exit code 2 from a hook run at the end of a turn as "do not stop, go on" (the
+    # reason being the hook's stderr): the after-turn hook never exits with it, not even for a
+    # command line it cannot parse. Its errors are on stderr and it exits 0, or 1 with --strict.
+    try:
+        status = _main(argv)
+    except SystemExit as exc:
+        status = exc.code if isinstance(exc.code, int) else 1
+    if status == 2:
+        return 1 if "--strict" in words else 0
+    return status
+
+
+def _main(argv: list[str] | None = None) -> int:
     platform_support.utf8_stdio()
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -346,6 +386,8 @@ def main(argv: list[str] | None = None) -> int:
         words = list(sys.argv[1:] if argv is None else argv)
         if args.per_folder and (args.project or args.relay):
             raise LocalError("invalid_request" if args.project else "per_folder_unsupported")
+        if args.kind == "turn" and not turn_wanted():
+            return 0  # MEMORYKING_TURN_HOOK=off: nothing is saved after each turn
         if not args.spool:
             args.stdin_text = "" if sys.stdin.isatty() else platform_support.read_stdin_text()
             if silent(args, args.stdin_text, words):
@@ -355,7 +397,10 @@ def main(argv: list[str] | None = None) -> int:
         else:
             if hook_spool.eligible(args) and hook_spool.hand_off(args, words):
                 return 0  # a worker does the capture; see `hook_spool`
-            autostart(args)
+            if args.kind != "turn" or args.spool:
+                # A turn's capture done here has a second at most: it does not wait for a
+                # daemon to start, and leaves what it could not store to the next save hook.
+                autostart(args)
     except LocalError as exc:
         # Exactly what `memoryking hook` reports when the connection cannot be resolved.
         from memoryking import daemon

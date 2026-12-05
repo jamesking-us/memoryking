@@ -91,6 +91,10 @@ class Cursor:
         self.where = where
         self.key = key
         self.state: dict[str, Any] = {}
+        # Where the user's turns not yet in a record of the user's own turns begin: the
+        # after-turn hook stores the conversation and leaves that record to the next save hook
+        # that ends a stretch (before a compaction, at the session end).
+        self.users: int | None = None
         self.usable = where is not None and key is not None
         if self.usable:
             try:
@@ -110,14 +114,14 @@ class Cursor:
         return self.where / f"{self.key}.lock"
 
     @contextlib.contextmanager
-    def lock(self, wait: float = LOCK_WAIT) -> Iterator[bool]:
+    def lock(self, wait: float | None = None) -> Iterator[bool]:
         """Hold the session's lock (yields True), or yield False after `wait` seconds of
         another hook holding it: the caller then goes on, trusting the store's replay of the
         same parts, rather than lose what the session said."""
         if not self.usable:
             yield False
             return
-        deadline = time.monotonic() + wait
+        deadline = time.monotonic() + (LOCK_WAIT if wait is None else wait)
         held = False
         while True:
             try:
@@ -146,7 +150,7 @@ class Cursor:
 
     def load(self) -> dict[str, Any]:
         """The saved state, or an empty one when there is none or it cannot be read."""
-        self.state = {}
+        self.state, self.users = {}, None
         if not self.usable:
             return self.state
         try:
@@ -164,6 +168,9 @@ class Cursor:
             and all(isinstance(t, str) for t in body["tail"])
         ):
             self.state = body
+            users = body.get("users")
+            if isinstance(users, int) and not isinstance(users, bool) and 0 <= users:
+                self.users = users
         return self.state
 
     def advance(self, path: Path, offset: int, tail: list[str], parts: int) -> bool:
@@ -182,6 +189,14 @@ class Cursor:
             "parts": int(self.state.get("parts", 0)) + parts,
             "at": int(time.time()),
         }
+        if self.users is not None:
+            body["users"] = min(self.users, offset)
+        if not self._write(body):
+            return False
+        self.state = body
+        return True
+
+    def _write(self, body: dict[str, Any]) -> bool:
         temporary = self.file.with_name(f".{self.key}.{os.getpid()}.tmp")
         try:
             temporary.write_text(json.dumps(body), "utf-8")
@@ -190,7 +205,23 @@ class Cursor:
             with contextlib.suppress(OSError):
                 temporary.unlink()
             return False
-        self.state = body
+        return True
+
+    def mark_users(self, offset: int) -> bool:
+        """Record that the user's turns up to `offset` are in a record of their own. Called
+        after that record is stored, under the session's lock; never moves the mark back."""
+        if not self.usable:
+            return False
+        with self.lock() as held:
+            if not held:
+                return False
+            state = dict(self.load())
+            if not state:
+                return False
+            state["users"] = min(max(self.users or 0, offset), int(state["offset"]))
+            if not self._write(state):
+                return False
+            self.state, self.users = state, state["users"]
         return True
 
     def prune(self) -> None:
