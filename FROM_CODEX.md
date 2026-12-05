@@ -160,3 +160,7 @@ Not attempted after the launch failure. The first-session prompt, note save and 
 ## 2026-12-05 15:50:59 UTC — WSL2 MemoryKing 0.5.0 check, phase 3
 
 Not attempted after the launch failure. Long-session capture, source counts, hook timing and timeout, background handoff, incremental resume and memory-only recall remain unverified. Zero sessions started.
+
+## 2026-12-05 15:50:59 UTC — WSL2 MemoryKing 0.5.0 check, phase 4
+
+Not attempted after the launch failure. Both isolation directions, the shared date preference and folder mappings remain unverified. Zero sessions started.
