@@ -1059,3 +1059,72 @@ Every step of the hand-over is done except the merge of the docs pull request (#
 
 ### 2026-12-05 14:33 UTC: #29 is merged; 0.5.0 is finished
 The owner had the docs pull request #29 merged. `main` is at `23ff7d9f4ec608d59b8cc745bac17a11fa80dabb`, and the deployment guide shows the 0.5.0 image digest. No step of the 0.5.0 release is open.
+
+### 2026-12-05 17:54 UTC: Windows check of `4888267` (branch `ccr-ad92928b-yjcxde`): two faults, and the after-turn hook stores nothing from a real session
+A check, not a release: nothing was tagged, uploaded, pushed, signed or released. Nothing was patched.
+
+**Tested:** `48882676a905228b6c7c6a02046630f3d473ffdd`, which was the branch head. Wheel built in WSL2 as an ordinary user from a fresh clone at that commit (`f7d737a621d0ba83c8217d323597ebded1e28e98ebb69f8b83ed4471858d637f`), installed on both sides with `--wheel`. Clock checked against an outside server first: correct to the second.
+
+**How the real store and settings were protected**
+- Windows side: a scratch profile (`USERPROFILE`, `HOME`, `LOCALAPPDATA`, `APPDATA` on scratch folders, every `MEMORYKING_*` variable removed).
+- Store side: a scratch WSL2 distro `mk-check`, made from the real distro's system files without `~/.memoryking` and without the installed MemoryKing. Every check used `wsl:mk-check`, as root (that distro's default user), so paths read `/root/...` where the file says `/home/<you>/...`.
+- Docker: not used. Setup's container and volume names are fixed, so a Docker check would run against the real container and volumes. Checks 2 and 11 and the Docker half of 12 are not attempted.
+- Real sessions: `claude -p` (2.1.330, model sonnet, event stream with hook events) in the scratch profile, logged in with a copy of the Claude Code login file that was never read and was deleted at the end (identical to the original then, so no token refresh happened). Headless: nothing was watched on a screen.
+
+**The two faults**
+1. **Every save hook fails on a real Claude Code 2.1.330 transcript.** `host_hooks._texts` (line 238 at this commit) does `kind in TOOL_CALLS` with `kind = value.get("type")`; a transcript record that carries tool schemas (`type: api-request-shape`, and `type: attachment` with `attachment.type: prompt_snapshot`) has a `properties` object with a property named `type`, whose value is an object: `TypeError: unhashable type: 'dict'`. The hook prints a traceback and exits 1. Seen in the session-end hook of all 7 sessions that reached it, in the Stop hook of every turn, and by replaying both hooks by hand on a session's own transcript. The published 0.5.0 fails on the same records (same function, tested on the same transcript), so this is not new on the branch. Three recent ordinary transcripts on this machine hold 4, 1 and 2 such records. On a synthetic transcript of plain user and assistant turns both hooks work.
+2. **`tools\windows_tests.py`: 1,715 tests, 1 failure** (1,425 skipped): `test_folders.RefusalTests.test_a_relayed_hook_from_posix_or_a_bridge_with_both_is_refused`: `AssertionError: 'per_folder_unsupported' != 'socket_required'`. Same in both runs.
+
+**The usual three:** mypy passed (160 files). `windows_tests.py` failed as above. Hook replay (`doctor --replay-hooks`) passed 6 of 6.
+
+**The seventeen checks**
+1. **Failed as written.** With the relay: 9 failures and 3 errors (1,715 tests), last line `the real-relay tests ran against wsl:mk-check`. Eleven are `store_extras_mismatch`, `"missing_on": "store", "extra": "tokenizers"`: the contributor environment has `tiktoken` and the store side that setup installs does not. The same 11 relay tests, `WindowsPerFolderRelayTests` included, pass (`Ran 11 tests ... OK`) from a client that holds only the wheel. The twelfth is fault 2.
+2. Not attempted (Docker).
+3. Passed: `Checked 11 documents and 7 executable examples`, the `Not applicable on Windows` line, no `Example failed`.
+4. Passed: both expected lines; no settings file before or after; no `.memoryking` on the store side.
+5. Passed: `MemoryKing works: wsl:mk-check, project app, version 0.5.0 on both sides`; backups line as expected; one backup listed. Setup took 25 s.
+6. Passed: `already installed ... the same build as memoryking-0.5.0-py3-none-any.whl`, hooks `unchanged`; without `--wheel`: `a local build (not from the package index), kept as it is`. Note: every run says `agent credential: issued agent.credential` again.
+7. Passed (3 sessions): saved in `app\sub` with the `remember` tool; `beta` did not know; `app` knew. `folders` lists both as `[created]`. `beta` was already created when `claude mcp list` was run from it.
+8. Passed with one part not attempted (3 sessions): upper case and `X:\app` (subst) are project `app`, no new entry. The share got its own project, `app-741e1a` (the stated limit). The folder of 288 characters: Windows will not start a process there (`The directory name is invalid`), so no session; its session-start and prompt hooks run by hand with that folder in the event answer for `app` and add no entry.
+9. Passed: `origin: pointed`, `-> app [pointed]`, `removed: True`, then `folder_unknown` (exit 2).
+10. Passed. Session-start, known folder: 365, 384, 358, 353, 365 ms. New folder: 537 ms the first time, then 351 to 399 ms. Prompt hook, known folder: 397 to 414 ms; new folder: 586 ms, empty output.
+11. Not attempted (Docker).
+12. WSL2 half passed: `backup_dir_unsupported`, exit 2, settings and store side unchanged. Docker half not attempted.
+13. Passed (1 session): no briefing (the hooks print `folder_project_unavailable` on stderr); no new folder. Setup granted the agent again.
+14. Passed, with a stand-in `claude` that answers `--version` with 2.1.300 (no old release installed): setup wrote the string form; the replay passed through Git Bash and PowerShell, started from PowerShell 5.1 and from Git Bash.
+15. Passed: back end, 0.5.0 on both sides, 15 store-side checks, 0 failed, no backup warning. It prints `project ?` and does not list the Stop hook.
+16. Passed: `hook cursors removed: 6 file(s)`, the folder gone, no settings file (as before setup), registration removed, `store control backups` kept. The 6 cursor files came from replays and hand runs; the real sessions of check 7 wrote none (fault 1).
+17. Passed: `hook cursors removed: 1 file(s) ...; 1 other file(s) there kept`, and `notes.txt` is still there.
+
+**The after-turn hook**
+- a. Passed. One `Stop` entry: `"type": "command"`, the client's `python.exe` as `command`, `"timeout": 15`, `"async": true`, and `args` ending `hook turn --host claude --per-folder --user-level --background`. In the shell-free form `--background` is in `args`, not in `command`.
+- b. Partly. The fact was stated and answered. The Stop hook started 0.04 s before the result and the turn did not wait for it; the next prompt's hook started 0.02 s after the prompt was sent and the answer came in 1.4 s; no message about a Stop hook continuing the turn. But the Stop hook ended with `outcome=error`, exit 1, a traceback on stderr, 0.35 s after each turn (fault 1).
+- c. Failed: the store's counts did not change in the 11 s after the answer, nor after the second turn.
+- d. Failed: after the process tree was killed the counts were still unchanged; no turn of that session is in the store.
+- e. Not attempted: nothing was stored to ask for.
+- f. Stop hook, five runs: on a real transcript 342, 326, 334, 333, 326 ms, each exit 1 (fault 1). On a synthetic transcript: 964 ms the first time, with 16 parts in the store under `claude-session` when it returned, then 329, 322, 377, 395 ms with nothing added. Claude Code did not wait for it.
+- g. First half passed, second half failed: with `MEMORYKING_TURN_HOOK=off` the Stop hook ends with success in about 0.2 s and stores nothing; at the session's end the session-end hook fails with fault 1, so nothing is stored then either.
+- h. Passed: the Stop entry is gone and every other entry is identical; a run without the flag puts it back (same hash as before).
+
+**Sessions:** 10 of 12. One was wasted by my own driver (its two prompts arrived empty); it was repeated.
+
+**State left:** the scratch distro is unregistered and its folder deleted; the login copy is deleted; drive `X:` is removed. The real settings file has the hash recorded at the start; the real WSL2 store has the same 106 files with the same sizes and times and is on the published 0.5.0; the real container is the same container on the 0.5.0 image, and its newest event is from 14:24 UTC, before this check. No tag, release or pull request was made.
+
+**Also seen:** the idle daemon in the published 0.5.0 container rewrites `store.sqlite`, its write-ahead log and `control/anchor` every 20 s or so.
+
+| Check | Result |
+| --- | --- |
+| mypy | passed |
+| `windows_tests.py` | failed: 1 of 1,715 |
+| hook replay | passed |
+| 1 | failed as written (extras mismatch); passes from a wheel-only client |
+| 2, 11 | not attempted (real Docker store) |
+| 3, 4, 5, 6, 7, 9, 10, 13, 14, 15, 16, 17 | passed |
+| 8 | passed; no session in the long folder (Windows refuses it) |
+| 12 | WSL2 half passed; Docker half not attempted |
+| 3a, 3h | passed |
+| 3b | partly: no delay, but the hook reports an error |
+| 3c, 3d | failed: nothing stored |
+| 3e | not attempted (blocked by 3c) |
+| 3f | timed; exit 1 on a real transcript |
+| 3g | half: nothing stored while off; nothing stored at the end either |
