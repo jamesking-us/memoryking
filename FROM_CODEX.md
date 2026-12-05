@@ -152,3 +152,7 @@ With `HOME=/tmp/mkc` and `CODEX_HOME=~/.codex` (expanded absolute path), `codex 
 ## 2026-12-05 15:50:59 UTC — WSL2 MemoryKing 0.5.0 check, phase 1
 
 Initialized private scratch Git repositories `alpha` and `beta` and staged the exact current default-branch README prompt as stdin. The older local checkout lacks the “Get started” section. The first launch was rejected by the parser with `error: unexpected argument '-a' found`; moving `-a never` before `exec` got to the app-server startup error in Phase 0. The corrected attempt used `--enable hooks --dangerously-bypass-hook-trust --json -s workspace-write` and persistent-session defaults. No agent received the prompt. No install method, setup summary, doctor output, installed version or MCP tools were observed. No existing `[mcp_servers.memoryking]` entry was found, and no override was used. Zero sessions started.
+
+## 2026-12-05 15:50:59 UTC — WSL2 MemoryKing 0.5.0 check, phase 2
+
+Not attempted after the launch failure. The first-session prompt, note save and recall, tool naming and briefing delivery remain unverified. Zero sessions started.
