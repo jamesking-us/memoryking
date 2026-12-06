@@ -1198,3 +1198,45 @@ A check, not a release: nothing was tagged, uploaded, pushed, signed or released
 | Credential kept on second setup | passed |
 | Idle writes | passed: 0 of 41 samples changed |
 | uv tool install | works |
+
+### 2026-12-05: re-check of `95329d8` (0.6.0) before the tag: everything asked passed
+
+Commit `95329d8baae88b4ec9e4a2a2be30c9119169f520` (main, version 0.6.0), Windows 11 x64, CPython 3.12.14, Claude Code 2.1.330. Nothing was tagged, uploaded, pushed, signed or released, and nothing was patched. No Claude Code session and no model call was made; hooks were run by hand as Claude Code runs them (command plus args, the event on stdin).
+
+To run setup at all I needed a wheel and an image of this commit, so I made scratch ones: a wheel from a fresh clone inside WSL2 (`git -c core.autocrlf=false clone`, ordinary user, `tools/build_release.py`) and a local image `memoryking:mk-check` from `deploy/local/Dockerfile`. They are not the release files. For comparison only, that build's hashes: wheel `2d9f2786b6386d92b668bd7d1255d712701826df8910c444e9addb84671b15c6`, sdist `ee31800c67e8ba9052ef8cb89a5734dba413444158a8a3218f6dda579fe38fc3`.
+
+The store side was a scratch WSL2 distro `mk-check` (no store and no MemoryKing in it at the start) and a scratch container `mk-check`; every Windows command ran with a scratch `USERPROFILE`, `HOME`, `LOCALAPPDATA` and `APPDATA`.
+
+**1. mypy: passed.** `py -m mypy` from the refreshed `.venv`: `Success: no issues found in 161 source files`, exit 0.
+
+**2. Windows runner with the real relay: passed.** `tools\windows_tests.py -v --relay wsl:mk-check --relay-python <the store side's venv python> --require-relay` from `.venv`: exit 0, `Ran 1783 tests`, `OK (skipped=1452)`, last line `the real-relay tests ran against wsl:mk-check`. Both `WindowsPerFolderRelayTests` tests `ok`. (This is also check 1.)
+
+**3. From `tools/windows-checks.md` as now written.**
+
+- Check 5, from `.venv`: passed, 27.3 s. `MemoryKing 0.6.0 in mk-check ... with the tokenizers extra from memoryking-0.6.0-py3-none-any.whl`; `scheduled backups: on: a backup every 1d ... The first backup is made.`; `<folder> is project app`; last line `MemoryKing works: wsl:mk-check, project app, version 0.6.0 on both sides`; one backup listed on the store side.
+- Check 1, from the same `.venv`: passed (item 2 above).
+- Check 2, from `.venv-notok` against `docker:mk-check`: passed. The environment: `pip check` clean after `tiktoken` was uninstalled, `memoryking.relay.extras()` is `[]` (`['tokenizers']` in `.venv`). Check 11's setup was run from it first (dry run, then real: 15.5 s, volumes `mk-check-data, mk-check-control, mk-check-home`, `MemoryKing works: docker:mk-check, project app, version 0.6.0 on both sides`). Then the runner: exit 0, `Ran 1783 tests`, `OK (skipped=1453)`, `the real-relay tests ran against docker:mk-check`, no `store_extras_mismatch` anywhere in the output. One thing as written did not work on this machine: `py -3.12 -m venv .venv-notok` stops with `Python 3.12 not found!`, because the 3.12 here is a uv-managed one the `py` launcher does not list; I made the environment with that Python's `python.exe -m venv` instead.
+- Check 13: passed. Before it I opened `beta`, pointed it at `app` and removed its record (check 9's steps), so the agent held a project `folders` no longer listed. `credential list` showed the agent on `_user_owner`, `app` and `beta`; `credential revoke agent --project NAME` for each printed `{"revoked": "agent", "project": NAME}`; the list then had no `agent` row. In a new repository folder the session-start hook and the prompt hook each exit 0 with no output and `folder_project_unavailable` on stderr (367 and 365 ms), and `folders` still lists only `app`. Setup afterwards: `issued agent.credential`, `MemoryKing works`.
+- One hook replay: passed. `doctor --replay-hooks` against `wsl:mk-check`: SessionStart 437 ms, UserPromptSubmit 454 ms, PreCompact 468 ms, SessionEnd 375 ms, second SessionStart 391 ms and second UserPromptSubmit 453 ms, both `carried the first session's fact`; `hooks replay: pass`, exit 0.
+
+**4. The two fixes.**
+
+- Backup hint: passed. `setup --backend docker:mk-check --backup-dir /home/memoryking/backups` ends its backups line with ``copy them out with `docker cp mk-check:/home/memoryking/backups .` `` (the dry run prints the same). I ran that command: exit 0, and it copied the one backup that `docker exec mk-check ls /home/memoryking/backups` lists.
+- `setup --remove` when no hook has run: passed. After setup the scratch `LOCALAPPDATA\MemoryKing` held `setup\claude-code.json` and nothing else. After `setup claude-code --remove --backend docker:mk-check` (exit 0): no `MemoryKing` folder there, no settings file (there was none before).
+- A folder that holds a file of mine is kept: passed, two ways. With `notes.txt` put in `MemoryKing\setup`: after the removal `setup\notes.txt` is left and `claude-code.json` is gone. With `notes.txt` put in `MemoryKing` itself: after the removal `MemoryKing\notes.txt` is left and the `setup` folder is gone. Exit 0 each time. (One of my runs showed exit -1: I had cut the output with `Select-Object -First 3`, which ends the program early. Three uncut repeats exit 0 with all four lines.)
+- Seen beside it: in the WSL2 profile, where hooks had run, `--remove` printed `hook cursors removed: 1 file(s)` and left no `MemoryKing` folder either.
+
+**Real store and settings.** The real settings file has the same SHA-256 before and after. The real WSL2 store has the same 106 files, sizes and times (it is on 0.5.0). The real `memoryking` container has the same id, image and start time, its three volumes the same creation times, its store the same counts (29 observations, 45 events). The real `LOCALAPPDATA\MemoryKing` has the same four files.
+
+**State left.** Scratch distro `mk-check` unregistered and its folder deleted; scratch container, its three volumes and the image `memoryking:mk-check` removed; scratch homes deleted; the build clone in WSL2 removed; no drive mapping. Kept: the spare worktree at `95329d8` with `.venv` and `.venv-notok`, and the scratch wheel in an ignored `tmp` folder.
+
+| Item | Result |
+| --- | --- |
+| 1. mypy | passed: 161 files |
+| 2. `windows_tests.py` with `--require-relay`, WSL2 | passed: 1,783 tests |
+| 3. check 5, then check 1, from `.venv` | passed |
+| 3. check 2 from `.venv-notok`, `docker:mk-check` | passed: 1,783 tests, no `store_extras_mismatch` |
+| 3. check 13 | passed |
+| 3. hook replay | passed |
+| 4. backup hint names `/home/memoryking/backups` | passed |
+| 4. `--remove` with no hook run leaves no folder; a file of mine is kept | passed |
