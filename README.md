@@ -52,7 +52,7 @@ The agent installs MemoryKing, previews what setup would change, runs the setup 
 Check that MemoryKing is working: save a note that it was set up today, look it up again, and tell me what you found. From now on use it without being asked: save what I tell you and what fails as it comes up, and save your progress before we stop.
 ```
 
-Both prompts were tried in real Claude Code sessions on Linux from an empty home directory, with the uv install and with the virtual-environment one, and did what they say; sessions in two repositories then kept their memories apart. Both were also run in Codex (0.174.0, Linux under WSL2, the virtual-environment install) and did the same. The uv install has not been tried on macOS or Windows.
+Both prompts were tried in real Claude Code sessions on Linux from an empty home directory, with the uv install and with the virtual-environment one, and did what they say; sessions in two repositories then kept their memories apart. Both were also run in Codex (0.174.0, Linux under WSL2, the virtual-environment install) and did the same, and the save after each turn was run in live Codex sessions (Codex 0.174.0, Linux under WSL2). On Windows (Claude Code 2.1.330, the memory in WSL2), setup, sessions in two repositories and the save after each turn were checked in live sessions, and the uv install ran there. The uv install has not been tried on macOS.
 
 ### Or set it up yourself
 
@@ -75,17 +75,17 @@ The setup line connects MemoryKing to Claude Code, in whichever folder you open 
 
 - **Codex:** use `codex` in place of `claude-code` and leave out `--register`.
 - **Any other host:** use `generic` and leave out `--register`; setup prints the command and the settings to give your host.
-- **Projects:** a project is the repository a session runs in (a worktree or a subfolder is the same project), or the folder itself outside a repository. It is made the first time you open the folder, and `memoryking --profile default folders` lists them and lets you point a folder at another project. To put every folder into one project instead, add `--project NAME` to the setup line.
-- **Backups:** setup also schedules a backup of the memory once a day, keeping the newest 14, and tells you where they go (`~/.memoryking/default/backups`). A backup on the same disk does not protect against losing the disk: add `--backup-dir DIR` to keep them on another disk, or `--no-backups` to turn them off.
+- **Projects:** a project is the repository a session runs in (a worktree or a subfolder is the same project), or the folder itself outside a repository. It is made the first time you open the folder, and `memoryking --profile default folders` lists them and lets you point a folder at another project. To put every folder into one project instead, add `--project NAME` to the setup line. On Windows this works the same way: the memory runs in WSL2 or Docker Desktop, and `memoryking --relay wsl:Ubuntu folders` lists your folders from Windows.
+- **Backups:** setup also schedules a backup of the memory once a day, keeping the newest 14, and tells you where they go (`~/.memoryking/default/backups`). A backup on the same disk does not protect against losing the disk: add `--backup-dir DIR` to keep them on another disk, or `--no-backups` to turn them off. On Windows the backups are kept with the memory in WSL2 or the container, and setup says where; `--backup-dir` there names a folder on that side, such as `/home/me/memoryking-backups`.
 - **Windows:** the memory runs in WSL2 or Docker Desktop on the same computer; see [the Windows steps](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md#on-windows).
 
 Setup tells you everything it changed, and downloads a small search model (about 130 MB) once, after saying what it fetches and from where; `--no-semantic` skips that. If it prints a `claude mcp add-json ...` line, the `claude` command was not found: run that line once yourself. Add `--dry-run` to see every change without making any.
 
-The uv route was tried with uv 0.11.32 on Linux, from an empty home directory: install, setup, and the hooks and memory tools still working after `uv tool upgrade` and `uv cache clean`. It was not tried on macOS or Windows.
+The uv route was tried with uv 0.11.32 on Linux, from an empty home directory: install, setup, and the hooks and memory tools still working after `uv tool upgrade` and `uv cache clean`. On Windows, uv 0.13.9 installed it and a setup dry run worked; the upgrade and cache steps were not repeated there. It was not tried on macOS.
 
 ### Talk to it
 
-Restart your agent after setup. From here a Claude Code or Codex session starts with a short briefing from memory and is saved before its context is shortened and when it ends, so you do not have to ask. To use memory on purpose, say what you want in plain words:
+Restart your agent after setup. From here a Claude Code or Codex session starts with a short briefing from memory and is saved after every turn, before its context is shortened and when it ends, so you do not have to ask; a session you close without ending it keeps what it said. To use memory on purpose, say what you want in plain words:
 
 | Say to your agent | The memory tool this is for |
 | --- | --- |
@@ -166,7 +166,9 @@ flowchart LR
 
 ## What is new
 
-Release 0.5.0 makes one setup enough for everything you work on: each folder is its own project, so two repositories never share a memory. The session hooks now keep a whole session, in parts, where they kept only its newest part, a new store is backed up every day, and the install is one line. After upgrading, run setup again; nothing needs migrating.
+Release 0.6.0 saves a session after every turn, so one you close without ending it keeps what it said, and it fixes sessions that stored nothing in 0.4.0 and 0.5.0 when a connected tool has a parameter named `type`. On Windows each folder is now its own project and backups are scheduled, as on macOS and Linux, and an idle service no longer writes to disk. After upgrading, run setup again to add the new hook; nothing needs migrating.
+
+Release 0.5.0 made one setup enough for everything you work on: each folder is its own project, so two repositories never share a memory. The session hooks keep a whole session, in parts, where they kept only its newest part, a new store is backed up every day, and the install is one line.
 
 From the releases before it: a briefing quotes several matching passages of a long record instead of one and lists a later note that corrects an earlier one first; and one command, `memoryking setup`, connects Claude Code, Codex or any other host that starts MCP servers: it creates a store, starts the service, issues the agent its own limited credential, registers the tools and installs session hooks. The default tool set is now small and answers in readable Markdown, and an agent can also keep preferences that follow you across every project. Token budgets count what the model really receives, questions that contain dates ("what did we decide last week") are understood, and a model you allow can draft claims for you to review. Credentials can be rotated, and a delegated token now acts as the person who issued it (a breaking change that the changelog explains). The [changelog](https://github.com/jamesking-us/memoryking/blob/main/CHANGELOG.md) lists everything, newest first, and the [release page](https://github.com/jamesking-us/memoryking/releases) carries the notes of each published version.
 
@@ -185,7 +187,7 @@ A separate viewing service can also show a signed-in person only the memory that
 | Avoid stale advice | Repository identity, applicability rules and freshness checks for guidance tied to code. |
 | Recover safely | Records of uncertain operations and history-aware backup/restore, so a restart does not silently authorize repeating an action. |
 | Understand what happened | A dashboard with capacity, task progress, a per-project timeline, a memory graph, on-demand briefings with their receipts, and retrieval history. |
-| Fit any agent host | A small default MCP tool set (eleven tools: remember, recall, save progress, resume, hand off, propose, correct, forget, fetch, feedback and recent, plus a twelfth, confirm, only if you turn on chat review) for Claude Code, Codex, Grok or any stdio host; cited Markdown briefings; capture from the CLI, pytest or git hooks; `memoryking setup` also installs session hooks that load memory at the start of a session and save it before compaction and at the end. |
+| Fit any agent host | A small default MCP tool set (eleven tools: remember, recall, save progress, resume, hand off, propose, correct, forget, fetch, feedback and recent, plus a twelfth, confirm, only if you turn on chat review) for Claude Code, Codex, Grok or any stdio host; cited Markdown briefings; capture from the CLI, pytest or git hooks; `memoryking setup` also installs session hooks that load memory at the start of a session and save it after each turn, before compaction and at the end. |
 | Use any Claude API agent | Anthropic's memory tool answered from a project: notes are versioned observations, claim files are proposals, every write has a receipt. The same files export as a Markdown vault for hand editing and import back as versions and proposals. |
 | Keep the review queue fed | Claims are drafted from repeated evidence with their sources attached, without a model, or by a model you allow under your egress policy, and wait for review like any proposal; nothing becomes knowledge by itself. |
 | Hold what you do not trust yet | Mark a source untrusted and its captures are recorded but invisible to every briefing and review until an admin releases them. |
