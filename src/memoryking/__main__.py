@@ -1256,7 +1256,7 @@ def main() -> int:
         "setup",
         help="Connect a host in one idempotent run: store, daemon, agent credential, MCP, hooks",
     )
-    setup.add_argument("host", choices=("claude-code", "codex", "generic"))
+    setup.add_argument("host", choices=("claude-code", "codex", "grok-build", "generic"))
     setup.add_argument(
         "--project",
         help="One project for every folder (as before). Omit it and each folder, meaning the "
@@ -1391,7 +1391,14 @@ def main() -> int:
         "--replay-hooks",
         action="store_true",
         help="Run the MemoryKing hooks in Claude Code's settings as Claude Code does on Windows "
-        "(Git Bash and PowerShell), replaying two sessions; report pass or fail per step",
+        "(Git Bash and PowerShell), replaying two sessions; report pass or fail per step. "
+        "With --host grok-build, the hooks Grok Build runs, then recall through the memory tools",
+    )
+    doc.add_argument(
+        "--host",
+        choices=("grok-build",),
+        help="grok-build: check Grok Build's hooks, MCP entry and rule (and what `grok inspect` "
+        "reports) instead of the store",
     )
     doc.add_argument(
         "--settings",
@@ -1872,7 +1879,7 @@ def main() -> int:
     args = parser.parse_args()
     try:
         if args.command == "doctor" and (
-            args.replay_hooks or not platform_support.LOCAL_STORE_SUPPORTED
+            args.replay_hooks or args.host or not platform_support.LOCAL_STORE_SUPPORTED
         ):
             # The hooks check needs no store here; on Windows doctor reports the relay instead.
             from memoryking import hook_check

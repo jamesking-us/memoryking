@@ -246,12 +246,373 @@ def folder_line(spec: str, profile: str, python: str | None) -> str:
     return "this folder: no project yet (made when a session opens it)"
 
 
+# --- Grok Build -------------------------------------------------------------------------
+#
+# The hook file and the bridge entry `memoryking setup grok-build` writes, replayed with events in
+# the shape Grok Build's hooks guide gives (camelCase keys with Claude's snake_case aliases, the
+# event name both ways) and a transcript in the shape its sessions guide gives `updates.jsonl`
+# (one Agent Client Protocol update per line). Grok Build gives no hook's output to its model, so
+# recall is checked where its model gets it: through the memory tools, by starting the bridge
+# from Grok Build's config.toml and calling `recall`.
+
+GROK_EVENTS = {
+    "session-start": ("SessionStart", "session_start"),
+    "turn": ("Stop", "stop"),
+    "pre-compact": ("PreCompact", "pre_compact"),
+    "session-end": ("SessionEnd", "session_end"),
+}
+RECALL_SECONDS = 30.0  # the after-turn capture is handed to a background process
+
+
+def grok_places(cwd: Path) -> tuple[list[Path], list[Path]]:
+    """(hook files, config files) where setup writes for Grok Build, the user's first."""
+    from memoryking import host_hooks
+
+    home = host_hooks.grok_dir(Path.home())
+    return (
+        [home / "hooks" / "memoryking.json", cwd / ".grok" / "hooks" / "memoryking.json"],
+        [home / "config.toml", cwd / ".grok" / "config.toml"],
+    )
+
+
+def grok_hooks(path: Path) -> dict[str, str]:
+    """The MemoryKing hook command for each kind in a Grok Build hook file."""
+    try:
+        config = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+    found: dict[str, str] = {}
+    for event, entries in (config.get("hooks") or {}).items():
+        for entry in entries if isinstance(entries, list) else []:
+            for hook in entry.get("hooks", []) if isinstance(entry, dict) else []:
+                line = str(hook.get("command", "")) if isinstance(hook, dict) else ""
+                if "memoryking" in line and " hook " in line:
+                    kind = line.split(" hook ", 1)[1].split()[0]
+                    if GROK_EVENTS.get(kind, ("",))[0] == event:
+                        found[kind] = line
+    return found
+
+
+def grok_bridge(path: Path) -> list[str] | None:
+    """The bridge command of `[mcp_servers.memoryking]` in a Grok Build config.toml."""
+    import tomllib
+
+    try:
+        entry = tomllib.loads(path.read_text(encoding="utf-8"))["mcp_servers"]["memoryking"]
+        return [str(entry["command"]), *map(str, entry.get("args", []))]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
+def grok_event(kind: str, session: str, transcript: Path, **more: Any) -> dict[str, Any]:
+    """An event as Grok Build sends it on stdin (its hooks guide, Input)."""
+    pascal, snake = GROK_EVENTS[kind]
+    cwd = str(Path.cwd())
+    return {
+        "hookEventName": snake,
+        "hook_event_name": pascal,
+        "sessionId": session,
+        "session_id": session,
+        "cwd": cwd,
+        "workspaceRoot": cwd,
+        "permissionMode": "default",
+        "permission_mode": "default",
+        "transcriptPath": str(transcript),
+        "transcript_path": str(transcript),
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        **more,
+    }
+
+
+def acp_transcript(path: Path, session: str, prompt: str, fact: str) -> None:
+    """Lines in the shape Grok Build keeps a session in (`updates.jsonl`): the prompt, a message
+    in chunks, a tool call and its result, and a closing message in chunks."""
+
+    def update(body: dict[str, Any]) -> dict[str, Any]:
+        return {
+            "timestamp": int(time.time()),
+            "method": "session/update",
+            "params": {"sessionId": session, "update": body},
+        }
+
+    def chunks(role: str, text: str) -> list[dict[str, Any]]:
+        third = max(1, len(text) // 3)
+        parts = [text[:third], text[third : 2 * third], text[2 * third :]]
+        return [
+            update({"sessionUpdate": role, "content": {"type": "text", "text": part}})
+            for part in parts
+        ]
+
+    lines = [
+        *chunks("user_message_chunk", prompt),
+        *chunks("agent_message_chunk", "I'll check the deploy configuration."),
+        update(
+            {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "call-1",
+                "title": "ls",
+                "kind": "execute",
+                "status": "pending",
+                "rawInput": {"command": "ls"},
+            }
+        ),
+        update(
+            {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call-1",
+                "status": "completed",
+                "content": [
+                    {"type": "content", "content": {"type": "text", "text": "deploy.toml"}}
+                ],
+            }
+        ),
+        *chunks("agent_message_chunk", fact),
+    ]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+
+def bridge_recall(command: list[str], query: str) -> str:
+    """Start the bridge as Grok Build does (no shell, in this directory), call `recall` and return
+    the text it gave; empty when it could not."""
+    messages = [
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "memoryking-doctor", "version": "1"},
+            },
+        },
+        {"jsonrpc": "2.0", "method": "notifications/initialized"},
+        {
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "recall", "arguments": {"query": query}},
+        },
+    ]
+    try:
+        done = subprocess.run(
+            command,
+            input="".join(json.dumps(m) + "\n" for m in messages).encode(),
+            capture_output=True,
+            timeout=60,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    for line in done.stdout.decode("utf-8", "replace").splitlines():
+        try:
+            reply = json.loads(line)
+        except ValueError:
+            continue
+        if reply.get("id") == 2:
+            content = reply.get("result", {}).get("content", [])
+            return "\n".join(str(c.get("text", "")) for c in content if isinstance(c, dict))
+    return ""
+
+
+def grok_replay(hooks_file: Path, bridge: list[str] | None) -> tuple[bool, list[str]]:
+    """Two replayed sessions as Grok Build runs the hooks (through `sh -c`), then recall through
+    the bridge; (all passed, report lines)."""
+    found = grok_hooks(hooks_file)
+    lines = [f"hooks in {hooks_file}: " + ", ".join(sorted(found))]
+    missing = [kind for kind in ("pre-compact", "session-end") if kind not in found]
+    if missing:
+        return False, [*lines, "FAIL: no MemoryKing hook for " + ", ".join(missing)]
+    if bridge is None:
+        return False, [
+            *lines,
+            "FAIL: no [mcp_servers.memoryking] entry in Grok Build's config.toml",
+        ]
+    shell = ["/bin/sh", "-c"] if os.name != "nt" else ["powershell", "-NoProfile", "-Command"]
+    ok = True
+    with tempfile.TemporaryDirectory(prefix="mk-replay-") as tmp:
+        tag = uuid.uuid4().hex[:8]
+        fact = f"The release-{tag} deploy window opens on Tuesdays at 14:00 UTC, set by ops."
+        ask = f"When does the release-{tag} deploy window open?"
+        first, second = f"replay-{tag}-1", f"replay-{tag}-2"
+        path = Path(tmp) / "updates.jsonl"
+        acp_transcript(path, first, ask, fact)
+        steps: list[tuple[str, str, str, dict[str, Any]]] = [
+            ("SessionStart", "session-start", first, {"source": "new"}),
+            (
+                "Stop (a turn ended)",
+                "turn",
+                first,
+                {
+                    "reason": "end_turn",
+                    "stopHookActive": False,
+                    "stop_hook_active": False,
+                    "lastAssistantMessage": fact,
+                    "last_assistant_message": fact,
+                },
+            ),
+            ("PreCompact", "pre-compact", first, {"trigger": "manual"}),
+            ("Stop (the session closed)", "turn", first, {"reason": "shutdown"}),
+            ("SessionEnd", "session-end", first, {"reason": "exit"}),
+            ("second SessionStart", "session-start", second, {"source": "new"}),
+        ]
+        for label, kind, session, fields in steps:
+            if kind not in found:
+                lines.append(f"skip: {label}: not installed")
+                continue
+            event = grok_event(kind, session, path, **fields)
+            environment = {
+                **os.environ,
+                "GROK_HOOK_EVENT": GROK_EVENTS[kind][1],
+                "GROK_HOOK_NAME": "memoryking",
+                "GROK_SESSION_ID": session,
+                "GROK_WORKSPACE_ROOT": str(Path.cwd()),
+            }
+            started = time.monotonic()
+            done = subprocess.run(
+                [*shell, found[kind]],
+                input=json.dumps(event).encode(),
+                capture_output=True,
+                timeout=120,
+                check=False,
+                env=environment,
+            )
+            seconds = time.monotonic() - started
+            out = done.stdout.decode("utf-8", errors="replace")
+            err = done.stderr.decode("utf-8", errors="replace")
+            passed = done.returncode == 0
+            note = f"{seconds * 1000:.0f} ms"
+            if kind == "session-start":
+                passed = passed and not out.strip()
+                note += ", printed nothing (Grok Build would not show it to the model)"
+            if not passed and err.strip():
+                note += " | " + err.strip().splitlines()[-1][:160]
+            ok = ok and passed
+            lines.append(f"{'pass' if passed else 'FAIL'} {label}: {note}")
+        deadline = time.monotonic() + RECALL_SECONDS
+        text = ""
+        while time.monotonic() < deadline:
+            text = bridge_recall(bridge, f"release-{tag} deploy window")
+            if f"release-{tag}" in text:
+                break
+            time.sleep(1.0)
+        recalled = f"release-{tag}" in text
+        ok = ok and recalled
+        lines.append(
+            f"{'pass' if recalled else 'FAIL'} recall through the memory tools (the bridge in "
+            "config.toml): " + ("carried the first session's fact" if recalled else "fact missing")
+        )
+    return ok, lines
+
+
+def grok_inspect() -> list[str]:
+    """What Grok Build itself reports loading here (`grok inspect --json`, which needs no
+    sign-in), when `grok` is on PATH."""
+    found = shutil.which("grok")
+    if found is None:
+        return ["grok: not on PATH; Grok Build's own view of the configuration was not checked"]
+    try:
+        version = subprocess.run(
+            [found, "--version"], capture_output=True, text=True, timeout=30, check=False
+        ).stdout.strip()
+        done = subprocess.run(
+            [found, "inspect", "--json"], capture_output=True, text=True, timeout=60, check=False
+        )
+        report = json.loads(done.stdout)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return [f"grok: {found} found, but `grok inspect --json` could not be read"]
+    hooks = sorted(
+        {
+            str(h.get("event"))
+            for h in report.get("hooks", [])
+            if "memoryking" in str(h.get("target"))
+        }
+    )
+    servers = [s for s in report.get("mcpServers", []) if s.get("name") == "memoryking"]
+    lines = [
+        f"grok: {version or found}",
+        "grok loads MemoryKing hooks for: " + (", ".join(hooks) if hooks else "none"),
+        "grok loads the memoryking MCP server from: "
+        + (
+            ", ".join(str((s.get("source") or {}).get("path", "?")) for s in servers)
+            if servers
+            else "nowhere"
+        ),
+    ]
+    if not report.get("projectTrusted"):
+        lines.append(
+            "this folder is not trusted by Grok Build yet: it runs no hooks here (yours included) "
+            "until you trust it (/hooks-trust in a session, or start it with --trust)"
+        )
+    return lines
+
+
+def grok_doctor(args: Any) -> int:
+    """`memoryking doctor --host grok-build`, with or without `--replay-hooks`."""
+    hook_files, config_files = grok_places(Path.cwd())
+    hooks_at = next((p for p in reversed(hook_files) if grok_hooks(p)), None)
+    bridge_at = next((p for p in reversed(config_files) if grok_bridge(p)), None)
+    bridge = grok_bridge(bridge_at) if bridge_at else None
+    if args.replay_hooks:
+        if hooks_at is None:
+            print("FAIL: no MemoryKing hooks found; run `memoryking setup grok-build` first")
+            return 1
+        ok, lines = grok_replay(hooks_at, bridge)
+        print("\n".join(lines))
+        print("hooks replay: " + ("pass" if ok else "FAIL"))
+        return 0 if ok else 1
+    from memoryking import setup_host
+
+    rule = next(
+        (
+            p
+            for p in (
+                Path.cwd() / ".grok" / "rules" / "memoryking.md",
+                hook_files[0].parent.parent / "rules" / "memoryking.md",
+            )
+            if p.is_file()
+        ),
+        None,
+    )
+    found = grok_hooks(hooks_at) if hooks_at else {}
+    print(
+        f"hooks: {', '.join(sorted(found))} in {hooks_at}"
+        if hooks_at
+        else "hooks: none found; run `memoryking setup grok-build`"
+    )
+    print(f"MCP bridge: {shlex_join(bridge)} in {bridge_at}" if bridge else "MCP bridge: not found")
+    print(
+        f"rule for the model: {rule}"
+        + (
+            ""
+            if rule.read_text(encoding="utf-8").startswith(setup_host.GROK_RULE_MARK)
+            else " (not written by setup)"
+        )
+        if rule
+        else "rule for the model: not found"
+    )
+    for line in grok_inspect():
+        print(line)
+    if hooks_at is None or bridge is None:
+        print("next step: memoryking setup grok-build")
+        return 1
+    print("next step: `memoryking doctor --host grok-build --replay-hooks` replays two sessions")
+    return 0
+
+
+def shlex_join(words: list[str]) -> str:
+    import shlex
+
+    return shlex.join(words)
+
+
 def doctor(args: Any) -> int:
     """`memoryking doctor` where the store is behind a relay (Windows), or `--replay-hooks`."""
     from memoryking import __version__
     from memoryking.domain.local import LocalError
     from memoryking.relay_client import connect
 
+    if getattr(args, "host", None) == "grok-build":
+        return grok_doctor(args)
     configured = [(path, commands(path)) for path in settings_files(args)]
     configured = [(path, found) for path, found in configured if found]
     if args.replay_hooks:

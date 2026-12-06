@@ -203,15 +203,37 @@ def autostart(args: Any) -> None:
         daemon.ensure(args.profile, args.config)
 
 
+def foreign_host(args: argparse.Namespace, raw: str, environ: dict[str, str] | None = None) -> bool:
+    """True when another host runs this hook than the one it was installed for, or at a moment
+    it is not for. Grok Build also reads Claude Code's hook settings and sets `GROK_HOOK_EVENT`
+    for every hook it runs, so a Claude Code (or Codex) hook it runs says and saves nothing: the
+    session would be stored under the wrong host, and twice when Grok Build has hooks of its own.
+    Grok Build also fires a `Stop` when the session closes (`reason` `channel_closed` or
+    `shutdown`, beside `SessionEnd`); only a turn that ended (`end_turn`) is a turn."""
+    env = os.environ if environ is None else environ
+    if args.host in ("claude", "codex") and env.get("GROK_HOOK_EVENT"):
+        return True
+    if args.host == "grok" and args.kind == "turn" and raw.strip():
+        try:
+            event = json.loads(raw)
+        except ValueError:
+            return False
+        reason = event.get("reason") if isinstance(event, dict) else None
+        return isinstance(reason, str) and reason != "end_turn"
+    return False
+
+
 def silent(args: argparse.Namespace, raw: str, argv: list[str]) -> bool:
     """True when this user-level hook must say and save nothing because the session's
-    directory has MemoryKing hooks of its own, which then brief and save once. Any trouble
-    deciding means not silent, as before."""
+    directory has MemoryKing hooks of its own, which then brief and save once, or because
+    another host runs it (`foreign_host`). Any trouble deciding means not silent, as before."""
     try:
         from memoryking import host_hooks
 
         if args.host is None:
             return False
+        if foreign_host(args, raw):
+            return True
         event = host_hooks.read_event(raw)
         return host_hooks.defers_to_directory(
             args.host, Path(event["cwd"]), Path.home(), argv, args.user_level
@@ -331,6 +353,10 @@ def run(args: argparse.Namespace) -> int:
                     **where,
                 )
             )
+        elif args.kind == "session-start" and args.host == "grok":
+            # Grok Build does not give this output to its model: the hook only restarts the
+            # captures a killed hook left behind (after `run`, as for every host).
+            pass
         elif args.kind == "session-start":
             sys.stdout.write(
                 host_hooks.session_start(
