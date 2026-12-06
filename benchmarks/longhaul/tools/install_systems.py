@@ -9,8 +9,8 @@ compile --generate-hashes` output). Network use: the npm and PyPI registries, pl
 
 Usage: install_systems.py [--root /tmp] [--force] [name ...]
 Names: mcp-memory, basic-memory, claude-mem, mcp-memory-service, mem0, graphiti, memoryking-0.2.0,
-memoryking-0.4.0 (default: all but the two released MemoryKings, which stages T6 and T7 use; name one to
-install it)
+memoryking-0.4.0, memoryking-0.6.0 (default: all but the released MemoryKings, which stages T6, T7 and
+T9 use; name one to install it)
 """
 
 from __future__ import annotations
@@ -275,6 +275,7 @@ INSTALLERS = {
     "graphiti": install_graphiti,
     "memoryking-0.2.0": install_memoryking_released,
     "memoryking-0.4.0": lambda root, force: install_memoryking_released(root, force, "0.4.0"),
+    "memoryking-0.6.0": lambda root, force: install_memoryking_released(root, force, "0.6.0"),
 }
 DEFAULT = [n for n in INSTALLERS if not n.startswith("memoryking-0.")]
 

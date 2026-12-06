@@ -55,6 +55,12 @@ class McpMemory:
     # characters kept per turn observation; None keeps every turn whole (track T5 feeds the
     # haystack that way, since a question can depend on the end of a long answer)
     obs_cap: int | None = OBS_CAP
+    #: Sessions written per pair of `create_entities` / `create_relations` calls while seeding. Both
+    #: tools take lists, and the server reads and rewrites its whole file on every call, so one call
+    #: per session grows as the square of the history (200 long sessions took a minute); the file
+    #: written is the same for any batch (entities and relations are appended in the same order;
+    #: `tests/test_longhaul_t9.py` compares them).
+    seed_batch = 50
 
     def __init__(self) -> None:
         self.home = c.install_dir(NAME)
@@ -125,9 +131,19 @@ class McpMemory:
         def entity(name: str, kind: str, obs: list[str]) -> dict:
             return {"name": name, "entityType": kind, "observations": obs}
 
+        ents: list[dict] = []
+        rels: list[dict] = []
+
+        def flush() -> None:
+            if ents:
+                cl.call("create_entities", {"entities": list(ents)})
+                cl.call("create_relations", {"relations": list(rels)})
+                self.writes += 2
+                ents.clear()
+                rels.clear()
+
         for s in sessions:
             sc = s.scope
-            ents, rels = [], []
             for nm, kind in (
                 (f"project:{sc.project}", "project"),
                 (f"user:{sc.user}", "user"),
@@ -138,7 +154,10 @@ class McpMemory:
                     ents.append(entity(nm, kind, []))
             sname = f"session:{s.id}"
             obs = [f"started {s.started}; user {sc.user}; project {sc.project}; agent {sc.agent}"]
-            obs += [f"{t.role}: {c.clip(t.text, self.obs_cap) if self.obs_cap else t.text}" for t in s.turns]
+            obs += [
+                f"{t.role}: {c.clip(t.text, self.obs_cap) if self.obs_cap else t.text}"
+                for t in s.turns
+            ]
             ents.append(entity(sname, "session", obs))
             for to, rel in (
                 (f"project:{sc.project}", "part_of"),
@@ -146,10 +165,10 @@ class McpMemory:
                 (f"agent:{sc.agent}", "run_by"),
             ):
                 rels.append({"from": sname, "to": to, "relationType": rel})
-            cl.call("create_entities", {"entities": ents})
-            cl.call("create_relations", {"relations": rels})
-            self.writes += 2
             n += 1
+            if n % max(1, self.seed_batch) == 0:
+                flush()
+        flush()
         return SeedReport(
             sessions=n,
             seconds=time.monotonic() - started,

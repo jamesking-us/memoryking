@@ -68,11 +68,11 @@ class LongRunTests(unittest.TestCase):
         proc = self.run_one("notes", "seeded-long", "res-long", long_sessions=6)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         out = json.loads(proc.stdout)
-        self.assertTrue(out["result_file"].endswith(f"T1-20-L6-{TASK}-notes-r1.json"))
+        self.assertTrue(out["result_file"].endswith(f"T1-20-L6-s1-{TASK}-notes-r1.json"))
         result = json.loads(Path(out["result_file"]).read_text())
         self.assertEqual(result["long_sessions"], 6)
         self.assertTrue(result["passed"])
-        self.assertTrue((self.base / f"res-long/raw/T1-20-L6-{TASK}-notes-r1/final").is_dir())
+        self.assertTrue((self.base / f"res-long/raw/T1-20-L6-s1-{TASK}-notes-r1/final").is_dir())
 
     def test_without_the_option_the_result_is_the_default_one(self):
         self.seed("notes", "seeded-short")
@@ -128,7 +128,7 @@ class LongRunTests(unittest.TestCase):
     def test_a_run_announced_and_never_ended_is_not_started_again(self):
         self.seed("notes", "seeded-crash", 6)
         ledger = self.base / "ledger-crash.jsonl"
-        name = f"T1-20-L6-{TASK}-notes-r1"
+        name = f"T1-20-L6-s1-{TASK}-notes-r1"
         ledger.write_text(json.dumps({"ev": "run_start", "run": name, "long_sessions": 6}) + "\n")
         proc = self.run_one(
             "notes", "seeded-crash", "res-crash", "oracle", 1, 6, ["--ledger", ledger]

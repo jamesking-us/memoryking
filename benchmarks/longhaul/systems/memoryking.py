@@ -443,14 +443,25 @@ class MemoryKing:
             "transcript": str(transcript),
             "cwd": f"/work/{s.scope.project}",
         }
-        host_hooks.save(
-            event,
-            "session-end",
-            host="claude",
-            socket=self.socket,
-            credential=cred,
-            project=s.scope.project,
-        )
+        # A long session may not be stored within the session end's own time budget; the result
+        # then says `remaining` and, in a real installation, the worker the hook starts continues
+        # from the cursor. Seeding continues the same way, after draining the store's queue, so a
+        # loaded machine cannot leave a session half stored (a hook without parts never says it).
+        for _ in range(100):
+            result = host_hooks.save(
+                event,
+                "session-end",
+                host="claude",
+                socket=self.socket,
+                credential=cred,
+                project=s.scope.project,
+            )
+            if not (isinstance(result, dict) and result.get("remaining")):
+                return
+            assert self.store is not None
+            while self.store.drain():
+                pass
+        raise RuntimeError(f"session {s.id}: the hook did not finish after 100 runs")
 
     def _hook_path(self) -> str:
         """Which save hook the installed package has, found by what it offers, never by its

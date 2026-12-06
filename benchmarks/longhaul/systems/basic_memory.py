@@ -41,6 +41,9 @@ class BasicMemory:
     # A real session does not give this product what seeding writes (SYSTEMS.md): it is
     # measured on the lived track only, and seeded runs need --allow-unfaithful-seeding.
     seeding_faithful = False
+    #: Seconds allowed to one command of the product's own CLI, `reindex` above all, whose time grows
+    #: with the history (`seed --product-timeout`); a harness limit must not cut a product short.
+    step_timeout = 900.0
 
     def __init__(self, plugin: bool = True) -> None:
         self.plugin = plugin
@@ -87,9 +90,13 @@ class BasicMemory:
         assert self.root is not None
         return c.clean_env(self._env_vars(), home=self.root / "home")
 
-    def _cli(self, *args: str, timeout: float = 900) -> str:
+    def _cli(self, *args: str, timeout: float | None = None) -> str:
         r = subprocess.run(
-            [str(self.bin), *args], env=self._env(), capture_output=True, text=True, timeout=timeout
+            [str(self.bin), *args],
+            env=self._env(),
+            capture_output=True,
+            text=True,
+            timeout=timeout or self.step_timeout,
         )
         if r.returncode:
             raise RuntimeError(
@@ -209,7 +216,11 @@ class BasicMemory:
                 identifier = identifier[: -len(".md")] + f"-{turns[:8]}.md"
             _, _, err = cl.call(
                 "bm_write",
-                {"identifier": identifier, "content": self.render(s, self.obs_cap), "project": PROJECT},
+                {
+                    "identifier": identifier,
+                    "content": self.render(s, self.obs_cap),
+                    "project": PROJECT,
+                },
             )
             if err:
                 raise RuntimeError(f"bm_write failed for {s.id}")
@@ -219,14 +230,17 @@ class BasicMemory:
         # Stop the server first: only one process should write the SQLite index, then build the
         # vector embeddings with the documented maintenance command.
         self._stop_client()
+        written_at = time.monotonic()
         self._cli("reindex")
+        done = time.monotonic()
         return SeedReport(
             sessions=n,
-            seconds=time.monotonic() - started,
+            seconds=done - started,
             llm_calls=0,
             llm_tokens=0,
             notes="one Markdown note per session via bm_write; local FastEmbed embeddings via `reindex`; "
-            "no chat model",
+            f"no chat model; writing {written_at - started:.0f} s, reindex {done - written_at:.0f} s "
+            f"(limit {self.step_timeout:.0f} s)",
         )
 
     # -- host ------------------------------------------------------------------
