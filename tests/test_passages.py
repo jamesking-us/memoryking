@@ -280,6 +280,22 @@ class RepeatSearchTests(unittest.TestCase):
         self.assertEqual(expected, holders(shapes, keys))
         self.assertGreater(len(expected), 3)
 
+    def test_a_part_of_one_session_is_never_held_by_a_part_of_another(self):
+        shapes = [shape(t) for t in self.sessions()]
+        keys = [0] * len(shapes)
+        plain = holders(shapes, keys)
+        self.assertGreater(len(plain), 3)
+        # Every excerpt a part of its own session: none is held, and each one that was is apart.
+        apart: dict[int, int] = {}
+        self.assertEqual({}, holders(shapes, keys, [f"s{n}" for n in range(len(shapes))], apart))
+        self.assertEqual(set(plain), set(apart))
+        # No session named, or the same one: as before.
+        self.assertEqual(plain, holders(shapes, keys, [None] * len(shapes)))
+        self.assertEqual(plain, holders(shapes, keys, ["s"] * len(shapes)))
+        # A record no session names (the user's turns) may still lie inside a part.
+        mixed = [None if n in plain else f"s{n}" for n in range(len(shapes))]
+        self.assertEqual(plain, holders(shapes, keys, mixed))
+
 
 class PassageCases(LexicalCases):
     def fetch(self, reference, start, end):
@@ -673,6 +689,62 @@ class PassageCases(LexicalCases):
         # The receipt depends on the contained record too: purging it retires the briefing.
         self.assertIsInstance(self.replay(packet), bytes)
         self.store.purge(self.owner, mine)
+        from memoryking.domain.local import LocalError
+
+        with self.assertRaises(LocalError):
+            self.replay(packet)
+
+    # Two sessions the save hooks stored in parts (`hp-<session>-...`) that repeat most of their
+    # text: the shorter part holds one sentence the longer one lacks (under a tenth of it).
+    SHARED = [
+        f"User: Step {word} of the nightly ledger cleanup ran again for the orders export today."
+        for word in "one two three four five six seven eight nine ten eleven".split()
+    ]
+
+    def two_session_parts(self, first="hp-00000000000000aa-0-1", second="hp-00000000000000bb-0-2"):
+        small = "\n\n".join([*self.SHARED, "Assistant: The orders export delimiter is a caret."])
+        large = "\n\n".join(
+            [*self.SHARED, "Assistant: " + "The orders export ran slowly tonight again. " * 8]
+        )
+        return self.capture(first, small), self.capture(second, large)
+
+    def stage(self, packet):
+        return next(t for t in self.receipt(packet)["trace"] if t["stage"] == "one_answer_per_fact")
+
+    def test_a_part_of_one_session_is_not_folded_into_a_part_of_another(self):
+        small, large = self.two_session_parts()
+        packet = self.brief("orders export ledger cleanup nightly")
+        self.assertEqual({small, large}, set(self.refs(packet)))
+        trace = self.stage(packet)
+        self.assertEqual(1, trace["parts_kept_apart"])
+        self.assertEqual(0, trace["contained_collapsed"])
+        # A text briefing quotes every record into one budget: there it is folded as before.
+        text = self.brief("orders export ledger cleanup nightly", format="text")
+        trace = self.stage(text)
+        self.assertEqual(1, trace["contained_collapsed"])
+        self.assertNotIn("parts_kept_apart", trace)
+
+    def test_records_that_no_session_key_names_fold_as_before(self):
+        small, large = self.two_session_parts("note-a", "note-b")
+        packet = self.brief("orders export ledger cleanup nightly")
+        self.assertEqual([large], self.refs(packet))
+        self.assertEqual([small], packet["guidance"][0]["also_recorded_in"]["references"])
+        trace = self.stage(packet)
+        self.assertEqual(1, trace["contained_collapsed"])
+        self.assertNotIn("parts_kept_apart", trace)
+
+    def test_the_users_turns_still_fold_into_a_part_and_a_purge_still_retires(self):
+        # The user's own turns (a record no session key names) inside a hook part.
+        said = "\n\n".join(self.SHARED[:9])
+        mine = self.capture("user-claude-turns", said)
+        small, large = self.two_session_parts()
+        packet = self.brief("orders export ledger cleanup nightly")
+        refs = self.refs(packet)
+        self.assertNotIn(mine, refs)
+        self.assertEqual({small, large}, set(refs))
+        self.assertEqual(1, self.stage(packet)["contained_collapsed"])
+        self.assertIsInstance(self.replay(packet), bytes)
+        self.store.purge(self.owner, small)
         from memoryking.domain.local import LocalError
 
         with self.assertRaises(LocalError):
