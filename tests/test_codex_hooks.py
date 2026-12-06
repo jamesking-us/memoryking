@@ -205,7 +205,7 @@ class TimeoutTests(unittest.TestCase):
 
         self.assertEqual(3, end("codex"))
         self.assertEqual(10, end("claude"))
-        self.assertEqual(20, end("grok"))
+        self.assertEqual(10, end("grok"))  # Grok Build waits at most 10 s at exit
         codex = host_hooks._entries("codex", dict.fromkeys(host_hooks.KINDS, "x"))
         self.assertEqual(30, codex["SessionStart"][0]["hooks"][0]["timeout"])
 

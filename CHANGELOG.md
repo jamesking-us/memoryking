@@ -4,6 +4,12 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 ## Unreleased
 
+### Grok Build
+
+- `memoryking setup grok-build` connects Grok Build (the `grok` command, version 2; written for 2.0.13) in one run, as for Claude Code and Codex: the store, the agent credential, the memory tools in `~/.grok/config.toml` (or under `GROK_HOME`), the save hooks, each folder its own project, scheduled backups, `--dry-run` and `--remove`, which puts Grok Build's files back as they were. Grok Build does not give a hook's output to its model, so a session there does not start with a briefing and a prompt brings nothing back by itself; setup writes a short rule that tells the model to look things up and save with the memory tools, and the hooks save after each turn, before compaction and at the end. Grok Build runs hooks only in a folder you have trusted. `memoryking doctor --host grok-build` shows the set-up, and `--replay-hooks` replays the hooks. It was checked against the `grok` 2.0.13 program, which loaded the hooks, the rule and the tools, without signing in; it has not been run in a real Grok Build session yet. The earlier Grok session-start hook used a matcher Grok Build never sends, and a Claude Code or Codex hook that Grok Build runs from their settings now stays silent so a session is not saved twice. [Getting started](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md#grok-build)
+
+### Long-history benchmark
+
 - The long-history benchmark's `run` and `validate` take `--long-sessions N` (sessions of about N exchanges, as the offline commands do), and `run` an optional `--ledger` and `--call-cap`; the value is recorded in the seed, the result file and the ledger, and a store, ledger or result made with another value is refused. Without the option nothing changes.
 
 ## 0.6.0 (2026-12-06)

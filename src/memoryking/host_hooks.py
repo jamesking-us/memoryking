@@ -1,15 +1,15 @@
 """Host hooks: memory that loads itself at session start and saves itself before loss.
 
-Claude Code, Codex and Grok all run command hooks at the same three moments: when a
-session starts or resumes (including right after compaction), before the transcript is
-compacted, and when the session ends. Each hook receives one JSON object on stdin and
-MemoryKing turns it into an ordinary authorized call:
+Claude Code, Codex and Grok Build (host name `grok`) all run command hooks at the same
+moments: when a session starts or resumes, before the transcript is compacted, after each
+turn and when the session ends. Each hook receives one JSON object on stdin and MemoryKing
+turns it into an ordinary authorized call:
 
 - `session-start` prints a short note naming the memory tools (with `--tools`) and a cited
   Markdown briefing (and, when a task is named, the agent's own latest checkpoint for it plus
   the hooks' checkpoint). Claude Code and Codex add a session-start hook's stdout to the
-  model's context; Grok ignores hook stdout, so there the briefing goes nowhere unless
-  the host's own instructions read it from a file.
+  model's context. Grok Build does not (its hooks guide: only a `systemMessage`, shown to the
+  user, is read), so there the hook prints nothing and only restarts unfinished captures.
 - `prompt` runs when the user submits a prompt: it recalls what earlier sessions recorded about
   that prompt and prints a short cited briefing, or nothing when no record clears a relevance
   floor. It stores no memory: the prompt itself is captured, as before, with the rest of the
@@ -143,6 +143,17 @@ EVENT_KINDS = {
     "Stop": "turn",
     "UserPromptSubmit": "prompt",
 }
+# Grok Build sends its own snake_case name in `hookEventName` beside Claude's PascalCase one in
+# `hook_event_name` (its hooks guide, Input).
+EVENT_KINDS.update(
+    {
+        "session_start": "session-start",
+        "pre_compact": "pre-compact",
+        "session_end": "session-end",
+        "stop": "turn",
+        "user_prompt_submit": "prompt",
+    }
+)
 
 
 def read_event(raw: str | bytes, environ: dict[str, str] | None = None) -> dict[str, Any]:
@@ -193,8 +204,9 @@ def read_event(raw: str | bytes, environ: dict[str, str] | None = None) -> dict[
         "source": pick("source"),
         "trigger": pick("trigger"),
         "instructions": pick("custom_instructions"),
-        "last_message": pick("last_assistant_message"),
+        "last_message": pick("last_assistant_message", "lastAssistantMessage"),
         "prompt": pick("prompt"),
+        "reason": pick("reason"),
     }
 
 
@@ -275,11 +287,78 @@ def _texts(value: Any, out: list[str], role: str | None = None) -> None:
 UNREADABLE = (TypeError, AttributeError, KeyError, IndexError, RecursionError)
 
 
+# Grok Build keeps a session as Agent Client Protocol updates, one per line of `updates.jsonl`
+# (`{"method": "session/update", "params": {"sessionId": ..., "update": {"sessionUpdate":
+# "agent_message_chunk", "content": {"type": "text", "text": ...}}}}`, as its own user guide
+# describes the file and ACP defines the update). A message arrives as chunks, one per line, so
+# chunks of one message that follow each other are joined into one turn (`_join_chunks`).
+ACP_ROLES = {"user_message_chunk": "User: ", "agent_message_chunk": "Assistant: "}
+
+
+def _acp_update(value: Any) -> dict[str, Any] | None:
+    """The ACP session update a transcript line holds, or None for any other line."""
+    if not isinstance(value, dict):
+        return None
+    params = value.get("params")
+    update = params.get("update") if isinstance(params, dict) else None
+    if isinstance(update, dict) and isinstance(update.get("sessionUpdate"), str):
+        return update
+    return None
+
+
+def _acp_content(value: Any) -> str:
+    """The text of an ACP tool call's content: `content` blocks only, never a diff (a file body)
+    or a terminal."""
+    items = value if isinstance(value, list) else [value]
+    texts = [
+        _flat(item.get("content"))
+        for item in items
+        if isinstance(item, dict) and item.get("type") == "content"
+    ]
+    return "\n".join(t for t in texts if t.strip())
+
+
+def _acp_texts(update: dict[str, Any], out: list[str]) -> None:
+    """User and assistant text, and failed tool calls, of one ACP update. Tool inputs, the agent's
+    reasoning and successful tool output are left out, as for every other transcript."""
+    kind = update["sessionUpdate"]
+    if kind in ACP_ROLES:
+        text = _flat(update.get("content"))
+        if text:
+            out.append(ACP_ROLES[kind] + text)
+    elif kind == "tool_call_update" and update.get("status") == "failed":
+        text = _acp_content(update.get("content"))
+        if text.strip():
+            out.append(f"{TOOL_ERROR_PREFIX}{text}")
+
+
+def _chunk_role(value: Any) -> str | None:
+    """The role prefix of an ACP message chunk line; None for any other line."""
+    update = _acp_update(value)
+    return ACP_ROLES.get(str(update["sessionUpdate"])) if update else None
+
+
+def _joins(value: Any, joined: str | None, found: list[str]) -> tuple[bool, str | None]:
+    """(whether the first of `found`, one line's pieces, continues the message the line before
+    began; the role the next line may continue). A chunk continues the chunk before it of the
+    same role; any other protocol update ends the message, and a line of another shape (a
+    Grok extension update, say) leaves it open."""
+    role = _chunk_role(value)
+    continues = bool(role and role == joined and found)
+    if isinstance(value, dict) and value.get("method") == "session/update":
+        return continues, role
+    return continues, joined if _acp_update(value) is not None else None
+
+
 def _line_texts(value: Any, out: list[str]) -> None:
     """`_texts` for one whole transcript line; a line that cannot be read adds nothing."""
     found: list[str] = []
     try:
-        _texts(value, found)
+        update = _acp_update(value)
+        if update is not None:
+            _acp_texts(update, found)
+        else:
+            _texts(value, found)
     except UNREADABLE:
         return
     out.extend(found)
@@ -300,9 +379,32 @@ def _line_results(value: Any, out: list[str], names: dict[str, str]) -> None:
 OWN_TOOLS = re.compile(r"^(mcp__memoryking__|Edit$|Write$|MultiEdit$|NotebookEdit$|TodoWrite$)")
 
 
+def _acp_results(update: dict[str, Any], out: list[str], names: dict[str, str]) -> None:
+    """`_results` for an ACP update: what a tool call that finished or failed reported, except
+    MemoryKing's own tools and the editors (by the call's title and kind, from its `tool_call`)."""
+    kind = update["sessionUpdate"]
+    call = update.get("toolCallId")
+    if kind == "tool_call" and isinstance(call, str):
+        names[call] = f"{update.get('kind', '')} {update.get('title', '')}"
+    if kind not in ("tool_call", "tool_call_update"):
+        return
+    if update.get("status") not in ("completed", "failed"):
+        return
+    name = names.get(call, "") if isinstance(call, str) else ""
+    if "memoryking" in name or name.startswith("edit "):
+        return
+    text = _acp_content(update.get("content"))
+    if text.strip():
+        out.append(text)
+
+
 def _results(value: Any, out: list[str], names: dict[str, str]) -> None:
     """Collect what tools returned (results and errors alike) from any transcript line shape,
     only to compare a turn with it: it is never stored."""
+    update = _acp_update(value)
+    if update is not None:
+        _acp_results(update, out, names)
+        return
     if isinstance(value, dict):
         kind = _kind(value)
         call = value.get("id") or value.get("call_id")
@@ -362,6 +464,7 @@ def _pieces(raw: str) -> tuple[list[str], bool]:
     """(user turns, assistant text and tool errors in order; whether any line was JSON)."""
     pieces: list[str] = []
     parsed = False
+    joined: str | None = None
     for line in raw.splitlines():
         line = line.strip()
         if not line.startswith("{"):
@@ -371,7 +474,13 @@ def _pieces(raw: str) -> tuple[list[str], bool]:
         except ValueError:
             continue
         parsed = True
-        _line_texts(value, pieces)
+        found: list[str] = []
+        _line_texts(value, found)
+        continues, joined = _joins(value, joined, found)
+        if continues and pieces:
+            pieces[-1] += found[0].split(": ", 1)[1]
+            found = found[1:]
+        pieces.extend(found)
     return pieces, parsed
 
 
@@ -1037,10 +1146,12 @@ def tool_names(host: str, tools: str | None) -> dict[str, str] | None:
     """The memory tools' names as this host shows them to the model, or None for no tools.
 
     Claude Code names a server's tools `mcp__<server>__<tool>` (seen in its session init
-    listing); for the other hosts the bridge's own names are given."""
+    listing); Grok Build lists them as `<server>__<tool>` and the model reaches them through its
+    `search_tool` and `use_tool` (its user guide, MCP servers, Tool Discovery); for the other
+    hosts the bridge's own names are given."""
     if tools != "mcp":
         return None
-    prefix = "mcp__memoryking__" if host == "claude" else ""
+    prefix = {"claude": "mcp__memoryking__", "grok": "memoryking__"}.get(host, "")
     return {n: f"{prefix}{n}" for n in ("remember", "recall", "save_progress")}
 
 
@@ -1218,6 +1329,7 @@ def _line_pieces(data: bytes, base: int) -> tuple[list[tuple[str, int, int]], in
         return pieces, len(data)
     position = 0
     through = 0
+    joined: str | None = None
     for raw in data.split(b"\n"):
         end = position + len(raw) + 1
         text = raw.decode("utf-8", "replace").strip()
@@ -1231,7 +1343,13 @@ def _line_pieces(data: bytes, base: int) -> tuple[list[tuple[str, int, int]], in
             if value is not None:
                 found: list[str] = []
                 _line_texts(value, found)
-                pieces.extend((p, base + position, base + min(end, len(data))) for p in found)
+                continues, joined = _joins(value, joined, found)
+                stop = base + min(end, len(data))
+                if continues and pieces:  # one message in chunks: one turn, to its last chunk
+                    before, start, _ = pieces[-1]
+                    pieces[-1] = (before + found[0].split(": ", 1)[1], start, stop)
+                    found = found[1:]
+                pieces.extend((p, base + position, stop) for p in found)
         position = end
         through = min(end, len(data))
     return pieces, through
@@ -2005,6 +2123,13 @@ def codex_dir(home: Path, *, legacy: bool = False) -> Path:
     return Path(chosen).expanduser() if chosen and not legacy else home / ".codex"
 
 
+def grok_dir(home: Path) -> Path:
+    """Grok Build's user directory: `$GROK_HOME` when it is set and not empty, else `~/.grok`
+    (its settings guide: "To configure the default home directory, you can set `$GROK_HOME`")."""
+    chosen = os.environ.get("GROK_HOME", "").strip()
+    return Path(chosen).expanduser() if chosen else home / ".grok"
+
+
 def config_path(host: str, scope: str, cwd: Path, home: Path) -> Path:
     if host not in HOSTS:
         raise LocalError("host_unsupported")
@@ -2013,6 +2138,8 @@ def config_path(host: str, scope: str, cwd: Path, home: Path) -> Path:
     base = cwd if scope == "project" else home
     if host == "codex" and scope == "user":
         return codex_dir(home) / "hooks.json"
+    if host == "grok" and scope == "user":
+        return grok_dir(home) / "hooks" / "memoryking.json"
     return {
         "claude": base / ".claude/settings.json",
         "codex": base / ".codex/hooks.json",
@@ -2103,11 +2230,20 @@ def _entries(
 ) -> dict[str, list[dict[str, Any]]]:
     """Hook entries per event, in the shape all three hosts read. Without `prompts` the
     prompt-time recall hook is left out, so merging removes it from a config that has it; the
-    same for the after-turn hook (`Stop`) without `turns`."""
-    timeout = {"claude": 30, "codex": 30, "grok": 20}[host]
+    same for the after-turn hook (`Stop`) without `turns`.
+
+    Grok Build (`grok` 2.x) differs in three ways, each from its own hooks guide. Its
+    `SessionStart` matcher tests `new` or `load`, so Claude Code's `startup|resume|compact` would
+    never match: the entry there has no matcher. A session-start or prompt hook's stdout does not
+    reach its model ("For events like `SessionStart` ... only a top-level `systemMessage` in
+    stdout is read"; "an allowing hook's stdout / `additionalContext` is discarded"), so there is
+    no prompt hook, and the session-start hook prints nothing and only restarts captures a killed
+    hook left behind (`hook_spool.replay`). A session-end hook gets 1.5 s unless it asks for more,
+    and Grok waits at most 10 s for it on exit: it asks for 10."""
+    timeout = {"claude": 30, "codex": 30, "grok": 30}[host]
     # Codex clamps a session-end hook to 3 s and warns when asked for more; the hook hands its
     # work to a background process (see `hook_spool`) so that the limit loses nothing.
-    ending = {"claude": 10, "codex": 3}.get(host, timeout)
+    ending = {"claude": 10, "codex": 3, "grok": 10}[host]
     status = {
         "session-start": "Loading MemoryKing briefing",
         "pre-compact": "Saving to MemoryKing",
@@ -2124,12 +2260,17 @@ def _entries(
         return value
 
     entries = {
-        "SessionStart": [entry("session-start", "startup|resume|compact", timeout)],
+        "SessionStart": [
+            entry("session-start", None, 10)
+            if host == "grok"
+            else entry("session-start", "startup|resume|compact", timeout)
+        ],
         "PreCompact": [entry("pre-compact", None, timeout)],
         "SessionEnd": [entry("session-end", None, ending)],
     }
-    if host != "grok":  # Grok ignores hook output, so a recall hook there would only cost time
-        entries["UserPromptSubmit"] = [entry("prompt", None, 5)] if prompts else []
+    # Grok Build discards a prompt hook's output, so a recall hook there would only cost time;
+    # the empty list removes one an earlier version installed.
+    entries["UserPromptSubmit"] = [entry("prompt", None, 5)] if prompts and host != "grok" else []
     # After each turn. The hook hands its capture to a background process and returns in about a
     # tenth of a second; where it cannot, it stops storing after TURN_SECONDS. The host's own
     # limit is only a backstop for a hook that hangs.
@@ -2140,6 +2281,13 @@ def _entries(
         entries["Stop"][0]["hooks"][0]["async"] = True
         entries["Stop"][0]["hooks"][0]["timeout"] = int(TURN_BACKGROUND_SECONDS) + 5
     return entries
+
+
+GROK_NOTE = (
+    "Grok Build does not give a session-start or prompt hook's output to its model, so these "
+    "hooks save sessions but bring nothing back by themselves: the model recalls through the "
+    "memory tools (`memoryking setup grok-build` also writes a rule that tells it to)."
+)
 
 
 def command_line(hook: dict[str, Any]) -> str:
@@ -2253,7 +2401,5 @@ def install(
         if not remove
         else [],
         "config": merged,
-        "note": "Grok ignores hook stdout, so the session-start briefing is not injected there."
-        if host == "grok"
-        else None,
+        "note": GROK_NOTE if host == "grok" else None,
     }
