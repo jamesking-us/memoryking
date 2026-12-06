@@ -1240,3 +1240,31 @@ The store side was a scratch WSL2 distro `mk-check` (no store and no MemoryKing 
 | 3. hook replay | passed |
 | 4. backup hint names `/home/memoryking/backups` | passed |
 | 4. `--remove` with no hook run leaves no folder; a file of mine is kept | passed |
+
+### 2026-12-06 04:00 UTC: 0.6.0 is published from `95329d8`; one docs pull request is open
+
+The owner asked for the release in their own words. The re-check above passed in full, so every step went ahead. Nothing ran in a hosted workflow, and nothing was pushed to `main`.
+
+| Step | Result |
+| --- | --- |
+| 1. Tag | **done**: `v0.6.0` (annotated) on `95329d8baae88b4ec9e4a2a2be30c9119169f520`, pushed |
+| 2. Build in WSL2 | **done**: fresh clone with `git -c core.autocrlf=false clone`, at the tag, ordinary user, `tools/build_release.py`; both hashes equal part A's |
+| 3. PyPI | **done**: https://pypi.org/project/memoryking/0.6.0/ (the owner said to upload; the token came from the owner's environment variable, checked by length only) |
+| 3. Image | **done**: `ghcr.io/jamesking-us/memoryking@sha256:72af687ccd415b1b4440424c87fbbd1c713703e72a3ce5f942b85073f983b56c` (tag `0.6.0`) |
+| 3. Signature | **done**: keyless `cosign sign` on the digest; the owner answered the terms question and signed in; `cosign verify` passes |
+| 3. GitHub release | **done**: https://github.com/jamesking-us/memoryking/releases/tag/v0.6.0 (latest, not a pre-release) |
+| 4. Verify | **done** |
+| Docs digest | **open**: https://github.com/jamesking-us/memoryking/pull/35 |
+
+- **Hashes:** wheel `2d9f2786b6386d92b668bd7d1255d712701826df8910c444e9addb84671b15c6`, sdist `ee31800c67e8ba9052ef8cb89a5734dba413444158a8a3218f6dda579fe38fc3`: the same from the WSL2 build, in `SHA256SUMS`, on PyPI's JSON for 0.6.0, and for the wheel pip downloads.
+- **Image:** `tools/image_rehearsal.py` passed (`memoryking 0.6.0`); pushed with the registry login already on the machine; an anonymous read of the digest works.
+- **Signature:** the first two cosign prompts were not answered in time and signed nothing (`no signatures found`); the third was answered and signed. The clock was right against an outside server.
+- **Release page:** the 0.6.0 changelog section, the install command, the digest and the verify line; `SHA256SUMS`, `RELEASE.json`, the wheel and the sdist attached; every link in the notes answers 200.
+- **Verify, package:** a fresh environment with `pip install memoryking==0.6.0` prints `memoryking 0.6.0`; the setup dry run with a scratch `USERPROFILE`, `LOCALAPPDATA` and `HOME` exits 0 and writes no settings.
+- **Verify, real setup:** from the published package into a scratch container `mk-check` started from the image by digest: `MemoryKing works: docker:mk-check, project app, version 0.6.0 on both sides` in 16.2 s; `doctor --replay-hooks`: `hooks replay: pass`, the second session carried the first one's fact; `--remove`: exit 0, no settings file and no `MemoryKing` folder left. The scratch container and its volumes are removed.
+- **Verify, image:** pulled by digest; `cosign verify` passes again.
+- **PyPI JSON:** latest version `0.6.0`, description `text/markdown`, no relative links.
+- **Docs:** `docs/deployment.md` still showed the 0.5.0 digest as its example; pull request 35 changes that one line to 0.6.0's. It is not merged.
+- **Machine:** the real settings file has the hash it had before; the real `memoryking` container and its volumes are still there; the build clone in WSL2 is removed.
+
+Not done: merging pull request 35.
