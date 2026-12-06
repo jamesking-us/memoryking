@@ -4,6 +4,8 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 ## Unreleased
 
+- The long-history benchmark's `run` and `validate` take `--long-sessions N` (sessions of about N exchanges, as the offline commands do), and `run` an optional `--ledger` and `--call-cap`; the value is recorded in the seed, the result file and the ledger, and a store, ledger or result made with another value is refused. Without the option nothing changes.
+
 ## 0.6.0 (2026-12-06)
 
 Phase 10 of the [roadmap](https://github.com/jamesking-us/memoryking/blob/main/docs/roadmap.md). What you will notice: a session is now saved after every turn, so one you close without ending it keeps what it said; a fix for sessions that stored nothing in 0.4.0 and 0.5.0 when a connected tool has a parameter named `type`; Windows gets a project per folder and scheduled backups, as macOS and Linux have; and an idle daemon no longer writes to disk. What was measured and did not help is said plainly: a section of dates and counts for a briefing was built and tested, showed no gain, and is off by default. Install with `uv tool install --python 3.12 memoryking==0.6.0` or `pip install memoryking==0.6.0`, then `memoryking setup claude-code --register`; the local-daemon image is `ghcr.io/jamesking-us/memoryking:0.6.0`. **After upgrading, run setup again**: it adds the after-turn hook to your hook configuration (and, on Windows, gives each folder its own project and schedules backups); nothing else in your hook configuration changes, nothing is migrated and nothing already stored is rewritten. A setup made with `--project NAME` keeps working unchanged.

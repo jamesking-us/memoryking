@@ -368,6 +368,58 @@ def announce_call(path: str | None, cap: int | None, **event) -> None:
         ledger_note(path, **event)
 
 
+def long_tag(long_sessions: int) -> str:
+    """The part of a run's file names that tells a long-session run from the default; empty at 0
+    so that default names are unchanged."""
+    return f"L{long_sessions}-" if long_sessions else ""
+
+
+def announce_run(path: str | None, cap: int | None, name: str, long_sessions: int) -> bool:
+    """The ledger of `run` (real agent sessions, one per run). Under a lock: refuses a ledger that
+    holds a run of another `--long-sessions` value, refuses a run that was announced and never
+    ended (a session may have been paid for: nobody starts it again unseen), refuses once the
+    ledger holds `cap` run starts, and answers False for a run that already ended (resume skips
+    it). Otherwise appends `run_start` and answers True."""
+    if not path:
+        if cap is not None:
+            raise BenchmarkError("a call cap needs a ledger")
+        return True
+    import fcntl
+
+    with open(path + ".lock", "a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        started: set[str] = set()
+        ended: set[str] = set()
+        if Path(path).exists():
+            for line in Path(path).read_text().splitlines():
+                try:
+                    event = json.loads(line)
+                except ValueError:
+                    continue
+                if event.get("ev") not in ("run_start", "run_end"):
+                    continue
+                if event.get("long_sessions", 0) != long_sessions:
+                    raise BenchmarkError(
+                        f"the ledger holds runs with --long-sessions "
+                        f"{event.get('long_sessions', 0)}, this one has {long_sessions}: "
+                        "two histories are never mixed in one ledger"
+                    )
+                (started if event["ev"] == "run_start" else ended).add(event.get("run", ""))
+        if name in ended:
+            return False
+        if name in started:
+            raise BenchmarkError(
+                f"{name} was announced in the ledger and has no end: a session may have run; "
+                "look at it before starting it again (use another repetition or ledger)"
+            )
+        if cap is not None and len(started) >= cap:
+            raise CallCapReached(
+                f"the ledger holds {len(started)} runs: the cap of {cap} is reached"
+            )
+        ledger_note(path, ev="run_start", run=name, long_sessions=long_sessions)
+        return True
+
+
 def wait_session_quiet(leader: int, timeout: float) -> dict:
     """After the agent's process ended, wait for what it left behind in its session (a host's
     session-end hook runs after the result line and may outlive the CLI) to finish, for at most
@@ -488,7 +540,8 @@ def check_isolated(run_dir: Path) -> None:
 
 
 def cmd_run(args) -> dict:
-    s = suite(args.track, args.size, args.seed)
+    long_sessions = getattr(args, "long_sessions", 0)
+    s = suite(args.track, args.size, args.seed, long_sessions)
     group, task = find_task(s, args.task)
     if args.arm not in ARMS and not (LONGHAUL / "systems" / f"{args.arm}.py").exists():
         raise BenchmarkError(f"no arm {args.arm!r}")
@@ -509,6 +562,11 @@ def cmd_run(args) -> dict:
         if (seeded / "seed-report.json").exists()
         else {}
     )
+    if seed_report and seed_report.get("long_sessions", 0) != long_sessions:
+        raise BenchmarkError(
+            f"{seeded} was seeded with --long-sessions {seed_report.get('long_sessions', 0)}, "
+            f"this run has {long_sessions}"
+        )
     # The seeded store depends on the sessions only: a corrected hidden check must not make a
     # seeded store unusable, so the sessions have a digest of their own.
     if "history_digest" in seed_report:
@@ -518,10 +576,15 @@ def cmd_run(args) -> dict:
     if mismatch:
         raise BenchmarkError("the seeded history is not the one this seed and size generate")
     name = f"{task.id}-{args.arm}-r{args.rep}"
-    run_dir = Path(args.work) / f"{args.size}-{name}"
+    tag = long_tag(long_sessions)
+    run_dir = Path(args.work) / f"{args.size}-{tag}{name}"
     check_isolated(run_dir)
     if run_dir.exists():
         raise BenchmarkError(f"{run_dir} already exists")
+    ledger_name = f"{args.track}-{args.size}-{tag}{name}"
+    ledger = getattr(args, "ledger", None)
+    if not announce_run(ledger, getattr(args, "call_cap", None), ledger_name, long_sessions):
+        return {"skipped": "already finished in the ledger", "task": task.id, "arm": args.arm}
     # The directory is named after the project: products that derive the project from the
     # working directory (claude-mem, MCP Memory Service) then look where the history was seeded.
     workdir, bench, home = run_dir / "ws" / task.scope.project, run_dir / "bench", run_dir / "home"
@@ -601,6 +664,7 @@ def cmd_run(args) -> dict:
             "arm": args.arm,
             "rep": args.rep,
             "history_seed": args.seed,
+            **({"long_sessions": long_sessions} if long_sessions else {}),
             "system": {"name": system.name, "version": system.version},
             "suite_digest": s.digest(),
             "passed": cls is None and graded["passed"],
@@ -630,9 +694,10 @@ def cmd_run(args) -> dict:
         system.close()
     out = Path(args.results) / "runs"
     out.mkdir(parents=True, exist_ok=True)
-    file = out / f"{args.track}-{args.size}-{name}.json"
+    file = out / f"{args.track}-{args.size}-{tag}{name}.json"
     file.write_text(json.dumps(result, indent=1, sort_keys=True))
-    keep_raw(Path(args.results) / "raw" / f"{args.track}-{args.size}-{name}", bench, workdir)
+    keep_raw(Path(args.results) / "raw" / f"{args.track}-{args.size}-{tag}{name}", bench, workdir)
+    ledger_note(ledger, ev="run_end", run=ledger_name, long_sessions=long_sessions)
     if not args.keep:
         shutil.rmtree(run_dir, ignore_errors=True)
     return {
@@ -658,11 +723,14 @@ def cmd_validate(args) -> dict:
     """Without a model: for every task the null stub fails (so `off` cannot solve it) and the
     oracle passes; the stale, gullible and leaker stubs are classified as their failure."""
     tracks = [args.track] if args.track else list(gen.TRACKS)
+    long_sessions = getattr(args, "long_sessions", 0)
     report: dict = {"tasks": 0, "problems": [], "rows": []}
+    if long_sessions:
+        report["long_sessions"] = long_sessions
     base = Path(tempfile.mkdtemp(prefix="mk-lhv-", dir="/tmp"))
     try:
         for track in tracks:
-            s = suite(track, args.size, args.seed)
+            s = suite(track, args.size, args.seed, long_sessions)
             for g in s.groups:
                 for task in g.tasks:
                     report["tasks"] += 1
@@ -759,7 +827,10 @@ def cmd_regrade(args) -> dict:
         if "check" not in row or not raw.is_dir():
             missing.append(file.name)
             continue
-        task = find_task(suite(row["track"], row["size"], row["history_seed"]), row["task"])[1]
+        task = find_task(
+            suite(row["track"], row["size"], row["history_seed"], row.get("long_sessions", 0)),
+            row["task"],
+        )[1]
         with tempfile.TemporaryDirectory(prefix="mk-lhr-", dir="/tmp") as tmp:
             work = Path(tmp) / "work"
             shutil.copytree(raw, work)
@@ -1618,7 +1689,14 @@ def cmd_hookprobe(args) -> dict | str:
 LONG_HELP = (
     "make every session longer by this many exchanges of plain work (about 400 characters each, "
     "no fact): the hooks keep such a session in several parts; 0, the default, is the benchmark's "
-    "own six-turn session. Offline measures only; a real run uses the default."
+    "own six-turn session. `run` takes the same option, with the value the store was seeded with."
+)
+
+
+LONG_RUN_HELP = (
+    "the history length of the seeded store (`seed --long-sessions N`, sessions of about N "
+    "exchanges): recorded in the result file and the ledger; a store, ledger or result made with "
+    "another value is refused. 0, the default, is the benchmark's own six-turn session."
 )
 
 
@@ -1672,6 +1750,17 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--work", default=str(DEFAULT_WORK))
     r.add_argument("--timeout", type=int, default=1800)
     r.add_argument("--keep", action="store_true", help="keep the run directory")
+    r.add_argument("--long-sessions", type=int, default=0, help=LONG_RUN_HELP)
+    r.add_argument(
+        "--ledger",
+        help="a durable ledger file: every run is announced in it before its session starts and "
+        "ended in it after; a finished run is skipped, an announced run without an end is refused",
+    )
+    r.add_argument(
+        "--call-cap",
+        type=int,
+        help="refuse any run once the ledger holds this many run starts (needs --ledger)",
+    )
     hp = sub.add_parser(
         "hookprobe",
         help="offline: which needle sentences the MemoryKing hooks and recall carry (no agent)",
@@ -1704,6 +1793,7 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--track", choices=gen.TRACKS)
     v.add_argument("--size", type=int, default=20)
     v.add_argument("--seed", type=int, default=1)
+    v.add_argument("--long-sessions", type=int, default=0, help=LONG_RUN_HELP)
     pl = sub.add_parser("plan", help="real-session counts of the full plan")
     pl.add_argument("--arms", type=int, default=5)
     pl.add_argument(
