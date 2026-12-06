@@ -389,6 +389,26 @@ def long_tag(long_sessions: int, seed: int) -> str:
     return f"L{long_sessions}-s{seed}-" if long_sessions else ""
 
 
+def run_state(path: str | None, name: str) -> str:
+    """What the ledger holds of this run: "ended", "started" (announced, never ended: lost) or ""
+    (read only, no lock: an announcement or an end is never undone)."""
+    if not path or not Path(path).exists():
+        return ""
+    state = ""
+    for line in Path(path).read_text().splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("run") != name:
+            continue
+        if event.get("ev") == "run_end":
+            return "ended"
+        if event.get("ev") == "run_start":
+            state = "started"
+    return state
+
+
 def announce_run(path: str | None, cap: int | None, name: str, long_sessions: int) -> bool:
     """The ledger of `run` (real agent sessions, one per run). Under a lock: refuses a ledger that
     holds a run of another `--long-sessions` value, refuses a run that was announced and never
@@ -648,10 +668,18 @@ def cmd_run(args) -> dict:
     tag = long_tag(long_sessions, args.seed)
     run_dir = Path(args.work) / f"{args.size}-{tag}{name}"
     check_isolated(run_dir)
-    if run_dir.exists():
-        raise BenchmarkError(f"{run_dir} already exists")
     ledger_name = f"{args.track}-{args.size}-{tag}{name}"
     ledger = getattr(args, "ledger", None)
+    state = run_state(ledger, ledger_name)
+    if state == "ended":
+        # A run stopped after its end was written but before its work directory was removed
+        # leaves that directory behind; its result and raw stream are kept, so it is removed.
+        if run_dir.exists() and not args.keep:
+            shutil.rmtree(run_dir, ignore_errors=True)
+        return {"skipped": "already finished in the ledger", "task": task.id, "arm": args.arm}
+    if run_dir.exists():
+        lost = " (announced in the ledger and never ended: a lost run)" if state else ""
+        raise BenchmarkError(f"{run_dir} already exists{lost}")
     if not announce_run(ledger, getattr(args, "call_cap", None), ledger_name, long_sessions):
         return {"skipped": "already finished in the ledger", "task": task.id, "arm": args.arm}
     # The directory is named after the project: products that derive the project from the
@@ -1113,10 +1141,14 @@ def cmd_seedcheck(args) -> dict:
         group = next(g for g in s.groups if g.index == record["group"])
         expected = len({x.id for x in group.sessions})
         found = store_count(arm, target)
+        # MCP Memory Service refuses a chunk whose text it already holds ("Duplicate content
+        # detected", a feature, stage T5's fault T5-5); its seed record counts the sessions so
+        # refused in part, and only those may lack a chunk.
+        refused = re.match(r"(\d+) session\(s\) refused in part", record.get("notes", ""))
         ok = (
             found.get("sessions") == expected
             and record.get("history_digest") == s.history_digest()
-            and not found.get("incomplete")
+            and found.get("incomplete", 0) <= (int(refused.group(1)) if refused else 0)
             and (not arm.startswith("memoryking") or found.get("user_records") == expected)
         )
         if not ok:
@@ -1144,6 +1176,7 @@ def cmd_runlist(args) -> str:
     arm and repetition; each seed's stores under `<seeded root>/s<seed>`. Nothing is run."""
     import random
 
+    skip = set(filter(None, (getattr(args, "skip", "") or "").split(",")))
     lines = []
     for size in [int(x) for x in args.sizes.split(",")]:
         for seed in [int(x) for x in args.seeds.split(",")]:
@@ -1151,6 +1184,8 @@ def cmd_runlist(args) -> str:
             for g in s.groups:
                 for t in g.tasks:
                     for arm in args.arms.split(","):
+                        if f"{arm}@{size}" in skip:
+                            continue
                         for rep in range(1, args.reps + 1):
                             lines.append(
                                 f"--track {args.track} --size {size} --seed {seed} "
@@ -2065,6 +2100,11 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument("--long-sessions", type=int, default=0, help=LONG_HELP)
     rl.add_argument("--shuffle", required=True, help="the fixed shuffle's name, e.g. t9-20261206")
     rl.add_argument("--seeded-root", required=True, help="each seed's stores are under s<seed>")
+    rl.add_argument(
+        "--skip",
+        default="",
+        help="comma-separated arm@size pairs that are not run (a product not seeded at that size)",
+    )
     rp = sub.add_parser("report", help="tables from a results directory")
     rp.add_argument("--results", default=str(DEFAULT_RESULTS))
     rp.add_argument("--json", action="store_true")

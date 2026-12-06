@@ -90,6 +90,39 @@ class NamesAndSeedingTests(Base):
         runs = {json.loads(x)["run"] for x in ledger.read_text().splitlines()}
         self.assertEqual(len(runs), 2)
 
+    def test_a_finished_run_whose_directory_was_left_is_skipped_and_the_directory_removed(self):
+        # Found in the rehearsal: a run stopped after its end was in the ledger but before its
+        # work directory was removed made the resume refuse it as "already exists".
+        self.seed("notes", "left", seed=1)
+        ledger = self.base / "ledger-left.jsonl"
+        extra = ["--ledger", ledger, "--call-cap", 3, "--keep"]
+        first = self.run_one("notes", "left", "res-left", extra=extra)
+        self.assertEqual(first.returncode, 0, first.stderr)
+        left = self.base / "w" / f"20-L6-s1-{TASK}-notes-r1"
+        self.assertTrue(left.is_dir())
+        again = self.run_one("notes", "left", "res-left", extra=extra[:-1])
+        self.assertEqual(again.returncode, 0, again.stderr)
+        self.assertIn("already finished", json.loads(again.stdout)["skipped"])
+        self.assertFalse(left.exists())
+        starts = [x for x in ledger.read_text().splitlines() if "run_start" in x]
+        self.assertEqual(len(starts), 1)
+        # A run announced and never ended (its session may have run) is refused and named lost;
+        # repetition 2 of the same instance runs.
+        name = f"T1-20-L6-s1-{TASK}-notes-r2"
+        with ledger.open("a") as f:
+            f.write(json.dumps({"ev": "run_start", "run": name, "long_sessions": 6}) + "\n")
+        lost_dir = self.base / "w" / f"20-L6-s1-{TASK}-notes-r2"
+        lost_dir.mkdir()
+        lost = self.run_one("notes", "left", "res-left", rep=2, extra=extra[:-1])
+        self.assertEqual(lost.returncode, 2)
+        self.assertIn("a lost run", lost.stderr)
+        shutil.rmtree(lost_dir)
+        self.assertIn(
+            "no end", self.run_one("notes", "left", "res-left", rep=2, extra=extra[:-1]).stderr
+        )
+        third = self.run_one("notes", "left", "res-left", rep=3, extra=extra[:-1])
+        self.assertEqual(third.returncode, 0, third.stderr)
+
     def test_a_store_of_another_seed_is_refused(self):
         self.seed("notes", "other", seed=6)
         proc = self.run_one("notes", "other", "res-other", seed=1)
@@ -281,6 +314,11 @@ class RunListTests(unittest.TestCase):
         self.assertEqual(len(set(first)), len(first))
         self.assertNotEqual(first, sorted(first))
         self.assertIn("--seed 6 ", next(x for x in first if "/s6" in x))
+        args.skip = "notes@20"
+        kept = lb.cmd_runlist(args).splitlines()
+        self.assertEqual(len(kept), 24)
+        self.assertFalse(any("--arm notes " in line for line in kept))
+        args.skip = ""
         args.shuffle = "another"
         self.assertNotEqual(first, lb.cmd_runlist(args).splitlines())
 
