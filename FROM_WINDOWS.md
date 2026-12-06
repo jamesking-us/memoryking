@@ -1268,3 +1268,7 @@ The owner asked for the release in their own words. The re-check above passed in
 - **Machine:** the real settings file has the hash it had before; the real `memoryking` container and its volumes are still there; the build clone in WSL2 is removed.
 
 Not done: merging pull request 35.
+
+### 2026-12-06: #35 is merged; 0.6.0 is finished
+
+The owner said to merge. https://github.com/jamesking-us/memoryking/pull/35 is squash-merged as `6f9f519` on `main`; `docs/deployment.md` there names the 0.6.0 digest. No step of the 0.6.0 release is open.
