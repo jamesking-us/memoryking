@@ -228,14 +228,23 @@ class HookReplayTests(unittest.TestCase):
         self.assertIn("mcp__memoryking__remember", shown)
         self.assertIn("nothing", shown.lower())
 
-    def test_other_hosts_use_plain_tool_names(self):
+    def test_grok_names_its_tools_server__tool(self):
         begin = host_hooks.read_event(
             json.dumps({"hookEventName": "SessionStart", "sessionId": "g"}),
             {"GROK_HOOK_EVENT": "SessionStart"},
         )
         shown = host_hooks.session_start(begin, tools="mcp", **self.where)
+        self.assertIn("`memoryking__remember`", shown)
+        self.assertNotIn("mcp__", shown)
+
+    def test_other_hosts_use_plain_tool_names(self):
+        begin = host_hooks.read_event(
+            json.dumps({"hook_event_name": "SessionStart", "session_id": "g"}), {}
+        )
+        shown = host_hooks.session_start(begin, tools="mcp", **self.where)
         self.assertIn("`remember`", shown)
         self.assertNotIn("mcp__", shown)
+        self.assertNotIn("memoryking__", shown)
 
     # --- the prompt-time recall hook --------------------------------------------------------
 
