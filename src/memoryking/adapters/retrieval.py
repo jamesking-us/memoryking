@@ -67,7 +67,7 @@ from memoryking.domain.lexicon import score as bm25
 from memoryking.domain.local import Decision, LocalError, Released, is_user_project
 from memoryking.domain.passages import EXCERPT_BYTES, further, split
 from memoryking.domain.passages import excerpt as quote
-from memoryking.domain.provenance import is_third_party
+from memoryking.domain.provenance import HOOK_PART, is_third_party
 from memoryking.domain.restatement import WINDOW as RESTATEMENT_WINDOW
 from memoryking.domain.restatement import later_first
 from memoryking.domain.selectors import bindings
@@ -2052,10 +2052,23 @@ class Retrieval:
         for index in ones:
             if entries[index][1] not in shapes:
                 shapes[entries[index][1]] = shape(entries[index][2][0]["text"])
+        # In a structured result (records for the caller to show, as the prompt hook does: each
+        # by what is particular to it) a part the save hooks stored of one session is never
+        # folded into a part of another session (`domain.duplicates.holders`): what it adds to
+        # the other is the tenth that differs. A text briefing quotes every record into one
+        # budget, where a near-copy kept apart spends it on repeated text, so it folds as before.
+        apart: dict[int, int] = {}
+        structured = args is None or args.get("format") != "text"
         found = holders(
             [shapes[entries[i][1]] for i in ones],
             [entries[i][2][0].get("in_time_range") for i in ones],
+            [self._session(families.get(entries[i][1])) for i in ones] if structured else None,
+            apart,
         )
+        kept_apart = [i for i in apart if i not in found]
+        if kept_apart:
+            # Said only when the rule acted, so a receipt of a store without parts is as before.
+            count["parts_kept_apart"] = len(kept_apart)
         holder_of: dict[int, int] = {ones[i]: ones[j] for i, j in found.items()}
         if holder_of:
             held: dict[int, list[int]] = {}
@@ -2154,6 +2167,15 @@ class Retrieval:
             and not args.get("file")
         )
         return self._further(shown_groups, bool(every_page), count), count, collapsed, matched
+
+    @staticmethod
+    def _session(found: tuple[str, str, str] | None) -> str | None:
+        """The session a record is a part of, from its family (principal, source, key): the save
+        hooks' key names it (`hp-<session>-...`, `domain.provenance.HOOK_PART`); else None."""
+        if found is None:
+            return None
+        part = HOOK_PART.match(found[2] or "")
+        return f"{found[0]}\n{part.group(1)}" if part else None
 
     @staticmethod
     def _further(

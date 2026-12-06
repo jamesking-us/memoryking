@@ -132,11 +132,23 @@ def duplicate_clusters(shapes: list[Shape], keys: list[Any]) -> list[list[int]]:
     return clusters
 
 
-def holders(shapes: list[Shape], keys: list[Any]) -> dict[int, int]:
+def holders(
+    shapes: list[Shape],
+    keys: list[Any],
+    sessions: list[Any] | None = None,
+    apart: dict[int, int] | None = None,
+) -> dict[int, int]:
     """For each excerpt that lies inside another (see `contained`; the other has the same `keys`
     entry), the shortest such other excerpt, the first of equally long ones. Only longer
     excerpts are compared, and an excerpt whose longest paragraph is more than a tenth of it
-    must have that paragraph found word for word in the holder."""
+    must have that paragraph found word for word in the holder.
+
+    `sessions` names, for each excerpt, the session it is a part of (None when nothing names
+    one). A part of one session is never taken to lie inside a part of another session: two
+    conversations can repeat most of their text (the same requests, the same tool output), and
+    the tenth that differs is what the part says that the other does not. The excerpts that would
+    otherwise have been taken to lie inside a part of another session are added to `apart`, each
+    with the shortest such part."""
     order = sorted(range(len(shapes)), key=lambda i: len(shapes[i].normalized))
     lengths = [len(shapes[i].normalized) for i in order]
     found: dict[int, int] = {}
@@ -146,6 +158,7 @@ def holders(shapes: list[Shape], keys: list[Any]) -> dict[int, int]:
             continue  # no room for eight distinct words
         longest = max(small.blocks, key=len, default="")
         must = longest if len(longest) > (1 - COVERAGE) * size else ""
+        mine = sessions[index] if sessions is not None else None
         best: tuple[int, int] | None = None
         for position in range(bisect_right(lengths, size), len(order)):
             other = order[position]
@@ -153,6 +166,10 @@ def holders(shapes: list[Shape], keys: list[Any]) -> dict[int, int]:
                 continue
             big = shapes[other]
             if (must and must not in big.normalized) or not contained(small, big):
+                continue
+            if mine is not None and sessions is not None and sessions[other] not in (None, mine):
+                if apart is not None and index not in apart:
+                    apart[index] = other
                 continue
             if best is None or (len(big.text), other) < best:
                 best = (len(big.text), other)
