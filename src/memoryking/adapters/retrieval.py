@@ -2118,10 +2118,11 @@ class Retrieval:
         # 4. spread: an item that says little the items placed before it do not (the same
         # wording about another value, from another near-identical session) moves behind
         # items that add something, so a list cut at the budget covers different statements;
-        # none is dropped, and the order is the same for every page of one query
+        # none is dropped, and the order is the same for every page of one query; in a
+        # structured result only the words particular to an item count as new
         matched = len(entries)
         entries = self._diversify(entries, count)
-        entries = self._spread(entries, need, count)
+        entries = self._spread(entries, need, count, structured)
         entries = self._later_first(entries, positions, count, link, every)
         chosen = entries[offset:need]
         # Only a briefing that asked for no particular count, page, exact match, file or floor.
@@ -2438,6 +2439,7 @@ class Retrieval:
         entries: list[tuple[int, str, list[dict[str, Any]]]],
         need: int,
         count: dict[str, int],
+        structured: bool = False,
     ) -> list[tuple[int, str, list[dict[str, Any]]]]:
         """Order the first `need` places of the list so that they cover different statements.
 
@@ -2450,7 +2452,16 @@ class Retrieval:
         `SPREAD_COMMON` of the items hold (the component's name, a request that every session
         opens with) are not counted: they tell the items apart not at all. Of equals the better
         ranked wins, so a list with no crowd is unchanged. An accepted claim or any other group
-        counts as adding everything. Nothing is dropped: places after `need` keep their order."""
+        counts as adding everything. Nothing is dropped: places after `need` keep their order.
+
+        In a `structured` result (records the caller shows, as the prompt hook does), only the
+        words that no other item of the list holds count: what is particular to an item. Words
+        shared with even one other item are the vocabulary of a session or of a component (another
+        session's names of functions, tests and people, which make a part of an unrelated session
+        look new). No item placed before can hold such a word, so an item that has one adds all
+        it can and keeps its place among its equals; only an item none of whose words is its own
+        (a near-copy) is judged by all its words and moves behind those that add something. A text
+        briefing counts every word, as before."""
         if need <= 1 or len(entries) <= 1:
             return entries
         words: list[frozenset[str] | None] = []
@@ -2470,6 +2481,11 @@ class Retrieval:
             frequency = Counter(word for w in counted_words for word in w)
             crowded = {w for w, n in frequency.items() if n > SPREAD_COMMON * len(counted_words)}
             words = [None if w is None else w - crowded for w in words]
+        if structured:
+            held = Counter(word for w in words if w for word in w)
+            words = [
+                None if w is None else frozenset(t for t in w if held[t] <= 1) or w for w in words
+            ]
         scores = [entry[0] for entry in entries]
         covered: set[str] = set()
         remaining = list(range(len(entries)))

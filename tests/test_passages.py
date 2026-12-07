@@ -231,6 +231,60 @@ class PassageRuleTests(unittest.TestCase):
         self.assertNotEqual(family("a", "s", "name"), family("b", "s", "name"))
 
 
+class SpreadTests(unittest.TestCase):
+    """`Retrieval._spread`: in a structured result only the words particular to an item count."""
+
+    @staticmethod
+    def entries(texts):
+        return [
+            (100, f"r{n:02d}", [{"authority": "observed_episode", "text": text}])
+            for n, text in enumerate(texts)
+        ]
+
+    def order(self, texts, need, structured):
+        count = {"diversified": 0}
+        got = Retrieval._spread(self.entries(texts), need, count, structured)
+        return [e[1] for e in got[:need]], count["diversified"]
+
+    def crowd(self):
+        # one record, nine that repeat its words and each name a value of their own (the
+        # needed statement among near-copies), and twelve whose words are all new (another
+        # session's own vocabulary): a crowd of 22 near-equal items
+        first = ["alpha bravo charlie delta echo foxtrot"]
+        repeats = [f"alpha bravo charlie delta echo value{chr(97 + n)}q" for n in range(9)]
+        new = [
+            " ".join(f"{word}{chr(97 + n)}z" for word in ("kilo", "lima", "mike", "oscar", "papa"))
+            for n in range(12)
+        ]
+        return first + repeats + new
+
+    def test_a_text_briefing_puts_items_with_most_new_words_first(self):
+        got, moved = self.order(self.crowd(), 5, structured=False)
+        self.assertEqual(["r00", "r10", "r11", "r12", "r13"], got)
+        self.assertEqual(4, moved)
+
+    def test_in_a_structured_result_an_item_with_a_word_of_its_own_keeps_its_place(self):
+        got, moved = self.order(self.crowd(), 5, structured=True)
+        self.assertEqual(["r00", "r01", "r02", "r03", "r04"], got)
+        self.assertEqual(0, moved)
+
+    def test_an_item_with_no_word_of_its_own_still_moves_behind_one_that_adds(self):
+        texts = ["alpha bravo charlie delta", "delta charlie bravo alpha"] + [
+            " ".join(f"{word}{chr(97 + n)}z" for word in ("kilo", "lima", "mike"))
+            for n in range(18)
+        ]
+        got, moved = self.order(texts, 3, structured=True)
+        self.assertEqual(["r00", "r02", "r03"], got)
+        self.assertEqual(2, moved)
+
+    def test_a_list_with_no_crowd_is_unchanged(self):
+        texts = self.crowd()[:12]
+        for structured in (False, True):
+            got, moved = self.order(texts, 6, structured)
+            self.assertEqual([f"r{n:02d}" for n in range(6)], got)
+            self.assertEqual(0, moved)
+
+
 class RepeatSearchTests(unittest.TestCase):
     """`duplicate_clusters` and `holders` give what comparing every pair gives, faster."""
 
@@ -875,6 +929,22 @@ class PassageCases(LexicalCases):
             )
         packet = self.brief("orders export column delimiter pipe", top_k=3)
         self.assertEqual(best, self.refs(packet)[0])
+
+    def test_the_spreading_step_is_told_whether_the_result_is_structured(self):
+        self.crowded(30)
+        seen = []
+        spread = Retrieval._spread
+
+        def spy(entries, need, count, structured=False):
+            seen.append(structured)
+            return spread(entries, need, count, structured)
+
+        with mock.patch.object(Retrieval, "_spread", staticmethod(spy)):
+            structured = self.brief("orders export settled", top_k=8)
+            text = self.brief("orders export settled", top_k=8, format="text")
+        self.assertEqual([True, False], seen)
+        self.assertEqual(8, len(self.refs(structured)))
+        self.assertTrue(text["sources"])
 
     def crowded(self, count=30):
         """`count` records about one component that differ only in the attribute they state."""

@@ -535,10 +535,13 @@ def preflight(
     only: set[str] | None = None,
     ingest: str = "",
     long_sessions: int = 0,
+    generator: int = 1,
 ) -> list[dict]:
     """Rows for every task of a track at one size and seed (or the tasks named in `only`)."""
     check_args(track, size, seed, mode)
-    suite = gen.build(track, size, seed, long_sessions)
+    if generator != 1 and not long_sessions:
+        raise ValueError("--generator changes only the exchanges --long-sessions adds")
+    suite = gen.build(track, size, seed, long_sessions, generator)
     rows: list[dict] = []
     base = Path(tempfile.mkdtemp(prefix="mk-pf-", dir=SHORT))
     try:
@@ -664,6 +667,13 @@ def main(argv: list[str] | None = None) -> int:
         default=0,
         help="exchanges of plain work added to every session",
     )
+    parser.add_argument(
+        "--generator",
+        type=int,
+        default=1,
+        choices=gen.GENERATORS,
+        help="filler of the lengthened sessions (1, the default, is stage T9's; see RUNNING.md T10-2)",
+    )
     args = parser.parse_args(argv)
     rows: list[dict] = []
     for seed in args.seeds:
@@ -677,6 +687,7 @@ def main(argv: list[str] | None = None) -> int:
                     keep_texts=bool(args.json),
                     ingest=args.ingest,
                     long_sessions=args.long_sessions,
+                    generator=args.generator,
                 )
                 rows += got
                 print(f"seed {seed} size {size} {track}: {len(got)} tasks", file=sys.stderr)
