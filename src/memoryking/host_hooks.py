@@ -341,13 +341,16 @@ def _chunk_role(value: Any) -> str | None:
 def _joins(value: Any, joined: str | None, found: list[str]) -> tuple[bool, str | None]:
     """(whether the first of `found`, one line's pieces, continues the message the line before
     began; the role the next line may continue). A chunk continues the chunk before it of the
-    same role; any other protocol update ends the message, and a line of another shape (a
-    Grok extension update, say) leaves it open."""
+    same role; any other protocol update ends the message, and a Grok Build extension line (its
+    `_x.ai/session/update` with a hook's run, whether or not it nests an `update`) leaves it open.
+    """
     role = _chunk_role(value)
     continues = bool(role and role == joined and found)
-    if isinstance(value, dict) and value.get("method") == "session/update":
+    method = value.get("method") if isinstance(value, dict) else None
+    if method == "session/update":
         return continues, role
-    return continues, joined if _acp_update(value) is not None else None
+    extension = isinstance(method, str) and method.startswith("_")
+    return continues, joined if extension or _acp_update(value) is not None else None
 
 
 def _line_texts(value: Any, out: list[str]) -> None:
@@ -379,13 +382,30 @@ def _line_results(value: Any, out: list[str], names: dict[str, str]) -> None:
 OWN_TOOLS = re.compile(r"^(mcp__memoryking__|Edit$|Write$|MultiEdit$|NotebookEdit$|TodoWrite$)")
 
 
+# Grok Build reaches an MCP tool through its own `use_tool` tool: the call's title is `use_tool` and
+# the MCP tool's name (`memoryking__recall`) is in its input, beside the arguments.
+TOOL_NAME_KEYS = ("tool_name", "toolName", "tool", "name")
+
+
+def _acp_tool_name(update: dict[str, Any]) -> str:
+    """The kind, the title and the named tool of an ACP `tool_call`: what tells MemoryKing's own
+    tools and the editors apart. Of the input only a field that names the tool is read."""
+    named = ""
+    given = update.get("rawInput")
+    if isinstance(given, dict):
+        named = " ".join(str(given[k]) for k in TOOL_NAME_KEYS if isinstance(given.get(k), str))
+    return f"{update.get('kind', '')} {update.get('title', '')} {named}".rstrip()
+
+
 def _acp_results(update: dict[str, Any], out: list[str], names: dict[str, str]) -> None:
     """`_results` for an ACP update: what a tool call that finished or failed reported, except
-    MemoryKing's own tools and the editors (by the call's title and kind, from its `tool_call`)."""
+    MemoryKing's own tools (also when called through `use_tool`) and the editors (by the call's
+    title, kind and named tool, from its `tool_call`). A turn that repeats what MemoryKing's tools
+    returned stays in the conversation, as it does for Claude Code (`OWN_TOOLS`)."""
     kind = update["sessionUpdate"]
     call = update.get("toolCallId")
     if kind == "tool_call" and isinstance(call, str):
-        names[call] = f"{update.get('kind', '')} {update.get('title', '')}"
+        names[call] = _acp_tool_name(update)
     if kind not in ("tool_call", "tool_call_update"):
         return
     if update.get("status") not in ("completed", "failed"):
@@ -2232,9 +2252,10 @@ def _entries(
     prompt-time recall hook is left out, so merging removes it from a config that has it; the
     same for the after-turn hook (`Stop`) without `turns`.
 
-    Grok Build (`grok` 2.x) differs in three ways, each from its own hooks guide. Its
-    `SessionStart` matcher tests `new` or `load`, so Claude Code's `startup|resume|compact` would
-    never match: the entry there has no matcher. A session-start or prompt hook's stdout does not
+    Grok Build (Grok Build 2.0, whose `grok` reports 1.0.x; checked live with 1.0.106) differs
+    in three ways, each from its own hooks guide. Its `SessionStart` matcher tests `new` or
+    `load`, so Claude Code's `startup|resume|compact` would never match: the entry there has no
+    matcher. A session-start or prompt hook's stdout does not
     reach its model ("For events like `SessionStart` ... only a top-level `systemMessage` in
     stdout is read"; "an allowing hook's stdout / `additionalContext` is discarded"), so there is
     no prompt hook, and the session-start hook prints nothing and only restarts captures a killed
