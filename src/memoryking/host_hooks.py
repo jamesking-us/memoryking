@@ -382,36 +382,42 @@ def _line_results(value: Any, out: list[str], names: dict[str, str]) -> None:
 OWN_TOOLS = re.compile(r"^(mcp__memoryking__|Edit$|Write$|MultiEdit$|NotebookEdit$|TodoWrite$)")
 
 
-# Grok Build reaches an MCP tool through its own `use_tool` tool: the call's title is `use_tool` and
-# the MCP tool's name (`memoryking__recall`) is in its input, beside the arguments.
-TOOL_NAME_KEYS = ("tool_name", "toolName", "tool", "name")
+# Grok Build reaches an MCP tool through its own `use_tool` tool: the call's title is `use_tool`
+# and its input is `{"tool_name": "memoryking__recall", "tool_input": {...}}`, as live sessions
+# recorded it. Only that shape is read, and only a name with MemoryKing's prefix makes a call
+# MemoryKing's own: a third-party tool taken for MemoryKing's would have its text kept as the
+# assistant's own words, the mistake that matters.
+OWN_PREFIX = "memoryking__"
 
 
-def _acp_tool_name(update: dict[str, Any]) -> str:
-    """The kind, the title and the named tool of an ACP `tool_call`: what tells MemoryKing's own
-    tools and the editors apart. Of the input only a field that names the tool is read."""
-    named = ""
+def _acp_tool_kind(update: dict[str, Any]) -> str:
+    """`own` for a call of MemoryKing's tools (by its title, or by the `tool_name` a `use_tool`
+    call gives), `edit` for an editor, else `other`. Of the input only `tool_name` is read."""
+    title = update.get("title")
+    named = title if isinstance(title, str) else ""
     given = update.get("rawInput")
-    if isinstance(given, dict):
-        named = " ".join(str(given[k]) for k in TOOL_NAME_KEYS if isinstance(given.get(k), str))
-    return f"{update.get('kind', '')} {update.get('title', '')} {named}".rstrip()
+    if named == "use_tool" and isinstance(given, dict) and isinstance(given.get("tool_name"), str):
+        named = given["tool_name"]
+    if named.startswith(OWN_PREFIX):
+        return "own"
+    return "edit" if update.get("kind") == "edit" else "other"
 
 
 def _acp_results(update: dict[str, Any], out: list[str], names: dict[str, str]) -> None:
     """`_results` for an ACP update: what a tool call that finished or failed reported, except
     MemoryKing's own tools (also when called through `use_tool`) and the editors (by the call's
-    title, kind and named tool, from its `tool_call`). A turn that repeats what MemoryKing's tools
-    returned stays in the conversation, as it does for Claude Code (`OWN_TOOLS`)."""
+    `tool_call`, see `_acp_tool_kind`). A turn that repeats what MemoryKing's tools returned stays
+    in the conversation, as it does for Claude Code (`OWN_TOOLS`); a turn that copies what any
+    other tool returned (a file `read_file` read, say) has that text moved to the tool record."""
     kind = update["sessionUpdate"]
     call = update.get("toolCallId")
     if kind == "tool_call" and isinstance(call, str):
-        names[call] = _acp_tool_name(update)
+        names[call] = _acp_tool_kind(update)
     if kind not in ("tool_call", "tool_call_update"):
         return
     if update.get("status") not in ("completed", "failed"):
         return
-    name = names.get(call, "") if isinstance(call, str) else ""
-    if "memoryking" in name or name.startswith("edit "):
+    if (names.get(call) if isinstance(call, str) else None) in ("own", "edit"):
         return
     text = _acp_content(update.get("content"))
     if text.strip():

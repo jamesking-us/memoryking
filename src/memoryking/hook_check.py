@@ -334,7 +334,7 @@ def acp_transcript(path: Path, session: str, prompt: str, fact: str) -> None:
 
     def update(body: dict[str, Any], method: str = "session/update") -> dict[str, Any]:
         return {
-            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "timestamp": int(time.time()),
             "timestamp_us": int(time.time() * 1_000_000),
             "method": method,
             "params": {"sessionId": session, "update": body, "_meta": {"eventId": "replay"}},

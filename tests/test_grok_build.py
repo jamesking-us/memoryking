@@ -55,7 +55,9 @@ STOP_EVENT = {
 }
 
 
-# The fields of each event as live sessions sent them; values made up.
+# The fields of each event as two live runs sent them; values made up. `permissionMode` is
+# `bypassPermissions` in a process started with `--always-approve` and `default` otherwise; the
+# hooks do not read it.
 LIVE_BASE = {
     "sessionId": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
     "session_id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
@@ -460,7 +462,7 @@ class TranscriptTests(unittest.TestCase):
             tool_call(
                 "t2",
                 "use_tool",
-                {"tool_name": "memoryking__remember", "arguments": {"text": "INPUT the quokka"}},
+                {"tool_name": "memoryking__remember", "tool_input": {"text": "INPUT the quokka"}},
             ),
             tool_done("t2", "Saved memory as obs_1."),
             hook_run("stop"),
@@ -493,9 +495,10 @@ class TranscriptTests(unittest.TestCase):
         )
         lines = [
             text("user_message_chunk", "How often does the kestrel queue drain?"),
-            tool_call("t1", "use_tool", {"tool_name": "memoryking__recall", "arguments": {}}),
+            tool_call("t1", "use_tool", {"tool_name": "memoryking__recall", "tool_input": {}}),
             tool_done("t1", "## Recalled\n- " + said),
-            tool_call("t2", "use_tool", {"tool_name": "other__fetch", "arguments": {}}),
+            # As in the second live run: the model read its own draft back and pasted it.
+            tool_call("t2", "read_file", {"path": "draft.md"}),
             tool_done("t2", page),
             text("agent_message_chunk", "From memory: " + said + ". From the page: " + page),
         ]
@@ -509,6 +512,21 @@ class TranscriptTests(unittest.TestCase):
             [f"{host_hooks.QUOTED_PREFIX}the assistant: {page}"],
             [t.rstrip(".") for t in window.taken[-1]],
         )
+
+    def test_only_memoryking_s_names_make_a_call_its_own(self):
+        cases = [
+            ({"title": "memoryking__recall", "kind": "other"}, "own"),
+            ({"title": "use_tool", "rawInput": {"tool_name": "memoryking__fetch"}}, "own"),
+            ({"title": "use_tool", "rawInput": {"tool_name": "other__memoryking__x"}}, "other"),
+            ({"title": "use_tool", "rawInput": {"tool": "memoryking__recall"}}, "other"),
+            ({"title": "fetch", "rawInput": {"tool_name": "memoryking__recall"}}, "other"),
+            ({"title": "cat memoryking.json", "kind": "execute"}, "other"),
+            ({"title": "read_file", "kind": "read"}, "other"),
+            ({"title": "a.py", "kind": "edit"}, "edit"),
+        ]
+        for update_, expected in cases:
+            found = host_hooks._acp_tool_kind({"sessionUpdate": "tool_call", **update_})
+            self.assertEqual(expected, found, update_)
 
     def test_the_tail_replaces_secrets_in_a_turn(self):
         path = self.write(
@@ -856,7 +874,7 @@ class SessionTests(Base):
             ),
             tool_call("t1", "search_tool", {"query": "memoryking remember", "limit": 5}),
             tool_done("t1", "memoryking__remember: Save a decision"),
-            tool_call("t2", "use_tool", {"tool_name": "memoryking__remember", "arguments": {}}),
+            tool_call("t2", "use_tool", {"tool_name": "memoryking__remember", "tool_input": {}}),
             tool_done("t2", "Saved memory as obs_1."),
             text("agent_message_chunk", "Saved one."),
         )
@@ -870,7 +888,7 @@ class SessionTests(Base):
         self.assertEqual("", run("SessionStart", "session_start load").stdout)
         write(
             text("user_message_chunk", "Note two: how often does the kestrel queue drain?"),
-            tool_call("t3", "use_tool", {"tool_name": "memoryking__recall", "arguments": {}}),
+            tool_call("t3", "use_tool", {"tool_name": "memoryking__recall", "tool_input": {}}),
             tool_done("t3", "## Recalled\n- " + recalled),
             text("agent_message_chunk", "Recalled: " + recalled + "."),
         )
