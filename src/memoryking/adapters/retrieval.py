@@ -104,6 +104,8 @@ LONG_RECORD_SHORT_PPM = 250_000
 NEIGHBOURS = 2  # turns on each side of a shown result that may fill what is left of a budget
 RERANK_WINDOW = 16  # fused candidates the cross-encoder reorders
 FILL_LIMIT = 32  # items a text briefing may hold when the caller names no count (the maximum)
+SESSION_PARTS = 4  # parts of one hook-kept session a search step takes before others (measured)
+SESSION_READ = 1024  # records one step of that search may read past its window for other sessions
 FOLD_WINDOW = 64  # ranked items compared for repeats (a comparison is quadratic)
 HEAD_WINDOW = 64  # ranked items compared for near-identical statements
 SIMILAR_AT = 0.6  # word overlap (Jaccard) from which two items count as the same statement
@@ -1014,7 +1016,7 @@ class Retrieval:
         }
 
     SCOPE = (
-        "SELECT o.id,o.position FROM observations o WHERE o.tenant=? AND o.project=? AND o.deleted=0 "
+        "SELECT o.id,o.position,o.principal,o.source_event FROM observations o WHERE o.tenant=? AND o.project=? AND o.deleted=0 "
         "AND o.position<=? AND (o.readers='null' OR EXISTS(SELECT 1 FROM json_each(o.readers) WHERE value=?)) "
         "AND NOT EXISTS(SELECT 1 FROM observation_holds h WHERE h.tenant=o.tenant AND h.id=o.id AND h.state='held') AND "
     )
@@ -1171,16 +1173,46 @@ class Retrieval:
         terms one at a time from rare to common; within a step the newest come first.
         Every search carries the full authorization filter (tenant, project, not deleted,
         recorded position, readers, not held) before its limit, so a reader never competes
-        with, or is crowded out by, records they cannot read."""
+        with, or is crowded out by, records they cannot read.
+
+        In a structured result (any `format` but `"text"`), a session the save hooks kept in
+        parts (its key names it, `domain.provenance.HOOK_PART`) gives at most SESSION_PARTS of the anchors' places, and at most SESSION_PARTS records to
+        each step; a step whose window such parts filled reads on, newest first, up to
+        SESSION_READ records, for records of other sessions; the parts passed over fill what
+        places are left at the end. Where no session has more than SESSION_PARTS matching parts
+        in the anchors' places or in a step, every search, limit and candidate is as before."""
         tenant, project = who["tenant"], args["project"]
         when, bounds = self._when(args)
         when, bounds = self._named(args, tenant, when, bounds)
         scope = (tenant, project, recorded, who["principal"], *bounds)
         chosen: dict[str, int] = {}
+        parts: Counter[tuple[str, str]] = Counter()
+        # Records passed over because their session had SESSION_PARTS chosen, in the order
+        # found: they fill what places are left once every search has run.
+        passed: dict[str, int] = {}
         every = args.get("match") == "all"
+        # Structured results only (the form the prompt hook asks for): a text briefing spends
+        # its budget on what ranks first, and there the wider pool cost more than it found.
+        spread = args.get("format") != "text"
+
+        def take(row: Any) -> bool:
+            """Choose the row unless it is chosen already or is one more part of a session that
+            has SESSION_PARTS chosen; False when it was passed over for that reason."""
+            if row["id"] in chosen:
+                return True
+            part = HOOK_PART.match(row["source_event"] or "") if spread else None
+            if part:
+                session = (row["principal"], part.group(1))
+                if parts[session] >= SESSION_PARTS:
+                    passed.setdefault(row["id"], row["position"])
+                    return False
+                parts[session] += 1
+            chosen[row["id"]] = row["position"]
+            return True
+
         if anchors and not every:
             hits: dict[str, int] = {}
-            position: dict[str, int] = {}
+            found_rows: dict[str, Any] = {}
             for anchor in anchors:
                 for row in self.db.execute(
                     self.SCOPE
@@ -1189,9 +1221,11 @@ class Retrieval:
                     (*scope, tenant, anchor),
                 ).fetchall():
                     hits[row["id"]] = hits.get(row["id"], 0) + 1
-                    position[row["id"]] = row["position"]
-            for found in sorted(hits, key=lambda i: (-hits[i], -position[i], i))[:128]:
-                chosen[found] = position[found]
+                    found_rows[row["id"]] = row
+            for found in sorted(hits, key=lambda i: (-hits[i], -found_rows[i]["position"], i)):
+                if len(chosen) >= 128:
+                    break
+                take(found_rows[found])
         # Rarest first; a term no document holds (frequency zero) goes last, so it is the
         # first one dropped and never empties a search that other terms could fill.
         ordered = sorted(
@@ -1208,18 +1242,44 @@ class Retrieval:
                 break
             expression = self.s.dialect.lexical_expression([t.alternatives() for t in group])
             ran += 1
-            for row in self.db.execute(
+            sql = (
                 self.SCOPE
                 + when
                 + "o.id IN(SELECT id FROM lexical WHERE tenant=? AND "
                 + self.s.dialect.lexical_boolean()
-                + ") ORDER BY o.position DESC,o.id DESC LIMIT ?",
-                (*scope, tenant, expression, 257 + len(chosen)),
-            ).fetchall():
-                chosen.setdefault(row["id"], row["position"])
+                + ") ORDER BY o.position DESC,o.id DESC LIMIT ?"
+            )
+            before = len(chosen)
+            parts.clear()  # the parts of a session count within one step
+            rows = self.db.execute(sql, (*scope, tenant, expression, 257 + before)).fetchall()
+            short = False
+            for row in rows:
+                short = not take(row) or short
+            if short and len(rows) == 257 + before and len(chosen) <= 256:
+                # Parts of sessions that had enough chosen took places in this step's window:
+                # read on in the same step, newest first, for records of other sessions, until
+                # the window is full. A store where no session has more than SESSION_PARTS
+                # matching parts never gets here and runs exactly the searches it did before.
+                for row in self.db.execute(
+                    sql, (*scope, tenant, expression, SESSION_READ + before)
+                ).fetchall()[len(rows) :]:
+                    if len(chosen) > 256:
+                        break
+                    take(row)
+        # What the searches found and passed over fills the places left, in the order found,
+        # so a window that holds every match holds the same records as without the rule.
+        for found, position in passed.items():
+            if len(chosen) > 256:
+                break
+            chosen.setdefault(found, position)
         ids = list(chosen)
         ids = ids[:256] + (ids[256:257] if len(ids) > 256 else [])
-        return ids, {"searches": ran, "terms": len(qterms)}
+        selection: dict[str, Any] = {"searches": ran, "terms": len(qterms)}
+        kept = set(ids[:256])
+        left = sum(1 for found in passed if found not in kept)
+        if left:
+            selection["session_parts_passed"] = left
+        return ids, selection
 
     @staticmethod
     def _named(
@@ -1849,6 +1909,11 @@ class Retrieval:
                         "selection": "informative_tiers_v1",
                         "searches": selection.get("searches", 0),
                         "statistics": "whole_project_current_corpus",
+                        **(
+                            {"session_parts_passed": selection["session_parts_passed"]}
+                            if "session_parts_passed" in selection
+                            else {}
+                        ),
                     }
                     if lexical_current
                     else {

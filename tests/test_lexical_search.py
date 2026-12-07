@@ -20,7 +20,7 @@ from memoryking.domain.local import LocalError
 class LexicalCases:
     clock_ms = 0
 
-    def capture(self, key, text, readers=None, observed=None):
+    def capture(self, key, text, readers=None, observed=None, source="test"):
         self.clock_ms += 1
         return self.store.capture(
             self.owner,
@@ -29,7 +29,7 @@ class LexicalCases:
             {
                 "version": 1,
                 "project": "q",
-                "source": "test",
+                "source": source,
                 "source_event": key,
                 "text": text,
                 "readers": readers,
@@ -202,6 +202,111 @@ class LexicalCases:
             self.assertEqual(1, len(scores))
 
     # --- statistics stay exact ------------------------------------------------------------
+
+    # --- parts of one session in the candidate search (SESSION_PARTS) ----------------------
+
+    @staticmethod
+    def word(number):
+        """A word of its own for each number (letters only), so no two parts read alike."""
+        letters = ""
+        for _ in range(3):
+            number, digit = divmod(number, 26)
+            letters += chr(ord("a") + digit)
+        return "zq" + letters
+
+    def session_parts(self, number, parts, **extra):
+        """`parts` records of one hook-kept session, under the save hooks' key shape, each
+        matching "widget sprocket" alike."""
+        ident = f"{number:016x}"
+        return [
+            self.capture(
+                f"hp-{ident}-{part * 2048:x}-{number:06x}{part:06x}",
+                f"widget sprocket {self.word(number * 8 + part)}",
+                source="claude-session",
+                **extra,
+            )
+            for part in range(parts)
+        ]
+
+    def crowd_of_sessions(self, parts=6, sessions=60):
+        """An old session of two parts, then `sessions` newer ones of `parts` parts each, every
+        part matching alike: 60 of six parts make the 257 newest matches parts of 43 sessions."""
+        old = self.session_parts(0, 2)
+        for number in range(1, sessions + 1):
+            self.session_parts(number, parts)
+        return old
+
+    def candidates(self, query):
+        """The ranked candidates' last page (equal scores: oldest last)."""
+        return self.refs(self.brief(query, offset=256 - 32, top_k=32, max_output_tokens=65536))
+
+    def test_a_session_gives_at_most_four_parts_a_step_so_an_older_session_is_a_candidate(self):
+        old = self.crowd_of_sessions()
+        packet = self.brief("widget sprocket", offset=256 - 32, top_k=32, max_output_tokens=65536)
+        self.assertTrue(set(old) <= set(self.refs(packet)))
+        trace = self.lexical_trace(packet)
+        self.assertTrue(trace["candidate_limit_reached"])
+        # every session gives four parts before any gives a fifth; of the 362 matches, the
+        # 106 left out of the 256 candidates are all parts passed over
+        self.assertEqual(106, trace["session_parts_passed"])
+
+    def test_parts_passed_over_fill_the_places_left_so_a_small_history_is_unchanged(self):
+        self.session_parts(0, 2)
+        for number in range(1, 21):
+            self.session_parts(number, 8)  # 162 parts match in all, more than four a session
+        packet = self.brief("widget sprocket", top_k=32, max_output_tokens=65536)
+        trace = self.lexical_trace(packet)
+        self.assertFalse(trace["candidate_limit_reached"])
+        self.assertEqual(162, trace["visible_candidates"])  # every match, as without the rule
+        self.assertNotIn("session_parts_passed", trace)
+
+    def test_a_text_briefing_keeps_the_newest_first_window(self):
+        self.crowd_of_sessions()
+        packet = self.brief("widget sprocket", format="text", max_output_tokens=65536)
+        trace = self.lexical_trace(packet)
+        self.assertTrue(trace["candidate_limit_reached"])
+        self.assertNotIn("session_parts_passed", trace)
+        # the old session's parts (words zqaaa and zqbaa) are not among the candidates
+        self.assertNotIn("zqaaa", json.dumps(packet))
+        self.assertNotIn("zqbaa", json.dumps(packet))
+
+    def test_sessions_of_at_most_four_matching_parts_keep_the_newest_first_window(self):
+        old = self.crowd_of_sessions(parts=4, sessions=100)
+        packet = self.brief("widget sprocket", offset=256 - 32, top_k=32, max_output_tokens=65536)
+        self.assertFalse(set(old) & set(self.refs(packet)))
+        self.assertNotIn("session_parts_passed", self.lexical_trace(packet))
+
+    def test_records_no_session_key_names_keep_the_newest_first_window(self):
+        old = self.capture("note-old", "widget sprocket zqold")
+        for number in range(300):
+            self.capture(f"note-{number}", f"widget sprocket {self.word(number)}")
+        packet = self.brief("widget sprocket", offset=256 - 32, top_k=32, max_output_tokens=65536)
+        self.assertNotIn(old, self.refs(packet))
+        self.assertNotIn("session_parts_passed", self.lexical_trace(packet))
+
+    def test_a_part_the_reader_may_not_read_is_never_a_candidate_nor_counted(self):
+        hidden = self.capture(
+            "hp-00000000000000ff-0-a",
+            "widget sprocket zukatori",
+            readers=["someone_else"],
+            source="claude-session",
+        )
+        old = self.crowd_of_sessions()
+        packet = self.brief("widget sprocket", offset=256 - 32, top_k=32, max_output_tokens=65536)
+        self.assertNotIn(hidden, self.refs(packet))
+        self.assertNotIn("zukatori", json.dumps(packet))
+        self.assertTrue(set(old) <= set(self.refs(packet)))
+        self.assertEqual(106, self.lexical_trace(packet)["session_parts_passed"])
+
+    def test_a_purged_part_is_never_a_candidate_and_its_session_gives_another(self):
+        old = self.crowd_of_sessions()
+        newest = self.session_parts(99, 5)
+        self.store.purge(self.owner, newest[4])
+        refs = self.refs(self.brief("widget sprocket", top_k=32, max_output_tokens=65536))
+        self.assertNotIn(newest[4], refs)
+        # its four parts left are taken, the oldest of them the one the purge let in
+        self.assertTrue(set(newest[:4]) <= set(refs))
+        self.assertTrue(set(old) <= set(self.candidates("widget sprocket")))
 
     def test_statistics_follow_capture_and_purge_and_a_rebuild_reproduces_them(self):
         first = self.capture("a", "The retries double-charged customers.")
