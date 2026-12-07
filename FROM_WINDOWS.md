@@ -1272,3 +1272,173 @@ Not done: merging pull request 35.
 ### 2026-12-06: #35 is merged; 0.6.0 is finished
 
 The owner said to merge. https://github.com/jamesking-us/memoryking/pull/35 is squash-merged as `6f9f519` on `main`; `docs/deployment.md` there names the 0.6.0 digest. No step of the 0.6.0 release is open.
+
+### 2026-12-07: Grok Build live checks on Linux
+
+Commit `31334a627fb3b90eb35cd1e4666d8ce9266e7a1b` (main), installed editable in a Python 3.12.14 virtual environment the way `CONTRIBUTING.md` describes. `memoryking --version` printed `memoryking 0.6.0`. Linux. Nothing in MemoryKing was changed. No tag, and nothing was pushed to `main`.
+
+`grok --version` in the scratch home printed `grok 1.0.106 (f5c6f2a85b5a)`. `grok update --check` says that is the latest stable build. The alpha channel is `1.0.107`. The published Linux binary for `2.0.13` answers HTTP 404. This build's own changelog calls the product Grok Build 2.0. The checks ran on `1.0.106`.
+
+Every check used the scratch `HOME` and `GROK_HOME` from `tools/grok-build-checks.md` (`<scratch>` below). The real configuration was hashed before the first check. Sign-in was done in a terminal in that scratch home. Sessions were headless, because this runner cannot answer the trust question or type `/compact` or `/exit`. Trust was `grok -p "..." --no-memory --trust`. Compaction was `grok -p "/compact" -c --no-memory`, which did compact and then exited. A headless process exiting is the `/exit`. Tool calls in a headless session are refused unless `--always-approve` is passed, so the sessions that had to call the memory tools used it. Those events record `permissionMode` `bypassPermissions`. The trust session and the compact runs, which did not pass that flag, record `default`.
+
+**1. Dry run: passed.** Exit 0. `[dry run]` lines for the MCP bridge in `<scratch>/home/.grok/config.toml`, the hooks in `<scratch>/home/.grok/hooks/memoryking.json`, and the model instructions in `<scratch>/home/.grok/rules/memoryking.md`, each with its full contents. `sha256sum -c` said `OK`. The scratch home had no `.memoryking`.
+
+**2. Setup: passed, except the closing sentence the check names.** The summary names the three files, says `lean profile; Grok Build lists the tools as memoryking__<tool>`, says the hooks save before compaction, at the end and after each turn, that there is no start briefing and no prompt-time recall, and that the folder must be trusted. Scheduled backups are on, and the first backup was made. The summary does not contain the sentence `MemoryKing works`. Its last line is `undo: memoryking setup grok-build --remove`. `$GROK_HOME/config.toml` still begins with `# mine` and `[ui]`, then the marked block. The second run says `unchanged` for the bridge, the hooks and the rule.
+
+**3. What Grok Build loads: passed.** `doctor --host grok-build` exited 0 and printed `grok: grok 1.0.106 (f5c6f2a85b5a)`, the bridge and the hooks file, `grok loads MemoryKing hooks for: pre_compact, session_end, session_start, stop`, `grok loads the memoryking MCP server from: <scratch>/home/.grok/config.toml`, the rule, and `this folder is not trusted by Grok Build yet`. It does not print the words `user source`. `grok inspect --json` gives each of those four hooks `source.type` `user` and `projectTrusted` false. `grok mcp list-tools memoryking` lists eleven tools: `correct`, `feedback`, `fetch`, `forget`, `hand_off`, `propose`, `recall`, `recent`, `remember`, `resume`, `save_progress`. `grok mcp doctor memoryking`: command found, server started, `handshake OK (protocol 2025-11-25)`, 11 tools, `Found 1 healthy, 0 failing`.
+
+**4. Trust and the recorder: passed.** After `grok -p "Reply with the single word ok." --no-memory --trust`, `grok inspect --json` in `alpha` has `projectTrusted` true and lists the recorder's four hooks beside MemoryKing's, all `source.type` `user`. `<scratch>/home/events.jsonl` holds a `session_start`. A headless run needs a prompt, so this session also wrote a turn. Its events, in order, are `session_start`, `stop` `end_turn`, `stop` `shutdown`, `session_end` `shutdown`.
+
+**5. A session that saves.** Prompt, in `alpha`: "Remember for this project: the quokka service listens on port 4917, and its deploys are blocked on Fridays." Headless, `--no-memory --always-approve`.
+
+The events for that session:
+
+`session_start` (source `new`) fields: `hookEventName`, `hook_event_name`, `sessionId`, `session_id`, `cwd`, `workspaceRoot`, `timestamp`, `permissionMode`, `permission_mode`, `source`. No `transcriptPath`. No `reason`.
+
+`stop` with `reason` `end_turn` fields: `hookEventName`, `hook_event_name`, `sessionId`, `session_id`, `cwd`, `workspaceRoot`, `timestamp`, `transcriptPath`, `transcript_path`, `promptId`, `permissionMode`, `permission_mode`, `reason`, `stopHookActive`, `stop_hook_active`, `lastAssistantMessage`, `last_assistant_message`, `backgroundTasks`, `sessionCrons`.
+
+`stop` with `reason` `shutdown` fields: the same, without `promptId`, `lastAssistantMessage`, `last_assistant_message`, `backgroundTasks` and `sessionCrons`.
+
+`session_end` with `reason` `shutdown` fields: `hookEventName`, `hook_event_name`, `sessionId`, `session_id`, `cwd`, `workspaceRoot`, `timestamp`, `transcriptPath`, `transcript_path`, `permissionMode`, `permission_mode`, `reason`.
+
+No event in the whole run used `reason` `channel_closed`. Exit used `shutdown`.
+
+`transcriptPath` on the `end_turn` event names `updates.jsonl`:
+
+`<scratch>/home/.grok/sessions/<percent-encoded cwd>/<session id>/updates.jsonl`
+
+The file exists. Its first five lines, field names and the update type (the text bodies are the check's prompt and the model's own words):
+
+1. `method` `session/update`. `params.sessionId`. `params.update.sessionUpdate` `user_message_chunk`. `params.update.content.type`, `params.update.content.text`. `params.update._meta.modelId`, `params.update._meta.promptIndex`. `params._meta.eventId`, `params._meta.agentTimestampMs`. Top level `timestamp`, `timestamp_us`.
+2. `method` `_x.ai/session/update`. `sessionUpdate` `hook_execution`. `event_name` `session_start`. `runs[].name`, `runs[].status.status`, `runs[].status.elapsed_ms`. The memoryking hook and the recorder both `success`.
+3. `sessionUpdate` `agent_thought_chunk`. `content.type`, `content.text`.
+4. `sessionUpdate` `agent_message_chunk`. `content.type`, `content.text`.
+5. `sessionUpdate` `tool_call`. `title` `search_tool`. `toolCallId`. `rawInput.query`, `rawInput.limit`. `_meta`.
+
+`folders` printed `<scratch>/home/src/alpha  ->  alpha  [created]`.
+
+The model called `memoryking__remember` itself. The transcript shows `search_tool` for `memoryking remember`, then `use_tool` with `tool_name` `memoryking__remember` and the user's sentence, and the tool returned that it saved an observation. It then called `memoryking__save_progress` the same way.
+
+`recall --project alpha --query "quokka port"` shows the sentence from source `grok-session`, and shows it again. One item is the `grok-session` episode (user and assistant), which says the same words are also recorded in two further observations. Another item is the user's turn alone, source `user-grok`. The user's turn is repeated across records. The check's "once" did not hold.
+
+One `session_start`, one `stop` `end_turn`, one `stop` `shutdown`, and one `session_end`, with the scratch path written as `<scratch>`:
+
+```json
+{
+  "hookEventName": "session_start",
+  "hook_event_name": "SessionStart",
+  "sessionId": "01a2528c-f292-7b81-8f4a-221a15699068",
+  "session_id": "01a2528c-f292-7b81-8f4a-221a15699068",
+  "cwd": "<scratch>/home/src/alpha",
+  "workspaceRoot": "<scratch>/home/src/alpha",
+  "timestamp": "2026-12-07T22:08:18.648016004+00:00",
+  "permissionMode": "bypassPermissions",
+  "permission_mode": "bypassPermissions",
+  "source": "new"
+}
+```
+
+```json
+{
+  "hookEventName": "stop",
+  "hook_event_name": "Stop",
+  "sessionId": "01a2528c-f292-7b81-8f4a-221a15699068",
+  "session_id": "01a2528c-f292-7b81-8f4a-221a15699068",
+  "cwd": "<scratch>/home/src/alpha",
+  "workspaceRoot": "<scratch>/home/src/alpha",
+  "timestamp": "2026-12-07T22:08:30.843041174+00:00",
+  "transcriptPath": "<scratch>/home/.grok/sessions/%2F<scratch>%2Fhome%2Fsrc%2Falpha/01a2528c-f292-7b81-8f4a-221a15699068/updates.jsonl",
+  "transcript_path": "<scratch>/home/.grok/sessions/%2F<scratch>%2Fhome%2Fsrc%2Falpha/01a2528c-f292-7b81-8f4a-221a15699068/updates.jsonl",
+  "promptId": "2c30ea9e-8549-41ba-851f-cc8407a8fbd6",
+  "permissionMode": "bypassPermissions",
+  "permission_mode": "bypassPermissions",
+  "reason": "end_turn",
+  "stopHookActive": false,
+  "stop_hook_active": false,
+  "lastAssistantMessage": "Saved for this project: the quokka service listens on port 4917, and its deploys are blocked on Fridays.",
+  "last_assistant_message": "Saved for this project: the quokka service listens on port 4917, and its deploys are blocked on Fridays.",
+  "backgroundTasks": [],
+  "sessionCrons": []
+}
+```
+
+```json
+{
+  "hookEventName": "stop",
+  "hook_event_name": "Stop",
+  "reason": "shutdown",
+  "sessionId": "01a2528c-f292-7b81-8f4a-221a15699068",
+  "session_id": "01a2528c-f292-7b81-8f4a-221a15699068",
+  "cwd": "<scratch>/home/src/alpha",
+  "workspaceRoot": "<scratch>/home/src/alpha",
+  "transcriptPath": "<scratch>/home/.grok/sessions/%2F<scratch>%2Fhome%2Fsrc%2Falpha/01a2528c-f292-7b81-8f4a-221a15699068/updates.jsonl",
+  "transcript_path": "<scratch>/home/.grok/sessions/%2F<scratch>%2Fhome%2Fsrc%2Falpha/01a2528c-f292-7b81-8f4a-221a15699068/updates.jsonl",
+  "permissionMode": "bypassPermissions",
+  "permission_mode": "bypassPermissions",
+  "stopHookActive": false,
+  "stop_hook_active": false,
+  "timestamp": "2026-12-07T22:08:30.921597333+00:00"
+}
+```
+
+```json
+{
+  "hookEventName": "session_end",
+  "hook_event_name": "SessionEnd",
+  "reason": "shutdown",
+  "sessionId": "01a2528c-f292-7b81-8f4a-221a15699068",
+  "session_id": "01a2528c-f292-7b81-8f4a-221a15699068",
+  "cwd": "<scratch>/home/src/alpha",
+  "workspaceRoot": "<scratch>/home/src/alpha",
+  "transcriptPath": "<scratch>/home/.grok/sessions/%2F<scratch>%2Fhome%2Fsrc%2Falpha/01a2528c-f292-7b81-8f4a-221a15699068/updates.jsonl",
+  "transcript_path": "<scratch>/home/.grok/sessions/%2F<scratch>%2Fhome%2Fsrc%2Falpha/01a2528c-f292-7b81-8f4a-221a15699068/updates.jsonl",
+  "permissionMode": "bypassPermissions",
+  "permission_mode": "bypassPermissions",
+  "timestamp": "2026-12-07T22:08:30.921237736+00:00"
+}
+```
+
+**6. A later session that recalls: passed.** The answer names port 4917 and Fridays. The first transcript line is the user message. There is no briefing before it. Before the answer the model called `memoryking__recall` through `use_tool` (twice), after `search_tool`. It also called `memoryking__fetch`, `memoryking__feedback` and `memoryking__save_progress`.
+
+**7. A session kept in parts, and resumed.** One headless prompt asked for ten answers of about 400 words, with the sentence "The kestrel queue drains every 90 seconds." The reply was 4,224 words and contained that sentence. `grok -p "/compact" -c` kept the same session id and wrote one `pre_compact`. Two further turns and one resume turn, each `grok -p "..." -c`, kept that same session id. Each continue also writes a new `session_start` with `source` `load`, which adds `transcriptPath` and `transcript_path` and still has no `reason`. A new session asked "How often does the kestrel queue drain?" and answered 90 seconds after `memoryking__recall` through `use_tool`.
+
+`pre_compact` fields, both times (`source` `manual`; no `reason`): `hookEventName`, `hook_event_name`, `sessionId`, `session_id`, `cwd`, `workspaceRoot`, `timestamp`, `transcriptPath`, `transcript_path`, `permissionMode`, `permission_mode`, `source`.
+
+The parts are stored more than once. `recall --project alpha --query "kestrel queue drains"` contains the sentence in three items: a `grok-tool` episode, the `grok-session` turn, and a `user-grok` record of the user's prompt. The sentences added after compaction ("The amber latch opens every 17 minutes." and "The violet spool rests for 4 hours.") each appear as a `grok-session` item and again as a `user-grok` item. The resume sentence appears in one `grok-session` item.
+
+**8. Where the memory tools run: passed.** In `beta`, after `--trust`, the prompt was "Use the memoryking recall tool to look up the quokka port. Do not guess." The model called `memoryking__recall` three times. The answer says MemoryKing has no recorded quokka port and does not contain 4917 or 6020. While that session was open, the `memoryking mcp` process cwd was `<scratch>/home/src/beta`, the same directory as the session's `cwd`. `folders` then listed `<scratch>/home/src/beta  ->  beta  [created]` beside alpha. After the empty recalls the model also called `memoryking__remember` and `memoryking__save_progress`.
+
+**9. Two repositories kept apart: passed.** In `beta` the model called `memoryking__remember` for port 6020. A new session in `alpha` answered 4917 and did not mention 6020, through `memoryking__recall`. A new session in `beta` answered 6020 and did not mention 4917, through `memoryking__recall`. `recall --project beta --query "quokka port"` contains 6020 and does not contain 4917.
+
+**10. Doctor and the hook replay: passed.** In `alpha`, `doctor --host grok-build --replay-hooks` exited 0:
+
+- `pass SessionStart` (printed nothing)
+- `pass Stop (a turn ended)`
+- `pass PreCompact`
+- `pass Stop (the session closed)`
+- `pass SessionEnd`
+- `pass second SessionStart` (printed nothing)
+- `pass recall through the memory tools`: `carried the first session's fact`
+- `hooks replay: pass`
+
+The fields the hooks read are in the live events under the same names. `hookEventName`, `sessionId` and `cwd` are on every event above. `transcriptPath` is on `stop`, `pre_compact`, `session_end`, and on `session_start` when `source` is `load`. It is absent when `source` is `new`. `reason` is on `stop` and `session_end`. It is absent on `session_start` and `pre_compact`. No live field used a different name for those five. Beside the camelCase names, the events also carry `hook_event_name`, `session_id`, `transcript_path`, `permission_mode` and, on `stop`, `stop_hook_active`.
+
+**11. Remove: passed.** After deleting the recorder, `setup grok-build --remove` exited 0. It says the hooks were deleted, the rule was deleted, and the MCP bridge was edited, and that the store, the agent credential and the daemon are kept, and that scheduled backups are kept. `sha256sum -c` on the check 1 hash said `OK`. The hooks directory and the rules directory are gone. `grok inspect --json` lists no hooks and no MCP server. `grok mcp list` says no MCP servers are configured. A following prompt answered `ok`, with empty stderr, no hook run in the transcript, and no new line in `events.jsonl`. `memoryking --profile default stop` printed `{"running": false, "stopped": true}`.
+
+**12. Real configuration: passed.** With `HOME` restored and `GROK_HOME` unset, the same listing and hash as at the start had no difference. The scratch directory and the before/after listing files were then removed.
+
+| Item | Result |
+| --- | --- |
+| Grok Build | `grok 1.0.106 (f5c6f2a85b5a)`; latest stable. `2.0.13` is not published |
+| 1 dry run | passed |
+| 2 setup | passed, except the summary never says `MemoryKing works` |
+| 3 doctor, tools, handshake | passed; hook source type `user` |
+| 4 trust and recorder | passed; `projectTrusted` true; `session_start` recorded |
+| 5 save | events and `updates.jsonl` as above; the model called `memoryking__remember`; the user's sentence is stored more than once (`grok-session` and `user-grok`) |
+| 6 recall | passed; 4917 and Fridays through `memoryking__recall`; no start briefing |
+| 7 parts and resume | same session id across `/compact`, later turns and resume; `pre_compact` recorded; a new session answered 90 seconds through `memoryking__recall`; parts are stored more than once |
+| 8 tool folder | passed; empty recall; bridge cwd was `<scratch>/home/src/beta` |
+| 9 two repositories | passed; alpha 4917, beta 6020 |
+| 10 replay | passed; `hooks replay: pass`; field names match, presence differs by event |
+| 11 remove | passed |
+| 12 real configuration | passed; scratch directory removed |
