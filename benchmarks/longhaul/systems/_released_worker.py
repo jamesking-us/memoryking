@@ -6,8 +6,11 @@ reuse the `memoryking` adapter: the same feeding, the same daemon start, the sam
 check as the current arm, with the released library behind them. The caller talks to it in JSON lines on
 standard input and output; everything the adapter prints goes to standard error.
 
-Usage: <venv python> -I _released_worker.py <repo root> <expected version> <virtualenv> [<arm name> <ingest>]
-(the last two default to `memoryking_020` and `turns`, which is how stage T6 ran it).
+Usage: <venv python> -I _released_worker.py <repo root> <expected version> <virtualenv> [<arm name> <ingest>
+[<kind>]] (the arm name and ingest default to `memoryking_020` and `turns`, which is how stage T6 ran it;
+the kind defaults to `semantic`, the question-answering arm of stages T6 and T7; `agent` is the arm a real
+agent session uses, `memoryking` as `create()` makes it, keyword search as in every agent stage, and it
+also answers `host`, `usage` and `forget`).
 """
 
 import dataclasses
@@ -21,6 +24,10 @@ from pathlib import Path
 def main() -> int:
     repo, expected, venv = sys.argv[1], sys.argv[2], str(Path(sys.argv[3]).resolve())
     arm, ingest = (sys.argv[4], sys.argv[5]) if len(sys.argv) > 5 else ("memoryking_020", "turns")
+    kind = sys.argv[6] if len(sys.argv) > 6 else "semantic"
+    if kind not in ("semantic", "agent"):
+        print(f"unknown kind {kind!r}", file=sys.stderr)
+        return 2
     import memoryking
 
     here = str(Path(memoryking.__file__).resolve())
@@ -37,7 +44,7 @@ def main() -> int:
 
     out = os.fdopen(os.dup(1), "w", buffering=1)
     sys.stdout = sys.stderr  # nothing the adapter prints may corrupt the protocol
-    system = adapter.create_semantic()
+    system = adapter.create_semantic() if kind == "semantic" else adapter.create()
     system.name = arm
     system.ingest = ingest
 
@@ -68,6 +75,14 @@ def main() -> int:
             elif op == "context_for":
                 text = system.context_for(cmd["query"], Scope(**cmd["scope"]), cmd["budget"])
                 result = {"context": text, "note": dict(system.retrieval_note or {})}
+            elif op == "host" and kind == "agent":
+                result = dataclasses.asdict(
+                    system.host(Path(cmd["workdir"]), Scope(**cmd["scope"]))
+                )
+            elif op == "usage" and kind == "agent":
+                result = system.usage()
+            elif op == "forget" and kind == "agent":
+                result = {"removed": system.forget(cmd["marker"], Scope(**cmd["scope"]))}
             elif op == "close":
                 system.close()
                 reply({"ok": True, "result": {}})

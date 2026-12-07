@@ -202,8 +202,8 @@ for line in sys.stdin:
         finally:
             system.close()
         argv = json.loads(log.read_text())
-        self.assertEqual(argv[-4:-2], ["0.4.0", str(base / "venv")])
-        self.assertEqual(argv[-2:], ["memoryking_040", "hooksave"])
+        self.assertEqual(argv[-5:-3], ["0.4.0", str(base / "venv")])
+        self.assertEqual(argv[-3:], ["memoryking_040", "hooksave", "semantic"])
 
     def test_the_lock_pins_the_released_wheel_and_every_dependency_by_hash(self):
         text = (LOCKS / "memoryking-0.4.0.lock").read_text()

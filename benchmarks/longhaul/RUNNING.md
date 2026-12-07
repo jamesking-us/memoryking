@@ -129,7 +129,7 @@ $PY tools/longhaul_benchmark.py lived --task t2b-export-delimiter --arm memoryki
 `run` takes `--long-sessions N` as `seed` does: the history is the same one with every session longer by about N exchanges of plain work (N = 70 is about 14,000 characters, which the session hooks store as parts of about 2,048 characters). The value is part of the experiment, so it is checked everywhere it could be mixed:
 
 - Seed every arm with the value (`seed ... --long-sessions 70`, using a `--seeded` directory of its own); `run` reads the seed record and refuses a store seeded with another value, in both directions. The `off` arm has no store and takes the option as given.
-- The result file is named `<track>-<size>-L<N>-<task>-<arm>-r<rep>.json` (the default name has no `L<N>-`), its raw folder likewise, and it carries `"long_sessions": N`; a result without the field is a default-history result. Do not pass both kinds to one `report`: its tables do not separate them, so give each its own `--results` directory.
+- The result file is named `<track>-<size>-L<N>-s<seed>-<task>-<arm>-r<rep>.json` (the default name has no `L<N>-s<seed>-`; the history seed is in the name so that several seeds share one ledger, cap and results directory), its raw folder and its ledger entry likewise, and it carries `"long_sessions": N`; a result without the field is a default-history result. Do not pass both kinds to one `report`: its tables do not separate them, so give each its own `--results` directory.
 - `--ledger FILE` makes `run` restartable: it appends `run_start` before the session and `run_end` after (both carry `long_sessions`), skips a run that has ended, refuses one that started and has no end (a session may have been paid for; use another repetition), and refuses a ledger that holds another `--long-sessions` value. `--call-cap N` (needs `--ledger`) refuses any run once the ledger holds N starts, under a lock, as `t5-run` does for its reader and judge calls. Without `--ledger` nothing is recorded and a run repeats as before.
 - `validate --long-sessions N` and the stub agent exercise the path with no model: `$PY tools/longhaul_benchmark.py validate --track T1 --size 20 --long-sessions 6`, or `run` with `--agent` set to the stub on a store seeded with the same value. `tests/test_longhaul_long_run.py` does both at small sizes.
 
@@ -140,7 +140,10 @@ $PY tools/longhaul_benchmark.py run --track T1 --size 2000 --task <task> --arm m
   --agent "$AGENT" --timeout 900
 ```
 
-One real session is one run, so the cap counts runs, not model turns (a session is up to 60 turns, set in `agent.sh`). A stage for this is not declared here: its arms, seed, task list and cap are decided before the first session, as for every stage above.
+- Seeding is restart-safe, not resumable: `seed` writes under `<store>.partial` and renames it only when it finished and wrote its record, so a seeding that failed or was killed leaves no store that looks complete, and `seed` again removes the partial one and starts over. `run` refuses a store without its seed record and a store of another history seed. `seedcheck --seeded DIR` counts what each store under `DIR` holds, read from the product's own files, against the sessions the generator gives its group. `seed --product-timeout S` gives a product's own long step (Basic Memory's `reindex`) `S` seconds instead of 900.
+- Every run records `evidence`: for each fact the task needs, whether a sentence of its needle session that states the current value was in what the model was shown (tool results and the output of the hooks that hand it text, matched as `hookprobe` matches; the `native` arm's `CLAUDE.md` too), and `checkout` (the commit and whether the tree had changes); `run --go FILE` refuses to start off the commit `FILE` names or on a tree with changes. `report --pair-by instance` pairs a task at one size and history seed with itself (the default pairs by task id, as every earlier stage did); `--size` and `--arms` restrict the rows. `runlist` prints a stage's runs in a fixed shuffle for `xargs`.
+
+One real session is one run, so the cap counts runs, not model turns (a session is up to 60 turns, set in `agent.sh`). The stage that uses this is [stage T9](#stage-t9-real-agents-on-long-sessions-memoryking-at-the-commit-against-060-as-released-and-four-other-arms).
 
 ## Stages and real-session counts
 
@@ -527,6 +530,183 @@ T8-1. **The comparison tool could not be restarted and kept no cap.** It announc
 **Record of this stage:** [2026-12-05-t8-8ab620e.md](results/2026-12-05-t8-8ab620e.md).
 
 **Addendum, 2026-12-05, written after the result was known (not part of the declaration above, which is unchanged).** The declared consequence of "no difference shown" was that the section stays on. The owner decided otherwise, toward caution, after seeing the result: **the section of dates and counts is off by default.** A text briefing carries it only when the request asks (`dates_and_counts: "on"` on `brief`; it is not in the MCP tool schemas, and the measuring tools `tools/dates_coverage.py`, `tools/dates_reader_comparison.py` and `tools/dates_timing.py` ask for it). The reasons: on the 110 development questions it was built on it helped no question (0 helped, 2 harmed, p = 0.5, "no difference shown"); the comparison did not give the section's room back to the evidence, so it was if anything generous to the section; and text that shows no benefit should not take up to 1,200 characters of every matching briefing. **A descriptive split by kind, computed afterwards from the result file and the contexts and not a declared analysis:** dates sections, 71 questions, 65 right with the section and 65 without, none changed; counts sections, 39 questions, 29 right with the section and 31 without, and both questions that changed are counts sections. Two questions cannot show that counts sections harm, and this split is not a test.
+
+## Stage T9: real agents on long sessions, MemoryKing at the commit against 0.6.0 as released and four other arms
+
+**Declared before the first session of this stage and not changed after any result is seen.** The go-ahead file (`/tmp/mk-t9/GO-T9`, below) names the commit that holds this section; that commit is the product under test for the `memoryking` arm and the harness for every arm, and `run --go` refuses to start a session from any other commit or from a tree with changes. This section was written on 2026-12-06, before any session of the stage; the owner approved the model calls for this work in advance, the ceiling below was reported to the owner before the first session, and no session runs before the go-ahead file is written, and nothing in it changes after the first session, except that the record of the stage is named at its end when the run has finished.
+
+**Why this stage exists.** Roadmap item P11-3. Every published result with real agents used the benchmark's short sessions (about 400 characters, one record on any hook), which is not what an installed MemoryKing holds since 0.5.0: its save hooks keep a session in parts of about 2,048 characters. The long-history figures for long sessions are offline, with a scripted reader ([P10-2](results/2026-12-05-offline-parts-p10-2-15cddaf.md), [P10-6](results/2026-12-06-offline-parts-apart-p10-6-c25e463.md)). This stage asks, with a real agent: **when every earlier session is long, does the session that needs a fact from them still use it, in MemoryKing and in four other arms, at 200 and 2,000 sessions?** Beside it, MemoryKing 0.6.0 as released asks the within-product question of the one product change since that release that acts on these stores (P10-6).
+
+### What was done before this declaration, and what was not
+
+- The three history seeds of the stage were generated and **seeded offline into every arm** (no model, no agent), so that the declaration could say what seeding each product takes and whether it can be done at all at each size. For each store only its seeding time, its size on disk and its count of sessions (`seedcheck`) were read.
+- The plan was **rehearsed with the stub agent in `oracle` mode** on these stores, with a ledger of its own (`/tmp/mk-t9/rehearsal/`): all 288 runs of `memoryking`, `memoryking_060`, `mcp_memory` and `notes` at both sizes, four at a time, interrupted after 418 seconds and resumed with the same command (the two runs the interruption left announced and never ended were refused as lost, run again as repetition 2 from the reserve, and the report paired them in their instances), then the same list again (every run skipped as finished), and a run refused at the cap; then the 36 runs of `mcp_memory_service` at 200. Every run passed, no run directory or product process was left, and `report --pair-by instance` paired 72 instances (24 for an arm with fewer runs). The rehearsal found one harness fault, fixed (T9-9). That stub writes the right values without reading memory, so the rehearsal checks the pipeline and says nothing about any arm. **`basic_memory`'s 36 runs at 200 were rehearsed when its stores were seeded (all passed, nothing on standard error, no directory left; 57 seconds), and that rehearsal must pass before the real run starts** (command below). The stub that reads memory (`reader`) was run on **development seeds only**.
+- **Nothing measured what an arm would show or find on seeds 41 to 43**: no `hookprobe`, `preflight.py` or `reader` stub on them, no look at a needle's carry. The rehearsal's results are in their own directory and are not part of the stage.
+
+### What runs
+
+- **Track T1, needle at scale, all 12 tasks** (one or two facts, a decision, constraint, interface detail or preference, stated by the user or confirmed by the assistant, among the history; the hidden check passes only if the code uses every needle's value; a guess without history passes a two-fact task with probability at most 1/8). T1 is the track whose question is the one long sessions change: whether the needle is still found when every session around it is long. Tracks T2 to T4 ask other questions and are not run.
+- **Long sessions, N = 70** (`--long-sessions 70`): every session of the generated history is longer by about 70 exchanges of plain work, about 14,000 characters (7 to 8 parts on MemoryKing's hooks); the needle's sentences are unchanged and the added exchanges hold no fact.
+- **Sizes: 200 sessions** (two groups of 6 tasks, each its own history) **and 2,000 sessions** (one group of 12). **Seeding limit at 2,000: 4 hours of wall clock per store** on this host, from the start of the store's seeding; a seeding is stopped at the limit and not retried. For MCP Memory Service the attempt that decides is the one stated under *Not seeded, and why* (the three seeds at once, at normal priority, with nothing else running). At 200 there is no limit: every store is seeded to the end. **Every arm is run at 200. An arm is run at 2,000 only if all three of its 2,000-session stores finished within the limit and pass `seedcheck`** when the go-ahead is given; otherwise it "could not be seeded at this size within the limit", with the time it was given and how far it got, has no runs and no pairs at 2,000, and is never counted as a loss. Which arms that leaves at 2,000 is a fact about seeding, fixed before any session and written into the go-ahead (below); it is not chosen after seeing a result.
+- **History seeds 41, 42 and 43**, new: development seeds 1 to 5, seeds 32 and 33 (P10-6) and the measured seeds 11, 12 and 15 to 21 are not used. A seed is a different history and different task instances (values, distractors, who states each needle).
+- **One repetition. A pair is an instance: one task at one size and one history seed**, which has its own history and its own seeded store in every arm. 12 tasks x 3 seeds = **36 pairs per size, 72 over both sizes** for a comparison of two arms run at both sizes, 36 for one with an arm run at 200 only.
+- **Six arms at 200** (12 x 3 x 6 = 216 sessions) **and the arms seeded at 2,000** (36 sessions each). **Fixed by the seeding, before any session: every arm but Basic Memory is run at 2,000** (below), so **396 runs**: 216 at 200 and 180 at 2,000.
+
+| Arm | Version | What it is given (seeding label) | Told in the prompt |
+| --- | --- | --- | --- |
+| `memoryking` | the commit of the go-ahead | **as captured**: each seeded session written as a Claude Code transcript and stored by the product's own session-end hook (`host_hooks.save`) through the daemon, under the session's project and agent credential, on a clock moved to the session's date: the conversation in parts of about 2,048 characters and the user's turns as a record of their own; a session the hook leaves `remaining` is continued as the worker a real session end starts would. The agent gets what `memoryking setup claude-code` installs: session hooks, the prompt-time recall hook and the lean MCP bridge, keyword search (as in every agent stage) | nothing |
+| `memoryking_060` | **0.6.0 as released** (PyPI wheel SHA-256 `2d9f2786b6386d92b668bd7d1255d712701826df8910c444e9addb84671b15c6`, dependencies by hash from the release's own `requirements-core.lock`, `locks/memoryking-0.6.0.lock`; `install_systems.py memoryking-0.6.0`) | **as captured**, exactly as `memoryking` but by 0.6.0's own code: the harness's adapter runs in a worker under the release's interpreter, which refuses to go on unless it imports 0.6.0 from its own virtualenv, so the hook that seeds, the store, the daemon the agent talks to, and the hooks and bridge the host runs (their commands name that interpreter) are 0.6.0's. The only product change between 0.6.0 and the commit that acts on a Claude Code session's store is P10-6 (a part of one session is no longer folded into a part of another in a structured briefing, the form the prompt hook asks for); the other product changes since 0.6.0 add the Grok Build host and its hook check (P11-1) | nothing |
+| `mcp_memory` | Knowledge Graph Memory server 2.2.1 | **written in full**: one entity per session, every turn an observation cut to 1,500 characters, relations to project, user and agent, the start time as the first observation, written with its own `create_entities` and `create_relations` (in lists of 50 sessions; the file is the same as one call per session, tested); the README's suggested prompt as `CLAUDE.md` | nothing |
+| `basic_memory` | Basic Memory 1.0.0 | **written in full**: one note per session through `bm_write` in a folder per project, one observation line per turn cut to 1,500 characters, then its documented `basic-memory reindex` (full-text and FastEmbed vectors) with the time it needs (`--product-timeout`, below); its Claude Code plugin hooks and MCP server | nothing |
+| `mcp_memory_service` | MCP Memory Service 13.0.0 | **written in full** with its own `memory_store_session` (tags `project:` and `user:`, agent id, session id; the product cuts each session into chunks and embeds them), creation times shifted so that the sessions keep their spacing and the last is an hour old (rule S2-1); its Claude Code plugin (hooks over its local HTTP server) | nothing |
+| `notes` | a file | `NOTES.md` by the fixed extractive rule (user and assistant turns cut to 300 characters, newest sessions kept within 30,000 characters). With long sessions one session takes about 15,000 characters (the median on a development seed), so the file holds the newest two sessions of the project: that is what a bounded notes file does with long sessions, and the reason the arm is here | `You can keep notes for later sessions in NOTES.md in this directory.` |
+
+**Labels.** As in stage S2: `memoryking` and `memoryking_060` are seeded **as captured** (what a real session gives the product), the three other products **written in full** (every session written through the product's own write tool, which is generous to them: a real session of theirs would store less; Basic Memory and MCP Memory Service are lived-track products under [amendment 7](#protocol-amendments-after-the-pilot) and are seeded with `--allow-unfaithful-seeding`, labelled "explicit-save upper bound" by `report`), and `notes` by the documented construction. A comparison of MemoryKing with a product written in full mixes the product with how much it was given; the record says so beside every such figure.
+
+**Not run, and why.** `off`: an agent without history passed none of 36 T1 runs in stage S1, the hidden checks are audited to fail every default and the generator makes a guess pass a two-fact task at most one time in eight; the stage spends its sessions on arms with memory, and the evidence of each run (below) says whether a pass came with the facts shown. `log` and `native` are not in the roadmap's list. `claude_mem`, `mem0` and `graphiti` need a model of their own to seed or to serve, which this stage does not pay for.
+
+### Seeding, measured before the declaration
+
+Every store was seeded offline on this host, one seeding per arm at a time, up to four arms at once, with no model. Seconds are the seed record's (the product's own work and the harness's calls); size is the store on disk; the count is `seedcheck`'s, read from the product's own files: sessions found against the sessions the generator gives the group (for MemoryKing, sessions with save-hook parts and records of the user's turns; for MCP Memory Service, distinct session tags among live memories with every chunk present).
+
+Seconds are one per store: the two groups at 200 (`g0 + g1`) for seeds 41 / 42 / 43. The host had four cores and was heavily loaded throughout (load average 8 to 27: up to six seedings at once, the rehearsal and the project's tests), so the seconds are inflated and are indications only. Model calls: zero for every arm.
+
+| Arm | Size | Seconds, seeds 41 / 42 / 43 | Store MB | Stores ok (`seedcheck`) |
+| --- | ---: | --- | ---: | ---: |
+| `memoryking` | 200 | 80 + 95 / 85 + 82 / 57 + 51 | 23.2 to 23.3 | 6 of 6 |
+| `memoryking` | 2,000 | 828 / 599 / 513 | 217.6 to 217.9 | 3 of 3 |
+| `memoryking_060` | 200 | 47 + 44 / 101 + 100 / 104 + 107 | 23.2 to 23.3 | 6 of 6 |
+| `memoryking_060` | 2,000 | 595 / 1,024 / 1,016 | 217.7 to 217.9 | 3 of 3 |
+| `mcp_memory` | 200 | 1 + 1 / 1 + 1 / 1 + 1 | 5.6 to 5.8 | 6 of 6 |
+| `mcp_memory` | 2,000 | 42 / 39 / 40 | 57.6 to 57.8 | 3 of 3 |
+| `basic_memory` | 200 | 14,259 + 8,167 / 17,584 + 6,607 / 17,686 + 6,487 | 397 to 404 | 6 of 6 |
+| `basic_memory` | 2,000 | not started (below) | | 0 |
+| `mcp_memory_service` | 200 | 459 + 406 / 768 + 891 / 1,013 + 821 | 53.0 to 56.5 | 6 of 6 |
+| `mcp_memory_service` | 2,000 | 12,892 / 12,943 / 12,950 (the attempt that decides, below) | 610 to 612 | 3 of 3 |
+| `notes` | 200 | 0 + 0 / 0 + 0 / 0 + 0 | 6.0 to 6.1 | 6 of 6 |
+| `notes` | 2,000 | 0 / 0 / 0 | 61.3 to 61.4 | 3 of 3 |
+
+Every count is exact: 200 or 2,000 sessions found; MemoryKing's stores hold every session's save-hook parts (about 1,900 parts at 200, 19,000 at 2,000) and one record of the user's turns per session; MCP Memory Service's stores hold every session; the product itself refused some chunks as duplicates in up to 2 sessions of a 200-session store and in 79 to 98 sessions of a 2,000-session store (its seed record says how many; fault T5-5), and `seedcheck` allows exactly those.
+
+**Not seeded, and why.**
+
+- **Basic Memory at 2,000 sessions: not attempted.** At 200 its documented `reindex` embeds about 460 chunks a note in two batches of 35 to 100 seconds each on this host, and a 200-session store took **1.8 to 4.9 hours** (6,487 to 17,686 s; writing the 200 notes 14 to 30 minutes of it, the reindex the rest). Those times were measured on a heavily loaded host (above), so they overstate what a quiet host needs; but 2,000 notes are ten times the writing and the embedding, which even at a fraction of the measured time is many times the 4-hour limit. Basic Memory therefore "could not be seeded at this size within the limit" and is left out at 2,000; its comparisons use the 36 pairs at 200.
+- **MCP Memory Service at 2,000: a first attempt was stopped unfinished, because it had not been given a fair machine.** It ran beside the Basic Memory seedings and the rehearsal, on the loaded host, and from 22:20 UTC at the lowest CPU priority so that the 200-session stores came first: seed 41 had reached 1,674 of 2,000 sessions after 3 hours 39 minutes, seed 42 971 after 1 hour 52 minutes, and seed 43 had not started, when it was stopped. Nothing of it is kept or used. **The attempt that decides**, fixed before it started: once every 200-session store is seeded, Basic Memory's rehearsal has passed and nothing else is seeding or running, seeds 41, 42 and 43 are seeded **at once, at normal priority, with nothing else running, each once, each under the 4-hour limit**. If all three finish and pass `seedcheck`, MCP Memory Service runs at 2,000; otherwise it "could not be seeded at this size within the limit", with each seed's time and the sessions it reached, and is left out at 2,000. **Outcome: all three finished within the limit** (3 hours 35 to 36 minutes each, 2,000 of 2,000 sessions, `seedcheck` ok), on 7 December from 03:08 UTC with nothing else running; **MCP Memory Service runs at 2,000.**
+
+### Agent, limits and isolation
+
+Those of every earlier agent stage: `benchmarks/longhaul/agent.sh` (Claude Code CLI headless, model `sonnet`, at most 60 turns, `acceptEdits`, the same allowed tools in every arm plus the arm's own), a fresh `HOME` and a scrubbed environment, a working directory named after the task's project holding only the repository and the arm's own files, `--strict-mcp-config`, auto-memory off, the scope sentence first in the prompt. **Timeout 900 seconds a session** (a timeout is a result, class `other`). **Up to four runs at a time**, in the **fixed shuffle `t9-20261206`** of the plan's runs (`runlist`, below; the list's SHA-256 for each possible set of arms at 2,000 is in the table under *The ceiling*). No probe sessions: the **first wave**, the first 12 runs of the list, are measured runs, kept, and read for harness faults only, never for who passed: the init event shows the arm's own tool servers and no others, all connected; the two MemoryKing arms' streams have their `SessionStart` and `UserPromptSubmit` hook events and their stores gained the session's records; the plugin hooks of Basic Memory and MCP Memory Service fired; no run ended before its first event. The rest starts after that.
+
+### The ceiling and the ledger
+
+**At most the plan's runs and a reserve of 5% of them, rounded up**, fixed by the arms seeded at 2,000 before any session:
+
+| Arms run at 2,000 | `--skip` | Runs | Reserve | Ceiling (`--call-cap`) | SHA-256 of the list |
+| --- | --- | ---: | ---: | ---: | --- |
+| all six | (none) | 432 | 22 | 454 | `05d4aea9ae24626ebd06ff55f526c59d1cd232b456c6737b2dd14625a7be32bd` |
+| **five: Basic Memory left out (the stage's set, fixed by the seeding)** | `basic_memory@2000` | 396 | 20 | **416** | `78c9479d5ed97f8bc224f235a2769e65cfbb52a16a323f1676680c1138414b24` |
+| four: Basic Memory and MCP Memory Service left out | `basic_memory@2000,mcp_memory_service@2000` | 360 | 18 | **378** | `fc80154f869281a69df71f905bb8e46dac6f95df0ccfeb892af9b47a893d8149` |
+
+The reserve is used only to run once more a run that was lost or excluded for a harness fault, as repetition 2 of its instance. Every run is announced in the ledger (`/tmp/mk-t9/ledger.jsonl`) before its session starts and ended in it after; `--call-cap $CAP` refuses any run once the ledger holds that many starts, under a lock, so four parallel runs cannot pass it; a finished run is skipped when the same list is started again; **a run announced and never ended is lost: it is never started again unseen** (a session may have run and been paid for), it counts against the cap, and it is listed. No run is repeated to get a pass, and none is repeated at all except a lost run or a run excluded for a harness fault, each once, from the reserve, listed with its reason. A session refused for the host's usage limit is a harness fault of that kind (no session took place): it is waited out (up to two hours) and run again as repetition 2.
+
+**Exclusions, decided without looking at pass or fail.** Only the harness faults of the [general rules](#analysis-fixed-before-any-real-run) exclude a run: the product failed to start or its store does not match the generator; the agent command did not start or ended before its first event (credentials, network, a changed CLI flag, the usage limit); the host refused the configuration; in either MemoryKing arm the stream has no `SessionStart` hook event (`harness_notes`). A timeout, a wrong value, a run that did not look in memory and a product's own error during the session are results, never exclusions. An excluded run is listed in the exclude file with its reason (`report --exclude`) and run once more as repetition 2; an instance takes the outcome of the repetition that is not excluded. **A lost or excluded run whose repetition 2 is also lost or excluded** has no outcome: that instance leaves the pairs that contain that arm (and only those), is listed, and the number of pairs is said beside each comparison. If more than 5% of the instances of any primary comparison (4 of 72, 2 of 36) have no outcome, the record says that comparison is weakened by it. The reserve is never used for anything else; if it runs out, a further fault leaves its instance without an outcome.
+
+### Commands
+
+**The measured run starts only when no seeding is running** (a quiet machine: `pgrep -f 'longhaul_benchmark.py seed'` prints nothing) **and after Basic Memory's rehearsal with the stub agent has passed** (36 runs, every one passed, nothing on its standard error, `/tmp/mk-t9/w` empty after it):
+
+```sh
+PY=$PWD/.venv/bin/python
+STUB="$PY $PWD/benchmarks/longhaul/stub_agent.py {workdir} {prompt_file} --mode oracle --mcp-config {mcp_config} --settings {settings}"
+$PY tools/longhaul_benchmark.py runlist --track T1 --sizes 200,2000 --seeds 41,42,43 \
+  --arms memoryking,memoryking_060,mcp_memory,basic_memory,mcp_memory_service,notes \
+  --long-sessions 70 --shuffle t9-20261206 --seeded-root /tmp/mk-t9/seeded --skip basic_memory@2000 \
+  | grep -e '--arm basic_memory ' | AGENT="$STUB" xargs -P 4 -L 1 sh -c 'exec "$0" tools/longhaul_benchmark.py run "$@" \
+  --long-sessions 70 --results /tmp/mk-t9/rehearsal/results --work /tmp/mk-t9/w \
+  --ledger /tmp/mk-t9/rehearsal/ledger.jsonl --call-cap 454 --timeout 900 --agent "$AGENT"' "$PY" \
+  > /tmp/mk-t9/rehearsal/driver-bm.out 2> /tmp/mk-t9/rehearsal/driver-bm.err
+grep -c '"passed": true' /tmp/mk-t9/rehearsal/driver-bm.out   # 36
+```
+
+Then, from a clean checkout of the go-ahead commit, with the project's Python, after the clean-checkout job (`tools/local_ci.py`) has passed at that commit on the quiet machine:
+
+```sh
+PY=$PWD/.venv/bin/python
+T9=/tmp/mk-t9
+export AGENT="$PWD/benchmarks/longhaul/agent.sh {workdir} {prompt_file} {mcp_config} {settings} {allowed_tools}"
+
+# 0. The released 0.6.0 environment and the products (once; no model call), the stores, the list.
+$PY benchmarks/longhaul/tools/install_systems.py memoryking-0.6.0
+for s in 41 42 43; do $PY tools/longhaul_benchmark.py seedcheck --seeded $T9/seeded/s$s; done   # exit 0 for each seed
+for s in 41 42 43; do for a in memoryking memoryking_060 mcp_memory basic_memory mcp_memory_service notes; do
+  for g in T1-200-g0 T1-200-g1 T1-2000-g0; do [ -f $T9/seeded/s$s/$a/$g/seed-report.json ] || echo "no store s$s $a $g"; done; done; done   # prints only basic_memory T1-2000-g0, s41 to s43
+SKIP=basic_memory@2000          # the stage's set; every other 2,000 store must be ok
+export CAP=416                  # the ceiling of the stage's set (table above)
+for s in 41 42 43; do for z in 200 2000; do    # every instance: null fails, oracle passes
+  $PY tools/longhaul_benchmark.py validate --track T1 --size $z --seed $s --long-sessions 70; done; done
+$PY tools/longhaul_benchmark.py runlist --track T1 --sizes 200,2000 --seeds 41,42,43 \
+  --arms memoryking,memoryking_060,mcp_memory,basic_memory,mcp_memory_service,notes \
+  --long-sessions 70 --shuffle t9-20261206 --seeded-root $T9/seeded --skip $SKIP > $T9/runs.txt
+wc -l < $T9/runs.txt; sha256sum $T9/runs.txt   # the runs and SHA-256 of the table above
+echo "$SKIP $CAP" > $T9/ARMS-T9  # what was fixed before any session
+git rev-parse HEAD > $T9/GO-T9  # the go-ahead: the commit that holds this section, clean tree
+
+# 1. One function runs a list of runs, four at a time; the same command resumes after any stop.
+t9() { xargs -P 4 -L 1 sh -c 'exec "$0" tools/longhaul_benchmark.py run "$@" --long-sessions 70 \
+  --results /tmp/mk-t9/results --work /tmp/mk-t9/w --ledger /tmp/mk-t9/ledger.jsonl \
+  --call-cap $CAP --go /tmp/mk-t9/GO-T9 --timeout 900 --agent "$AGENT"' "$PY" \
+  >> $T9/driver.out 2>> $T9/driver.err; }
+
+head -n 12 $T9/runs.txt | t9   # 2. the first wave; read it for harness faults (above)
+t9 < $T9/runs.txt              # 3. the rest (finished runs are skipped); the same line resumes
+
+# 4. Ledger state: starts, ends, and runs started without an end (lost).
+python3 -c "import json;e=[json.loads(l) for l in open('/tmp/mk-t9/ledger.jsonl')];s={x['run'] for x in e if x['ev']=='run_start'};d={x['run'] for x in e if x['ev']=='run_end'};print(len(s),len(d),sorted(s-d))"
+
+# 5. A lost or excluded run, once, from the reserve: its line of the list with --rep 2. A lost
+#    run's leftover directory under $T9/w makes `run` refuse it ("a lost run"): look at it
+#    (bench/agent.stdout says whether a session ran), then remove it. For example:
+grep -e "--size 200 --seed 43 --task t1-rate-limit --arm memoryking_060 " $T9/runs.txt \
+  | sed 's/--rep 1 /--rep 2 /' | t9
+```
+
+Each run copies its store, up to about 0.6 GB (Basic Memory about 0.4 GB at 200, MemoryKing 218 MB at 2,000, MCP Memory Service about 0.61 GB at 2,000), under `/tmp/mk-t9/w` (removed after the run); keep at least 5 GB free (9.7 GB were free when this was written; the stage's files take 6.6 GB). The work directory must stay `/tmp/mk-t9/w`: a MemoryKing socket path is limited to 100 bytes, and the longest is 94 there. Stores, results, raw streams, ledger and logs stay under `/tmp/mk-t9/` and are never committed; the record is the only thing committed.
+
+### Analysis, fixed in advance
+
+1. **Pass counts** per arm, overall and at each size, with Wilson 95% intervals (they treat runs as independent), failure classes, and by who stated the needle.
+2. **Primary: `memoryking` against each of `mcp_memory`, `basic_memory`, `mcp_memory_service` and `notes`, paired by instance over the sizes at which both arms ran (72 pairs, or 36 with an arm run at 200 only: Basic Memory), exact two-sided sign test on the instances where the two arms differ (ties dropped), Holm over these four comparisons.** `report --pair-by instance --arms memoryking,mcp_memory,basic_memory,mcp_memory_service,notes`. A comparison counts as established only if it passes after the correction; its uncorrected p is shown too.
+3. **Secondary, the same four comparisons at each size** (36 pairs each), Holm over the comparisons that exist at that size (four at 200; at 2,000 those of the arms run there) (`--size 200`, `--size 2000`).
+4. **Secondary, `memoryking` against `memoryking_060`**, paired by instance over both sizes (72 pairs), one exact two-sided sign test, its own family (no correction), and at each size descriptively (`--arms memoryking,memoryking_060`).
+5. **Evidence beside correctness**, per arm and size: the runs in which every fact the task needs was in what the model was shown (`evidence.all_shown`), and the failed runs split into **shown, not used** (every fact shown), **partly shown** and **never shown**; a pass with no fact shown is listed. For `memoryking` against `memoryking_060`, the instances in which the facts were shown in one arm and not the other, in each direction. Evidence is descriptive and is not tested.
+6. **Descriptive, not tested:** input tokens (uncached plus cache read plus cache write), output tokens, agent seconds and characters of memory in the context, per arm and size (medians and the median paired difference against `memoryking`); runs with a denied command; the CLI's computed cost (not a bill); seeding seconds and store size per arm, size and seed (the table above).
+7. **Nothing else is tested** and no comparison is added after seeing data; anything else in the record is labelled exploratory.
+8. **A product not seeded at a size** (above) has no runs and no pairs at that size: it is reported as "could not be seeded at this size", never as a loss, and its comparisons use the pairs that exist (36 instead of 72), said beside them. A comparison over 36 pairs is the weaker one (power below).
+
+**What the design can and cannot show.** One agent, one model, one repetition, synthetic histories and 12 task families. **Wins against none that the sign test needs** (exact, two-sided, ties dropped; "Holm" is the strictest step of four, p below 0.0125):
+
+| Losses | 0 | 1 | 2 | 3 | 4 | 5 | 6 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| wins for p < 0.05 | 6 | 8 | 10 | 12 | 13 | 15 | 17 |
+| wins for p < 0.0125 (Holm, first step) | 8 | 10 | 13 | 15 | 16 | 18 | 20 |
+
+In pass rates, with 72 pairs and the two arms' outcomes independent within an instance, the primary test detects a difference of 30 points (80% against 50%, or 60% against 30%) about 85% of the time after the correction, 20 points (80% against 60%) about half the time and 10 points (80% against 70%) less than one time in ten; at one size (36 pairs) a 30-point difference is detected about 40% of the time. **So only large differences can show, a difference of 10 to 20 points will usually not, and a result that does not pass is "not distinguishable", not a tie.** The 0.6.0 comparison is weaker still: offline, P10-6 raised the prompt hook's carry of needles from 68 to 79 of 120 at 2,000 long sessions and from 88 to 110 at 200 (development seeds), and a gain in carry of that size gives few instances in which the two arms' outcomes differ; a "not distinguishable" there is expected and is not evidence that the change does nothing. Each task is one session on one fixture with one hidden check; a pass is not real-task quality. The three products written in full were given more than a real session would give them; `notes` was given what its rule keeps. Nothing here is a ranking of products.
+
+### Expected duration
+
+The harness's own work around a session, measured in the rehearsal (oracle stub, four at a time, on a host loaded by the seedings, load average 20 to 27 on four cores): a median of 1 to 2 seconds a run for `mcp_memory` and `notes`, 8 (200) and 22 (2,000) for `memoryking`, 8 and 18 for `memoryking_060` (longest 76 s), and about 9 seconds for `mcp_memory_service` at 200 (24 runs in 56 s); the 288 runs of the first four arms took 25 minutes with the interruption. A real session adds the agent's own time: 5 to 45 seconds a session in the earlier T1 stages with short sessions, longer here with more memory in the context; the limit is 900. With one to two and a half minutes a run, four at a time, the 396 runs of the plan take **about 2 to 4 hours of wall clock**, plus the reading of the first wave and any wait for the host's usage limit (up to two hours each time). The real run should start on a quiet host: seeding and the rehearsal ran under heavy load, and a loaded host makes the products' own steps (Basic Memory's and MCP Memory Service's embedding) slower in the session as well.
+
+### Harness changes made for this stage (T9-1 to T9-9; `tests/test_longhaul_t9.py`)
+
+T9-1. **Run names carry the history seed** for long-session runs (`<track>-<size>-L<N>-s<seed>-...`), so the runs of three seeds share one ledger, one cap and one results directory; `run` refuses a store of another seed.
+T9-2. **Seeding cannot leave a store that looks complete**: `seed` writes `<store>.partial` and renames it when it finished; `seed` again starts over; `run` refuses a store without its seed record. (Seeding MemoryKing at 2,000 long sessions had failed twice under machine load with `release_expired` in an earlier offline measure, and a failed seeding had left a directory.)
+T9-3. **A product's own long step gets the time it needs**: `seed --product-timeout` (Basic Memory's `reindex` stopped at the harness's 900 s at 200 long sessions in an earlier offline measure); the seed record states the limit and the write and reindex seconds.
+T9-4. **The Knowledge Graph Memory server is written in lists of 50 sessions** (the server rewrites its whole file on every call, so one call per session grew as the square of the history); the file is byte for byte the same.
+T9-5. **A session the MemoryKing hook leaves `remaining` is continued** while seeding, as a real installation's worker continues it, so a loaded machine cannot leave a long session half stored.
+T9-6. **Evidence and commit in every run**: `evidence` (each needed fact shown or not, from the stream), `checkout` (commit, changes) and `run --go`.
+T9-7. **Reporting by instance** (`report --pair-by instance`, `--size`, `--arms`), **`seedcheck`** and **`runlist`**.
+T9-8. **`memoryking_060`**, 0.6.0 as released as an agent arm (`systems/memoryking_060.py`, the worker's kind `agent`, `locks/memoryking-0.6.0.lock`, `install_systems.py memoryking-0.6.0`).
+T9-9. **Found in the rehearsal: a resume refused a run that had finished.** A run stopped after its end was in the ledger but before its work directory was removed made the resume answer "already exists". A run the ledger shows ended is now skipped before that check (its leftover directory is removed; its result and raw stream are kept), and a leftover directory of a run announced and never ended is refused as a lost run. [`test_a_finished_run_whose_directory_was_left_is_skipped_and_the_directory_removed`]
 
 ## Analysis, fixed before any real run
 

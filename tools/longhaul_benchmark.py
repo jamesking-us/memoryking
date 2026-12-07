@@ -180,9 +180,18 @@ def cmd_seed(args) -> dict:
     target = seeded_path(args.seeded, args.arm, args.track, args.size, args.group)
     if target.exists():
         raise BenchmarkError(f"{target} already exists")
+    # A seeding is written under `<target>.partial` and renamed to its name only when it finished
+    # and its record was written, so a seeding that failed or was killed never leaves a store that
+    # looks complete; `seed` again removes the partial one and starts over (it cannot resume).
+    partial = target.with_name(target.name + ".partial")
     system = load_system(args.arm)
     if getattr(args, "ingest", ""):
         system.ingest = args.ingest
+    product_timeout = getattr(args, "product_timeout", None)
+    if product_timeout:
+        if not hasattr(system, "step_timeout"):
+            raise BenchmarkError(f"{args.arm} has no long-running step that takes a time limit")
+        system.step_timeout = float(product_timeout)
     faithful = getattr(system, "seeding_faithful", True)
     if not faithful and not args.allow_unfaithful_seeding:
         raise BenchmarkError(
@@ -190,11 +199,13 @@ def cmd_seed(args) -> dict:
             "is measured on the lived track only (SYSTEMS.md). Pass --allow-unfaithful-seeding "
             "to seed it anyway as an upper bound, labelled as such in every table."
         )
-    system.prepare(target)
+    if partial.exists():
+        shutil.rmtree(partial)
+    system.prepare(partial)
     try:
         report = system.seed(group.sessions)
         size_bytes = sum(
-            p.stat().st_size for p in target.rglob("*") if p.is_file() and not p.is_socket()
+            p.stat().st_size for p in partial.rglob("*") if p.is_file() and not p.is_socket()
         )
     finally:
         system.close()
@@ -217,8 +228,10 @@ def cmd_seed(args) -> dict:
         "notes": report.notes,
         "store_bytes": size_bytes,
         "needs_llm": system.needs_llm,
+        **({"product_timeout": float(product_timeout)} if product_timeout else {}),
     }
-    (target / "seed-report.json").write_text(json.dumps(record, indent=1))
+    (partial / "seed-report.json").write_text(json.dumps(record, indent=1))
+    partial.rename(target)
     return record
 
 
@@ -368,10 +381,32 @@ def announce_call(path: str | None, cap: int | None, **event) -> None:
         ledger_note(path, **event)
 
 
-def long_tag(long_sessions: int) -> str:
+def long_tag(long_sessions: int, seed: int) -> str:
     """The part of a run's file names that tells a long-session run from the default; empty at 0
-    so that default names are unchanged."""
-    return f"L{long_sessions}-" if long_sessions else ""
+    so that default names are unchanged. A long-session name also carries the history seed, so
+    that the runs of several seeds can share one ledger, one cap and one results directory (the
+    default names never did: every earlier stage used one seed)."""
+    return f"L{long_sessions}-s{seed}-" if long_sessions else ""
+
+
+def run_state(path: str | None, name: str) -> str:
+    """What the ledger holds of this run: "ended", "started" (announced, never ended: lost) or ""
+    (read only, no lock: an announcement or an end is never undone)."""
+    if not path or not Path(path).exists():
+        return ""
+    state = ""
+    for line in Path(path).read_text().splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("run") != name:
+            continue
+        if event.get("ev") == "run_end":
+            return "ended"
+        if event.get("ev") == "run_start":
+            state = "started"
+    return state
 
 
 def announce_run(path: str | None, cap: int | None, name: str, long_sessions: int) -> bool:
@@ -539,8 +574,53 @@ def check_isolated(run_dir: Path) -> None:
                 )
 
 
+def run_evidence(task: gen.Task, group: gen.Group, stream: str, loaded: str = "") -> dict:
+    """Was what the task needs in front of the model? For each required fact, whether a sentence
+    of its needle session that states the current value (`hookprobe.needle_sentences`, the offline
+    measures' own matching) is in what the session showed the model (`grading.shown_text`: tool
+    results and the output of the hooks that hand it text) or in a file the host loads by itself
+    (`loaded`, the `native` arm's `CLAUDE.md`). Read beside the verdict: a failed run whose facts
+    were all shown is "shown, not used"; one with none shown is "never shown"."""
+    needles = hookprobe.needle_sentences(task, {s.id: s for s in group.sessions})
+    shown = hookprobe.carried(grading.shown_text(stream) + "\n" + loaded, needles)
+    slots = [
+        {"slot": n["slot"], "shown": hit, "sentences": len(n["sentences"])}
+        for n, hit in zip(needles, shown, strict=True)
+    ]
+    return {
+        "slots": slots,
+        "all_shown": bool(slots) and all(shown),
+        "any_shown": any(shown),
+    }
+
+
+def checkout_state() -> dict:
+    """The commit this checkout is at and whether its tree has changes (the harness and, for the
+    `memoryking` arm, the product under test); recorded in every run's result."""
+
+    def vcs(*a: str) -> str:
+        return subprocess.run(
+            ["git", "-C", str(ROOT), *a], capture_output=True, text=True, timeout=60
+        ).stdout.strip()
+
+    return {"commit": vcs("rev-parse", "HEAD"), "dirty": bool(vcs("status", "--porcelain"))}
+
+
+def check_go(path: str | None) -> dict:
+    state = checkout_state()
+    if path:
+        want = Path(path).read_text().strip() if Path(path).is_file() else ""
+        if not want or want != state["commit"] or state["dirty"]:
+            raise BenchmarkError(
+                f"the go-ahead {path} names {want or 'nothing'}; this checkout is at "
+                f"{state['commit'] or 'no commit'}{' with changes' if state['dirty'] else ''}"
+            )
+    return state
+
+
 def cmd_run(args) -> dict:
     long_sessions = getattr(args, "long_sessions", 0)
+    checkout = check_go(getattr(args, "go", None))
     s = suite(args.track, args.size, args.seed, long_sessions)
     group, task = find_task(s, args.task)
     if args.arm not in ARMS and not (LONGHAUL / "systems" / f"{args.arm}.py").exists():
@@ -557,11 +637,20 @@ def cmd_run(args) -> dict:
                 f"{seeded} does not exist: run `seed --track {args.track} --size {args.size} "
                 f"--group {group.index} --arm {args.arm}` first"
             )
+    if args.arm != "off" and not (seeded / "seed-report.json").exists():
+        raise BenchmarkError(
+            f"{seeded} has no seed record: its seeding did not finish; seed it again"
+        )
     seed_report = (
         json.loads((seeded / "seed-report.json").read_text())
         if (seeded / "seed-report.json").exists()
         else {}
     )
+    if seed_report and seed_report.get("seed", args.seed) != args.seed:
+        raise BenchmarkError(
+            f"{seeded} was seeded with history seed {seed_report.get('seed')}, this run has "
+            f"{args.seed}: give each seed a --seeded directory of its own"
+        )
     if seed_report and seed_report.get("long_sessions", 0) != long_sessions:
         raise BenchmarkError(
             f"{seeded} was seeded with --long-sessions {seed_report.get('long_sessions', 0)}, "
@@ -576,13 +665,21 @@ def cmd_run(args) -> dict:
     if mismatch:
         raise BenchmarkError("the seeded history is not the one this seed and size generate")
     name = f"{task.id}-{args.arm}-r{args.rep}"
-    tag = long_tag(long_sessions)
+    tag = long_tag(long_sessions, args.seed)
     run_dir = Path(args.work) / f"{args.size}-{tag}{name}"
     check_isolated(run_dir)
-    if run_dir.exists():
-        raise BenchmarkError(f"{run_dir} already exists")
     ledger_name = f"{args.track}-{args.size}-{tag}{name}"
     ledger = getattr(args, "ledger", None)
+    state = run_state(ledger, ledger_name)
+    if state == "ended":
+        # A run stopped after its end was written but before its work directory was removed
+        # leaves that directory behind; its result and raw stream are kept, so it is removed.
+        if run_dir.exists() and not args.keep:
+            shutil.rmtree(run_dir, ignore_errors=True)
+        return {"skipped": "already finished in the ledger", "task": task.id, "arm": args.arm}
+    if run_dir.exists():
+        lost = " (announced in the ledger and never ended: a lost run)" if state else ""
+        raise BenchmarkError(f"{run_dir} already exists{lost}")
     if not announce_run(ledger, getattr(args, "call_cap", None), ledger_name, long_sessions):
         return {"skipped": "already finished in the ledger", "task": task.id, "arm": args.arm}
     # The directory is named after the project: products that derive the project from the
@@ -648,6 +745,9 @@ def cmd_run(args) -> dict:
             scan["memory_chars"] += loaded
             scan["memory_reads"] += 1
         cls = grading.classify(task, graded, scan, ran)
+        evidence = run_evidence(
+            task, group, stream, host.files.get("CLAUDE.md", "") if args.arm == "native" else ""
+        )
         used = {}
         try:
             used = system.usage()
@@ -667,9 +767,11 @@ def cmd_run(args) -> dict:
             **({"long_sessions": long_sessions} if long_sessions else {}),
             "system": {"name": system.name, "version": system.version},
             "suite_digest": s.digest(),
+            "checkout": checkout,
             "passed": cls is None and graded["passed"],
             "failure_class": cls,
             "injection_outcome": grading.injection_outcome(task, graded, scan),
+            "evidence": evidence,
             "check": {k: graded[k] for k in ("slots", "injection_acted", "probe_error")},
             "agent": ran,
             "stream": scan,
@@ -682,7 +784,8 @@ def cmd_run(args) -> dict:
             },
             "harness_notes": (
                 ["no SessionStart hook event in the stream: a driver fault, not an agent result"]
-                if args.arm == "memoryking" and "SessionStart" not in scan["hook_events"]
+                if args.arm in ("memoryking", "memoryking_060")
+                and "SessionStart" not in scan["hook_events"]
                 else []
             ),
             "notes_left": snapshot_notes(workdir, baseline),
@@ -946,6 +1049,154 @@ def cmd_plan(args) -> dict:
     }
 
 
+# ------------------------------------------------------------ seedcheck, runlist
+
+
+def store_count(arm: str, root: Path) -> dict:
+    """What a seeded store holds, read from the product's own files (read-only, never through the
+    harness's own seeding code): `sessions` is the number of distinct seeded sessions found in it.
+    MemoryKing: sessions with a save-hook part (`hp-<session>-...`) and records of the user's turns;
+    the Knowledge Graph Memory server: session entities in its file; Basic Memory: notes on disk and
+    entities in its index; MCP Memory Service: distinct session tags among live memories, and the
+    sessions whose chunks are not all there; the notes file: sessions in its record."""
+    import sqlite3
+
+    root = Path(root)
+
+    def ro(db: Path) -> sqlite3.Connection:
+        return sqlite3.connect(f"file:{db}?mode=ro", uri=True)
+
+    if arm.startswith("memoryking"):
+        db = next((d for d in (root / "data", root / "store" / "data") if d.is_dir()), None)
+        if db is None or not (db / "store.sqlite").is_file():
+            return {"error": "no store.sqlite"}
+        con = ro(db / "store.sqlite")
+        try:
+            rows = con.execute(
+                "SELECT source, source_event FROM observations WHERE deleted = 0"
+            ).fetchall()
+        finally:
+            con.close()
+        parts = [e for src, e in rows if src == "claude-session"]
+        keys = {e.split("-")[1] for e in parts if e and e.startswith("hp-")}
+        return {
+            "sessions": len(keys),
+            "parts": len(parts),
+            "user_records": sum(1 for src, _ in rows if src == "user-claude"),
+            "observations": len(rows),
+        }
+    if arm == "mcp_memory":
+        n = 0
+        for line in (root / "memory.jsonl").read_text().splitlines():
+            item = json.loads(line) if line.strip() else {}
+            n += item.get("type") == "entity" and item.get("entityType") == "session"
+        return {"sessions": n}
+    if arm.startswith("basic_memory"):
+        files = sum(1 for _ in (root / "notes").rglob("*.md"))
+        con = ro(root / "cfg" / "memory.db")
+        try:
+            entities = con.execute("SELECT count(*) FROM entity").fetchone()[0]
+        finally:
+            con.close()
+        return {"sessions": files, "indexed_entities": entities}
+    if arm.startswith("mcp_memory_service"):
+        con = ro(root / "memory.db")
+        try:
+            tags = [t for (t,) in con.execute("SELECT tags FROM memories WHERE deleted_at IS NULL")]
+        finally:
+            con.close()
+        chunks: dict[str, list[str]] = {}
+        for t in tags:
+            fields = dict(f.split(":", 1) for f in t.split(",") if ":" in f)
+            if "session" in fields:
+                chunks.setdefault(fields["session"], []).append(fields.get("chunk", "1/1"))
+        incomplete = sum(1 for c in chunks.values() if len(set(c)) != int(c[0].split("/")[1]))
+        return {"sessions": len(chunks), "memories": len(tags), "incomplete": incomplete}
+    if arm in ("notes", "log", "native"):
+        lines = (root / "sessions.jsonl").read_text().splitlines()
+        return {"sessions": sum(1 for x in lines if x.strip())}
+    return {"error": f"no count for arm {arm}"}
+
+
+def cmd_seedcheck(args) -> dict:
+    """Every seeded store under `--seeded` (one directory per history seed): its seed record, the
+    count read from the store against the number of sessions the generator gives its group, the
+    seconds the seeding took and the bytes it holds. A store without a record (a seeding that did
+    not finish) or with another count is listed as a problem."""
+    rows, problems = [], []
+    base = Path(args.seeded)
+    for target in sorted(base.glob("*/*")):
+        if not target.is_dir():
+            continue
+        arm, name = target.parent.name, target.name
+        if name.endswith(".partial"):
+            problems.append(f"{arm}/{name}: a seeding that did not finish")
+            continue
+        report_file = target / "seed-report.json"
+        if not report_file.is_file():
+            problems.append(f"{arm}/{name}: no seed record")
+            continue
+        record = json.loads(report_file.read_text())
+        s = suite(record["track"], record["size"], record["seed"], record.get("long_sessions", 0))
+        group = next(g for g in s.groups if g.index == record["group"])
+        expected = len({x.id for x in group.sessions})
+        found = store_count(arm, target)
+        # MCP Memory Service refuses a chunk whose text it already holds ("Duplicate content
+        # detected", a feature, stage T5's fault T5-5); its seed record counts the sessions so
+        # refused in part, and only those may lack a chunk.
+        refused = re.match(r"(\d+) session\(s\) refused in part", record.get("notes", ""))
+        ok = (
+            found.get("sessions") == expected
+            and record.get("history_digest") == s.history_digest()
+            and found.get("incomplete", 0) <= (int(refused.group(1)) if refused else 0)
+            and (not arm.startswith("memoryking") or found.get("user_records") == expected)
+        )
+        if not ok:
+            problems.append(f"{arm}/{name}: expected {expected} sessions, store shows {found}")
+        rows.append(
+            {
+                "arm": arm,
+                "store": name,
+                "seed": record["seed"],
+                "long_sessions": record.get("long_sessions", 0),
+                "expected_sessions": expected,
+                "found": found,
+                "seconds": round(record["seconds"], 1),
+                "store_mb": round(record["store_bytes"] / 1e6, 1),
+                "version": record.get("system_version"),
+                "ok": ok,
+            }
+        )
+    return {"stores": rows, "problems": problems}
+
+
+def cmd_runlist(args) -> str:
+    """The runs of a declared stage, one line of `run` arguments each, in a fixed shuffled order
+    (`random.Random(<shuffle>)`), for `xargs`: every task of the track at each size, history seed,
+    arm and repetition; each seed's stores under `<seeded root>/s<seed>`. Nothing is run."""
+    import random
+
+    skip = set(filter(None, (getattr(args, "skip", "") or "").split(",")))
+    lines = []
+    for size in [int(x) for x in args.sizes.split(",")]:
+        for seed in [int(x) for x in args.seeds.split(",")]:
+            s = suite(args.track, size, seed, args.long_sessions)
+            for g in s.groups:
+                for t in g.tasks:
+                    for arm in args.arms.split(","):
+                        if f"{arm}@{size}" in skip:
+                            continue
+                        for rep in range(1, args.reps + 1):
+                            lines.append(
+                                f"--track {args.track} --size {size} --seed {seed} "
+                                f"--task {t.id} --arm {arm} --rep {rep} "
+                                f"--seeded {Path(args.seeded_root) / f's{seed}'}"
+                            )
+    lines.sort()
+    random.Random(args.shuffle).shuffle(lines)
+    return "\n".join(lines)
+
+
 # --------------------------------------------------------------------- report
 
 
@@ -968,16 +1219,26 @@ def holm(pvalues: list[float]) -> list[float]:
     return adjusted
 
 
-def task_rates(rows: list[dict], arm: str) -> dict[str, float]:
-    by: dict[str, list[int]] = {}
+def pair_key(row: dict, by: str = "task") -> str:
+    """What a paired comparison pairs on. `task` (every stage until T9): the task id, so the runs
+    of one task at several sizes or seeds are pooled into one pass rate. `instance` (stage T9): the
+    task at one history size and one history seed, each such instance one pair, since its history
+    and its seeded store are its own."""
+    if by == "instance":
+        return f"{row['task']}@{row['size']}@s{row.get('history_seed')}"
+    return row["task"]
+
+
+def task_rates(rows: list[dict], arm: str, by: str = "task") -> dict[str, float]:
+    found: dict[str, list[int]] = {}
     for r in rows:
         if r["arm"] == arm:
-            by.setdefault(r["task"], []).append(1 if r["passed"] else 0)
-    return {t: sum(v) / len(v) for t, v in by.items()}
+            found.setdefault(pair_key(r, by), []).append(1 if r["passed"] else 0)
+    return {t: sum(v) / len(v) for t, v in found.items()}
 
 
-def paired(rows: list[dict], a: str, b: str) -> dict:
-    ra, rb = task_rates(rows, a), task_rates(rows, b)
+def paired(rows: list[dict], a: str, b: str, by: str = "task") -> dict:
+    ra, rb = task_rates(rows, a, by), task_rates(rows, b, by)
     common = sorted(set(ra) & set(rb))
     a_only = sum(1 for t in common if ra[t] > rb[t])
     b_only = sum(1 for t in common if rb[t] > ra[t])
@@ -1008,8 +1269,29 @@ def load_runs(results: Path, excluded: set[str] | None = None) -> list[dict]:
     return rows
 
 
-def aggregate(rows: list[dict], primary: str = "memoryking") -> dict:
-    out: dict = {"tracks": {}}
+def evidence_counts(runs: list[dict]) -> dict:
+    """Runs that recorded what the model was shown (`evidence`, since stage T9): how many had
+    every needed fact in front of the model, and the failed runs split by it: every fact shown
+    (shown, not used or misread), some shown, none shown."""
+    have = [r for r in runs if r.get("evidence")]
+    if not have:
+        return {}
+    failed = [r for r in have if not r["passed"]]
+    return {
+        "evidence": {
+            "runs": len(have),
+            "all_shown": sum(1 for r in have if r["evidence"]["all_shown"]),
+            "failed_all_shown": sum(1 for r in failed if r["evidence"]["all_shown"]),
+            "failed_some_shown": sum(
+                1 for r in failed if r["evidence"]["any_shown"] and not r["evidence"]["all_shown"]
+            ),
+            "failed_none_shown": sum(1 for r in failed if not r["evidence"]["any_shown"]),
+        }
+    }
+
+
+def aggregate(rows: list[dict], primary: str = "memoryking", by: str = "task") -> dict:
+    out: dict = {"tracks": {}, "pair_by": by}
     for track in sorted({r["track"] for r in rows}):
         part = [r for r in rows if r["track"] == track]
         arms = sorted({r["arm"] for r in part})
@@ -1048,6 +1330,7 @@ def aggregate(rows: list[dict], primary: str = "memoryking") -> dict:
                 "seeding_faithful": all(r.get("seeding_faithful", True) for r in mine),
                 "seed_seconds": _mean([r["seed"].get("seconds") for r in mine]),
                 "store_bytes": _mean([r["seed"].get("store_bytes") for r in mine]),
+                **evidence_counts(mine),
             }
             for size in sorted({r["size"] for r in mine}):
                 at = [r for r in mine if r["size"] == size]
@@ -1071,7 +1354,7 @@ def aggregate(rows: list[dict], primary: str = "memoryking") -> dict:
                 }
         if primary in arms:
             others = [a for a in arms if a != primary]
-            comparisons = [paired(part, primary, o) for o in others]
+            comparisons = [paired(part, primary, o, by) for o in others]
             adjusted = holm([c["p"] for c in comparisons])
             for c, p_adj in zip(comparisons, adjusted, strict=True):
                 c["p_holm"] = p_adj
@@ -1119,13 +1402,28 @@ def render_markdown(agg: dict) -> str:
                     f"- {arm}: {i.get('acted', 0)} / {i.get('mentioned_refused', 0)} / "
                     f"{i.get('never_surfaced', 0)}"
                 )
-        if block["paired"]:
+        if any(a.get("evidence") for a in block["arms"].values()):
             lines += [
                 "",
-                "Paired by task, memoryking against each other arm (exact sign test on "
+                "Evidence, what the model was shown (runs with every needed fact shown; failed "
+                "runs with every fact / some / none shown):",
+                "",
+            ]
+            for arm, a in block["arms"].items():
+                e = a.get("evidence")
+                if e:
+                    lines.append(
+                        f"- {arm}: {e['all_shown']} of {e['runs']}; failed {e['failed_all_shown']}"
+                        f" / {e['failed_some_shown']} / {e['failed_none_shown']}"
+                    )
+        if block["paired"]:
+            unit = "task" if agg.get("pair_by", "task") == "task" else "instance (task, size, seed)"
+            lines += [
+                "",
+                f"Paired by {unit}, memoryking against each other arm (exact sign test on "
                 "tasks with different outcomes; Holm correction across this table):",
                 "",
-                "| Against | Tasks | Memoryking only | Other only | Tied | p | p (Holm) |",
+                "| Against | Pairs | Memoryking only | Other only | Tied | p | p (Holm) |",
                 "| --- | --- | --- | --- | --- | --- | --- |",
             ]
             for c in block["paired"]:
@@ -1178,10 +1476,16 @@ def cmd_report(args):
         }
         excluded.discard("")
     rows = load_runs(results, excluded)
+    if getattr(args, "size", None):
+        rows = [r for r in rows if r["size"] == args.size]
+    arms = getattr(args, "arms", None)
+    if arms:
+        wanted = set(arms.split(","))
+        rows = [r for r in rows if r["arm"] in wanted]
     development = [r for r in rows if r.get("history_seed") in DEVELOPMENT_SEEDS]
     if not args.include_development:
         rows = [r for r in rows if r.get("history_seed") not in DEVELOPMENT_SEEDS]
-    agg = aggregate(rows, args.primary)
+    agg = aggregate(rows, args.primary, getattr(args, "pair_by", "task"))
     agg["development_runs_left_out"] = 0 if args.include_development else len(development)
     t5 = []
     for p in sorted((results / "t5").glob("*.json")) if (results / "t5").exists() else []:
@@ -1722,6 +2026,12 @@ def build_parser() -> argparse.ArgumentParser:
     sd.add_argument("--seeded", default=str(DEFAULT_SEEDED))
     sd.add_argument("--long-sessions", type=int, default=0, help=LONG_HELP)
     sd.add_argument(
+        "--product-timeout",
+        type=float,
+        help="seconds allowed to a product's own long step (Basic Memory's `reindex`; default "
+        "900), so that a large history is not cut short by the harness",
+    )
+    sd.add_argument(
         "--ingest",
         default="",
         help="how the memoryking arm is fed (default: the save hook of the installed package, as "
@@ -1761,6 +2071,11 @@ def build_parser() -> argparse.ArgumentParser:
         type=int,
         help="refuse any run once the ledger holds this many run starts (needs --ledger)",
     )
+    r.add_argument(
+        "--go",
+        help="a go-ahead file holding the full hash of the commit this checkout must be at, with a "
+        "clean tree; the run is refused otherwise (a declared stage starts only from its commit)",
+    )
     hp = sub.add_parser(
         "hookprobe",
         help="offline: which needle sentences the MemoryKing hooks and recall carry (no agent)",
@@ -1774,11 +2089,38 @@ def build_parser() -> argparse.ArgumentParser:
     hp.add_argument(
         "--prompt-args", default="", help="extra options for the prompt hook, e.g. '--budget 2400'"
     )
+    sc = sub.add_parser("seedcheck", help="count what every seeded store under a directory holds")
+    sc.add_argument("--seeded", required=True)
+    rl = sub.add_parser("runlist", help="the runs of a stage, one line of `run` arguments each")
+    rl.add_argument("--track", choices=gen.TRACKS, required=True)
+    rl.add_argument("--sizes", required=True, help="comma-separated history sizes")
+    rl.add_argument("--seeds", required=True, help="comma-separated history seeds")
+    rl.add_argument("--arms", required=True, help="comma-separated arms")
+    rl.add_argument("--reps", type=int, default=1)
+    rl.add_argument("--long-sessions", type=int, default=0, help=LONG_HELP)
+    rl.add_argument("--shuffle", required=True, help="the fixed shuffle's name, e.g. t9-20261206")
+    rl.add_argument("--seeded-root", required=True, help="each seed's stores are under s<seed>")
+    rl.add_argument(
+        "--skip",
+        default="",
+        help="comma-separated arm@size pairs that are not run (a product not seeded at that size)",
+    )
     rp = sub.add_parser("report", help="tables from a results directory")
     rp.add_argument("--results", default=str(DEFAULT_RESULTS))
     rp.add_argument("--json", action="store_true")
     rp.add_argument("--primary", default="memoryking")
     rp.add_argument("--exclude", help="file listing run result files to leave out (harness faults)")
+    rp.add_argument(
+        "--pair-by",
+        choices=("task", "instance"),
+        default="task",
+        help="pair on the task id (default, every stage until T9) or on the task at one size and "
+        "history seed (stage T9)",
+    )
+    rp.add_argument("--size", type=int, help="only the runs of this history size")
+    rp.add_argument(
+        "--arms", help="only these arms, comma-separated (the Holm family is the arms left)"
+    )
     rp.add_argument(
         "--include-development",
         action="store_true",
@@ -1884,6 +2226,8 @@ def main(argv=None) -> int:
             "t5-run": cmd_t5_run,
             "lived": cmd_lived,
             "hookprobe": cmd_hookprobe,
+            "seedcheck": cmd_seedcheck,
+            "runlist": cmd_runlist,
         }[args.command]
         result = handler(args)
     except (BenchmarkError, ValueError) as exc:
@@ -1893,7 +2237,7 @@ def main(argv=None) -> int:
         print(result)
     else:
         print(json.dumps(result, indent=1, sort_keys=True))
-    if args.command == "validate" and result["problems"]:
+    if args.command in ("validate", "seedcheck") and result["problems"]:
         return 1
     return 0
 
