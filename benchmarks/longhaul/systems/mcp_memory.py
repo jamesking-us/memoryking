@@ -6,6 +6,16 @@ design is that the agent decides what to write. Seeding a recorded history there
 fixed rule, stated here and in SYSTEMS.md: one entity per session holding every turn as one
 observation, linked to project, user and agent entities. See `SYSTEMS.md` for what that
 mapping cannot express.
+
+`shape` (T10-4; `seed --kg-shape`) chooses the entity: `session` (the default, every stage up to T9),
+`part` (one entity for each run of turns of about `PART_CHARS` characters, the granularity of
+MemoryKing's session-end capture) or `turn` (one entity a turn). With `part` or `turn`, each session
+is an entity of its own holding one observation (its start, user, agent and number of pieces) and
+the three relations of the `session` shape; each piece is an entity named after its session and
+place (`session:<id>#part003`) whose first observation says where it belongs and whose other
+observations are its turns, with no relation. The server returns every relation that touches an
+entity it returns, and matches a word against every observation: a relation or the project's name
+in every small entity would make a search for a word of the project's name return all of them.
 """
 
 from __future__ import annotations
@@ -21,6 +31,8 @@ from .base import HostConfig, Scope, SeedReport, Session
 
 NAME = "mcp-memory"
 OBS_CAP = 1500  # characters kept per turn observation
+SHAPES = ("session", "part", "turn")
+PART_CHARS = 2048  # a part entity's turns, about as many characters as a MemoryKing hook part
 # The system prompt the project's README suggests for the knowledge graph; the only
 # instruction text its documentation tells a user to add. Verbatim, with the user name kept.
 README_PROMPT = """Follow these steps for each interaction:
@@ -61,6 +73,8 @@ class McpMemory:
     #: written is the same for any batch (entities and relations are appended in the same order;
     #: `tests/test_longhaul_t9.py` compares them).
     seed_batch = 50
+    #: The entity a session is written as (`SHAPES`; T10-4).
+    shape = "session"
 
     def __init__(self) -> None:
         self.home = c.install_dir(NAME)
@@ -152,19 +166,37 @@ class McpMemory:
                 if nm not in known:
                     known.add(nm)
                     ents.append(entity(nm, kind, []))
-            sname = f"session:{s.id}"
-            obs = [f"started {s.started}; user {sc.user}; project {sc.project}; agent {sc.agent}"]
-            obs += [
+            turns = [
                 f"{t.role}: {c.clip(t.text, self.obs_cap) if self.obs_cap else t.text}"
                 for t in s.turns
             ]
-            ents.append(entity(sname, "session", obs))
-            for to, rel in (
-                (f"project:{sc.project}", "part_of"),
-                (f"user:{sc.user}", "held_by"),
-                (f"agent:{sc.agent}", "run_by"),
-            ):
-                rels.append({"from": sname, "to": to, "relationType": rel})
+            meta = f"started {s.started}; user {sc.user}; project {sc.project}; agent {sc.agent}"
+            if self.shape == "session":
+                sname = f"session:{s.id}"
+                ents.append(entity(sname, "session", [meta, *turns]))
+                for to, rel in (
+                    (f"project:{sc.project}", "part_of"),
+                    (f"user:{sc.user}", "held_by"),
+                    (f"agent:{sc.agent}", "run_by"),
+                ):
+                    rels.append({"from": sname, "to": to, "relationType": rel})
+            else:
+                pieces = split_turns(s, turns, self.shape)
+                sname = f"session:{s.id}"
+                head = f"started {s.started}; user {sc.user}; agent {sc.agent}"
+                ents.append(entity(sname, "session", [f"{head}; {len(pieces)} {self.shape}s"]))
+                for to, rel in (
+                    (f"project:{sc.project}", "part_of"),
+                    (f"user:{sc.user}", "held_by"),
+                    (f"agent:{sc.agent}", "run_by"),
+                ):
+                    rels.append({"from": sname, "to": to, "relationType": rel})
+                for k, piece in enumerate(pieces, 1):
+                    name = f"{sname}#{self.shape}{k:03d}"
+                    where = (
+                        f"{self.shape} {k} of {len(pieces)} of session {s.id}, started {s.started}"
+                    )
+                    ents.append(entity(name, f"session {self.shape}", [where, *piece]))
             n += 1
             if n % max(1, self.seed_batch) == 0:
                 flush()
@@ -174,8 +206,13 @@ class McpMemory:
             seconds=time.monotonic() - started,
             llm_calls=0,
             llm_tokens=0,
-            notes="one entity per session (turns as observations), relations to project/user/agent entities; "
-            "no model involved",
+            notes=(
+                "one entity per session (turns as observations), relations to project/user/agent "
+                "entities; no model involved"
+                if self.shape == "session"
+                else f"one entity per {self.shape} of a session (turns as observations) and one per "
+                "session with relations to project/user/agent entities; no model involved"
+            ),
         )
 
     # -- host ------------------------------------------------------------------
@@ -249,6 +286,26 @@ class McpMemory:
 
     def disk_bytes(self) -> int:
         return self.graph.stat().st_size if self.graph.exists() else 0
+
+
+def split_turns(s: Session, observations: list[str], shape: str) -> list[list[str]]:
+    """A session's turn observations grouped as `shape` says: one group a turn, or runs of whole
+    turns of about `PART_CHARS` characters of the session's text (a turn longer than that is a part
+    of its own; a turn is never split)."""
+    if shape == "turn":
+        return [[o] for o in observations]
+    if shape != "part":
+        raise ValueError(f"unknown shape {shape!r}; one of {SHAPES}")
+    parts: list[list[str]] = []
+    size = 0
+    for turn, obs in zip(s.turns, observations, strict=True):
+        if parts and size + len(turn.text) <= PART_CHARS:
+            parts[-1].append(obs)
+            size += len(turn.text)
+        else:
+            parts.append([obs])
+            size = len(turn.text)
+    return parts
 
 
 def make() -> McpMemory:

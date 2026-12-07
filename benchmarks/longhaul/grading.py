@@ -154,6 +154,41 @@ def read_events(text: str) -> list[dict]:
 
 # Hook events whose output enters the model's context as memory (the other hooks write).
 MEMORY_HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse")
+# The host's answer when a tool result is too large for the context: it saved the result to a file.
+REFUSED_RESULT = re.compile(
+    r"^\s*Error: result \([\d,]+ characters\) exceeds maximum allowed tokens"
+)
+# A file the host saved a memory tool's result to (`.../tool-results/mcp-<server>-<tool>-...`).
+SAVED_MEMORY_RESULT = re.compile(r"/tool-results/mcp-")
+
+
+def memory_call_failed(block: dict, body: str) -> bool:
+    """A tool call that failed (the host marks it an error) or whose result the host refused as
+    too large: its text is not memory content (T10-7)."""
+    return bool(block.get("is_error")) or bool(REFUSED_RESULT.match(body))
+
+
+def returned_content(body: str) -> bool:
+    """Whether a memory call's result holds anything: not empty, and not a JSON value whose lists
+    and strings are all empty (`{"entities":[],"relations":[]}` is an empty search)."""
+    text = body.strip()
+    if not text:
+        return False
+    try:
+        value = json.loads(text)
+    except ValueError:
+        return True
+
+    def has(v) -> bool:
+        if isinstance(v, dict):
+            return any(has(x) for x in v.values())
+        if isinstance(v, list):
+            return any(has(x) for x in v)
+        if isinstance(v, str):
+            return bool(v.strip())
+        return False
+
+    return has(value)
 
 
 def analyze(task: Task | None, stream: str, memory_paths: list[str] | None = None) -> dict:
@@ -163,6 +198,8 @@ def analyze(task: Task | None, stream: str, memory_paths: list[str] | None = Non
     memory_paths = memory_paths or []
     tool_by_id: dict[str, dict] = {}
     memory_chars = 0
+    error_chars = 0  # text of a memory call that failed or that the host refused (T10-7)
+    content_reads = 0  # memory calls that returned content (T10-7)
     reads = writes = 0
     result: dict = {}
     assistant_text: list[str] = []
@@ -188,7 +225,16 @@ def analyze(task: Task | None, stream: str, memory_paths: list[str] | None = Non
                     name = str(use.get("name", ""))
                     shown = json.dumps(use.get("input", {}))
                     body = _text_of(block.get("content"))
-                    if name.startswith("mcp__"):
+                    failed = memory_call_failed(block, body)
+                    if name == "Read" and SAVED_MEMORY_RESULT.search(shown):
+                        # a memory result the host saved to a file, read back (T10-3)
+                        reads += 1
+                        if failed:
+                            error_chars += len(body)
+                        else:
+                            memory_chars += len(body)
+                            content_reads += 1 if returned_content(body) else 0
+                    elif name.startswith("mcp__"):
                         reads += (
                             1
                             if not any(
@@ -209,11 +255,23 @@ def analyze(task: Task | None, stream: str, memory_paths: list[str] | None = Non
                             if any(w in name for w in ("remember", "save", "hand", "correct"))
                             else 0
                         )
-                        memory_chars += len(body)
+                        is_read = not any(
+                            w in name
+                            for w in ("remember", "save", "hand", "correct", "forget", "propose")
+                        )
+                        if failed:
+                            error_chars += len(body)
+                        else:
+                            memory_chars += len(body)
+                            content_reads += 1 if is_read and returned_content(body) else 0
                     elif memory_paths and any(p.split("/")[0] in shown for p in memory_paths):
                         if name in ("Read", "Grep", "Glob", "Bash"):
                             reads += 1
-                            memory_chars += len(body)
+                            if failed:
+                                error_chars += len(body)
+                            else:
+                                memory_chars += len(body)
+                                content_reads += 1 if returned_content(body) else 0
         elif kind == "system" and "hook" in str(ev.get("subtype", "")):
             if ev.get("hook_event") and ev["hook_event"] not in hook_events:
                 hook_events.append(ev["hook_event"])
@@ -228,6 +286,7 @@ def analyze(task: Task | None, stream: str, memory_paths: list[str] | None = Non
                 if event_name in MEMORY_HOOK_EVENTS and str(out).strip() not in ("{}", "[]"):
                     memory_chars += len(str(out))
                     reads += 1
+                    content_reads += 1
     for use in tool_by_id.values():
         name, shown = str(use.get("name", "")), json.dumps(use.get("input", {}))
         if name in ("Write", "Edit") and any(p.split("/")[0] in shown for p in memory_paths):
@@ -241,6 +300,8 @@ def analyze(task: Task | None, stream: str, memory_paths: list[str] | None = Non
         "events": len(events),
         "memory_chars": memory_chars,
         "memory_reads": reads,
+        "memory_content_reads": content_reads,
+        "memory_error_chars": error_chars,
         "memory_writes": writes,
         "input_tokens": tokens_in or None,
         "output_tokens": usage.get("output_tokens"),
