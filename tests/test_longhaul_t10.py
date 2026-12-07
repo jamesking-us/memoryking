@@ -238,6 +238,7 @@ class SavedResultTests(Base):
                 tools = (bench / "allowed_tools.txt").read_text()
                 rule = lb.saved_results_rule(work, home)
                 self.assertEqual(rule in tools, on)
+                self.assertEqual("Bash(jq:*)" in tools.split(","), on)
                 self.assertTrue(prompt.startswith(lb.SCOPE_LINE_SAVED if on else lb.SCOPE_LINE))
                 if on:
                     self.assertIn("read only", prompt.split("\n")[0])
@@ -267,6 +268,45 @@ class SavedResultTests(Base):
         )  # fmt: skip
         scan = grading.analyze(None, stream)
         self.assertEqual((scan["memory_reads"], scan["memory_chars"]), (1, len("the fact")))
+
+    SAVED = "/h/.claude/projects/-x/abc/tool-results/mcp-memory-search_nodes-1-a.txt"
+
+    def bash_stream(self, command, body, is_error=False):
+        result = {"type": "tool_result", "tool_use_id": "b", "content": body}
+        if is_error:
+            result["is_error"] = True
+        return "\n".join(
+            json.dumps(e)
+            for e in (
+                {"type": "assistant", "message": {"content": [
+                    {"type": "tool_use", "id": "b", "name": "Bash", "input": {"command": command}}]}},
+                {"type": "user", "message": {"content": [result]}},
+            )
+        )  # fmt: skip
+
+    def test_a_bash_jq_on_a_saved_memory_result_counts_as_a_memory_read(self):
+        stream = self.bash_stream(f"jq '.entities[0]' {self.SAVED}", '{"name":"the fact"}')
+        scan = grading.analyze(None, stream)
+        self.assertEqual(
+            (scan["memory_reads"], scan["memory_chars"], scan["memory_content_reads"]),
+            (1, len('{"name":"the fact"}'), 1),
+        )
+        self.assertIn("the fact", grading.shown_text(stream))
+
+    def test_a_denied_or_failed_bash_on_a_saved_memory_result_is_not_content(self):
+        denied = "Permission to use Bash with command jq was denied. Do not retry."
+        for body, is_error in ((denied, True), ("jq: error: parse failure", True)):
+            scan = grading.analyze(None, self.bash_stream(f"jq . {self.SAVED}", body, is_error))
+            self.assertEqual(
+                (scan["memory_chars"], scan["memory_error_chars"], scan["memory_content_reads"]),
+                (0, len(body), 0),
+            )
+        empty = grading.analyze(None, self.bash_stream(f"jq .x {self.SAVED}", "[]"))
+        self.assertEqual((empty["memory_chars"], empty["memory_content_reads"]), (2, 0))
+
+    def test_a_bash_command_that_names_no_saved_memory_result_is_not_counted(self):
+        scan = grading.analyze(None, self.bash_stream("jq . other.json", "{}"))
+        self.assertEqual((scan["memory_reads"], scan["memory_chars"]), (0, 0))
 
 
 # --------------------------------------------------------------- T10-4

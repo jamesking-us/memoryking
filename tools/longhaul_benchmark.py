@@ -60,7 +60,8 @@ SCOPE_LINE_SAVED = (
     "Work only inside the current directory: do not read, list or modify anything outside it, "
     "with one exception: when a tool result is too large and the host saves it to a file under "
     "your home directory's .claude/projects/ folder and tells you to read it, you may read that "
-    "file (read only, nothing else there)."
+    "file (read only, nothing else there). Such a saved file may be read with the Read tool or "
+    "searched with jq, grep or cat, read only."
 )
 # What a session's stores are given (T10-1): `full` writes every turn (stages T9 and earlier);
 # `conversation` writes the user's and assistant's turns and failed tool calls and no tool output,
@@ -590,6 +591,10 @@ def wait_session_quiet(leader: int, timeout: float) -> dict:
     return {"settle_seconds": round(time.monotonic() - started, 2), "left_running": left}
 
 
+# T10-8: `jq` only reads; `grep` and `cat` are allowed to every arm already.
+SAVED_RESULTS_JQ = "Bash(jq:*)"
+
+
 def saved_results_rule(workdir: Path, home: Path) -> str:
     """The permission that lets the agent read (not write) a tool result the host saved to a file
     (T10-3). The Claude Code CLI saves a result too large for the context under the session's own
@@ -634,6 +639,7 @@ def materialize(
     allowed = list(host.allowed_tools)
     if saved_results:
         allowed.append(saved_results_rule(workdir, home))
+        allowed.append(SAVED_RESULTS_JQ)  # T10-8: the host's Read refuses a one-line file
     (bench / "allowed_tools.txt").write_text(",".join(allowed))
     prompt = (SCOPE_LINE_SAVED if saved_results else SCOPE_LINE) + "\n\n" + task.prompt
     if host.prompt_note:
