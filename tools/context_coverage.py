@@ -11,7 +11,10 @@ observation at its session's date; with `--unit session` every session one obser
 the hooks store a session, so a long record is what is searched; the daemon indexing by meaning
 with the installed model),
 and the context is the arm's: a text briefing for the question under the character budget
-(default 12,000 characters). Per question type and overall it reports:
+(default 12,000 characters), or with `--form prompt-hook` what the installed prompt-time hook
+shows for the question (the structured briefing it asks for, as numbered snippets; given 30
+seconds instead of its 1.5 so that the figure does not depend on the machine's load, which also
+lets it read its second page). Per question type and overall it reports:
 
 * `all`: the share of questions whose context holds every answer-bearing turn;
 * `any`: the share whose context holds at least one;
@@ -38,6 +41,7 @@ JSON and nothing in it is executed.
 
     python tools/context_coverage.py --seed 1 --seed 2 --stores /tmp/mk-ptwo --output out.json
     python tools/context_coverage.py --seed 1 --unit session --stores /tmp/mk-psess
+    python tools/context_coverage.py --seed 1 --unit hooks --form prompt-hook --cached-only
 """
 
 from __future__ import annotations
@@ -293,7 +297,34 @@ def percentile(values: list[float], share: float) -> float | None:
     return round(ordered[min(len(ordered) - 1, int(share * len(ordered)))], 1)
 
 
-def ask(item: dict, stores: Path, budget: int, trace: bool = False, unit: str = "turn") -> dict:
+FORMS = ("text", "prompt-hook")
+PROMPT_HOOK_DEADLINE = 30.0  # seconds: the hook's content, not its timing on a loaded host
+
+
+def context_of(system, item: dict, budget: int, form: str = "text") -> str:
+    """The context a reader is shown for the question: the arm's text briefing under `budget`,
+    or (`prompt-hook`) the output of the prompt-time hook as installed, with a long deadline."""
+    if form == "text":
+        return system.context_for(item["question"], lme.SCOPE, budget)
+    if form != "prompt-hook":
+        raise ValueError(f"unknown form {form!r}")
+    return host_hooks.prompt(
+        {"prompt": item["question"]},
+        socket=system.socket,
+        credential=system._credential(lme.SCOPE),
+        project=lme.SCOPE.project,
+        deadline=PROMPT_HOOK_DEADLINE,
+    )
+
+
+def ask(
+    item: dict,
+    stores: Path,
+    budget: int,
+    trace: bool = False,
+    unit: str = "turn",
+    form: str = "text",
+) -> dict:
     root = stores_path(stores, item)
     marker = root / "seeded"
     system = arm.create_semantic()
@@ -321,9 +352,12 @@ def ask(item: dict, stores: Path, budget: int, trace: bool = False, unit: str = 
             marker.write_text(json.dumps({**waited, "store_bytes": system.size_bytes()}))
         index_seconds = time.perf_counter() - started
         with Capture() as capture:
-            context = system.context_for(item["question"], lme.SCOPE, budget)
+            context = context_of(system, item, budget, form)
         cred = system._credential(lme.SCOPE)
-        diagnostics = system._receipt_diagnostics(capture.packet, lme.SCOPE, cred)
+        # the prompt hook's lookups leave no text briefing's receipt to read back
+        diagnostics = (
+            system._receipt_diagnostics(capture.packet, lme.SCOPE, cred) if form == "text" else {}
+        )
         recall_ms = timed(lambda: system.context_for(item["question"], lme.SCOPE, budget))
         prompt_ms = timed(
             lambda: host_hooks.prompt(
@@ -514,6 +548,13 @@ def main() -> int:
         help="where the seeded stores are kept (default /tmp/mk-ptwo for turns, "
         "/tmp/mk-psess for sessions)",
     )
+    parser.add_argument(
+        "--form",
+        choices=FORMS,
+        default="text",
+        help="the context measured: the text briefing (default) or what the prompt-time hook "
+        "shows (its structured briefing as snippets, with a 30-second deadline)",
+    )
     parser.add_argument("--limit", type=int, help="only the first N questions of each draw")
     parser.add_argument(
         "--cached-only", action="store_true", help="skip questions whose store is not built yet"
@@ -553,7 +594,7 @@ def main() -> int:
             draws[str(seed)].append(item["question_id"])
             if item["question_id"] not in rows:
                 rows[item["question_id"]] = ask(
-                    item, args.stores, args.budget_chars, args.diagnose, args.unit
+                    item, args.stores, args.budget_chars, args.diagnose, args.unit, args.form
                 )
             print(
                 f"seed {seed} {number}/{len(chosen)} {item['question_type']} "
@@ -566,6 +607,7 @@ def main() -> int:
         "data_sha256": digest,
         "seeds": seeds,
         "unit": args.unit,
+        "form": args.form,
         "budget_chars": args.budget_chars,
         "distinct_questions": len(rows),
         "questions_in_draws": sum(len(v) for v in draws.values()),

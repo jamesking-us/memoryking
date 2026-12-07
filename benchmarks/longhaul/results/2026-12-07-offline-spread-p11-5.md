@@ -33,6 +33,57 @@ Two finalists only, no further variants: **A**, the choice among the first 48 ne
 
 If both qualify, the one with the larger sum over the six cells is chosen, A on a tie. If neither qualifies, nothing is kept. The one chosen is then built in `adapters/retrieval.py` with tests, timed against base (paired, in process, lookups of 1.5 s or more and empty outputs counted), checked with `tools/check.py` with no threshold changed, frozen and committed; and a fresh-seed rule is written here before one fresh seed is scored once.
 
+## Confirmation with the hook as installed
+
+Base, A and B on development seeds 1 to 5, the stores seeded again for this confirmation (generator 3 and generator 1, the same seeds and settings as the screen). The prompt hook as installed: its real deadline of 1.5 s and its second page when time allows, the three codes alternating task by task in one process on one copy of each store. Needles carried, of 120 a cell, with gained / lost against base:
+
+| Cell | base | A (first 48) | B (particular words) |
+| --- | ---: | ---: | ---: |
+| generator 3, 2,000 long sessions | 37 | 42 (+6 −1) | 40 (+11 −8) |
+| generator 3, 200 long sessions | 78 | 81 (+5 −2) | **94 (+20 −4)** |
+| generator 1, 2,000 long sessions | 79 | 79 (+1 −1) | 76 (+1 −4) |
+| generator 1, 200 long sessions | 110 | 107 (+1 −4) | 113 (+3 −0) |
+| short, 2,000 sessions | 90 | 92 (+7 −5) | 97 (+9 −2) |
+| short, 200 sessions | 119 | 119 | 119 |
+| **sum of the six cells** | **513** | **520** | **539** |
+
+No output was empty. Lookups of 1.5 s or more, of 30 a code at 2,000 long sessions of generator 3: 18 (base), 19 (A), 12 (B); of 60 at 200: 0, 1, 2; generator 1 at 2,000 long sessions: 3, 3, 1; none in the other cells. The machine was shared with another job using all four cores throughout (load average about 11), so these counts show the load more than the code; the paired timing below is the measure of cost.
+
+**T2 pre-flight** (`preflight.py`, the scripted readers of T2; 200 sessions, seeds 1 to 5, 40 tasks a cell; each code seeded its own store): tasks whose current value the prompt hook shows first, `current_first`:
+
+| Cell | base | A | B |
+| --- | ---: | ---: | ---: |
+| generator 3, 200 long sessions | 21 | 22 | 24 |
+| short, 200 sessions | 36 | 36 | 36 |
+
+(With the tasks that show only the current value added: 25, 25 and 26 on generator 3; 36 each on short histories.) The T2 cells at 2,000 sessions were not run: each code seeds its own store there, about 1,000 seconds a seed on this machine.
+
+**The arbiter, from neither generator.** `tools/context_coverage.py` gained an option, `--form prompt-hook`, that measures what the installed prompt hook shows for a LongMemEval question (its structured briefing as numbered snippets, with a 30-second deadline so that the figure does not depend on the load) instead of a text briefing; a test checks that it calls the hook as installed. On stores the save hooks produce (`--unit hookproduct`), the first 12 questions of each development draw (51 distinct questions, 45 with an answer turn), no model: every needed turn shown 22.2 % for base, A and B alike, at least one 46.7 %, lenient 33.3 % and 60.0 %, and the hook's output was the same length for every question with all three codes. The step does not act on these histories: a haystack of about 50 sessions seldom gives the hook more than 16 near-equal records. So the arbiter does not speak against either finalist, and it does not speak for them either.
+
+**Choice.** Both finalists qualify: both generator-3 cells better, neither short cell worse, no generator-1 cell worse by more than 5 (A −3 at 200 long sessions; B −3 at 2,000), T2 not lower, the arbiter not lower. **B** has the larger sum over the six cells (539 against 520) and is chosen.
+
+What B does, read from its code: a word that only one item of the list holds can never be among the words of the items placed before it, so an item that holds one adds all it can and keeps its place among its equals; only an item none of whose words is its own, a near-copy, is judged by all its words and moves behind those that add something. On generator 3 this stops parts of unrelated sessions, each with its own cast of names, from overtaking better-ranked parts; on generator 1 the needed part among near-copies still has its value of its own and keeps its place.
+
+**B as built.** In `Retrieval._spread` (`adapters/retrieval.py`), which `_present` now tells whether the result is structured (any `format` but `"text"`, the form the prompt hook asks for): after the words common to the pool are set aside as before, an item's words are only those no other item of the list holds; an item with none keeps all its words. A text briefing is unchanged. No SQL, schema or authorization path changed. Tests: four of the step itself in `tests/test_passages.py` (`SpreadTests`: a text briefing still puts the items with most new words first; in a structured result an item with a word of its own keeps its place; an item with no word of its own still moves behind one that adds; a list with no crowd is unchanged) and one that a brief tells the step which form it serves, run on SQLite and on PostgreSQL.
+
+**Time.** Paired, in one process: base and B alternating lookup by lookup on one copy of each store, the order swapped between two rounds, the retrieval cache cleared before every lookup, the hook's real deadline; 120 pairs a cell, seeds 1 to 5. Ratio B / base of wall time (median of the pairs, and of the sums):
+
+| Cell | wall, median of pairs | wall, sums | CPU, sums | lookups of 1.5 s or more, base / B | empty |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| generator 3, 2,000 long sessions | 1.010 | 1.007 | 1.017 | 1 / 0 | 0 / 0 |
+| generator 1, 2,000 long sessions | 0.989 | 0.997 | 1.001 | 1 / 2 | 0 / 0 |
+| short, 2,000 sessions | 1.003 | 1.000 | 0.997 | 0 / 0 | 0 / 0 |
+| generator 3, 200 long sessions | 1.022 | 1.010 | 1.011 | 0 / 0 | 0 / 0 |
+| the same cell, run again | 0.992 | 0.986 | 0.989 | 0 / 0 | 0 / 0 |
+
+The 2 % of the first run at 200 long sessions of generator 3 did not repeat (0.99 the second time): no cost that this machine can measure. The step adds one count of the words of at most a few hundred items to a lookup.
+
+**Context coverage.** `tools/dates_coverage.py --default-briefing --unit hooks --limit 12` (the text briefing, the first 12 questions of each development draw, 51 distinct questions of which 45 are scored, no model), base against B: identical figures, every needed turn 88.9 %, at least one 97.8 %, whole 77.8 %, the same characters, items and sessions shown. A text briefing does not take the new rule.
+
+## The fresh-seed rule, written before the seed was scored
+
+B is frozen in the commit that adds this paragraph. One fresh seed, **38** (not 34, 41 to 43 or 61 to 63, and no seed the repository uses), is then scored once, base and B, with the hook as installed, in the same six cells (generator 3 at 200 and 2,000 long sessions, generator 1 at 200 and 2,000 long sessions, short histories of 200 and 2,000 sessions). **B is kept only if, on seed 38, the two generator-3 long cells together are not below base and the six cells together are not below base.** Otherwise it is reverted and this record says what was measured.
+
 ## How the variants were screened
 
 `_spread` puts the briefing's near-equal items in an order that covers different statements: from the best match down, each place goes to the item, among those scoring at least 0.7 of the best one left, whose words are most new (words held by more than three tenths of a large pool do not count). It runs on the order the prompt hook shows, so it decides which of some 32 near-equal records reach the hook's page of about 30 snippets.

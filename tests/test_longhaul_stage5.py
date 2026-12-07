@@ -223,6 +223,42 @@ class CoverageRoleTests(unittest.TestCase):
         self.assertEqual((both["user_found"], both["assistant_found"]), (1, 1))
 
 
+class CoverageFormTests(unittest.TestCase):
+    def test_the_prompt_hook_form_measures_what_the_installed_hook_shows(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        import context_coverage as coverage
+
+        class Arm:
+            socket = Path("/tmp/mk-sock")
+
+            def _credential(self, scope):
+                return Path("/tmp/mk-cred")
+
+            def context_for(self, question, scope, budget):
+                return f"text briefing for {question} in {budget}"
+
+        item = {"question": "When did I repot the ferns?"}
+        calls = []
+
+        def prompt(event, **named):
+            calls.append((event, named))
+            return "1. snippet"
+
+        with mock.patch.object(coverage.host_hooks, "prompt", prompt):
+            self.assertEqual("1. snippet", coverage.context_of(Arm(), item, 500, "prompt-hook"))
+            self.assertEqual(
+                "text briefing for When did I repot the ferns? in 500",
+                coverage.context_of(Arm(), item, 500),
+            )
+        self.assertEqual(1, len(calls))
+        event, named = calls[0]
+        self.assertEqual({"prompt": item["question"]}, event)
+        self.assertEqual(coverage.PROMPT_HOOK_DEADLINE, named["deadline"])
+        self.assertEqual(Path("/tmp/mk-cred"), named["credential"])
+        with self.assertRaises(ValueError):
+            coverage.context_of(Arm(), item, 500, "other")
+
+
 class RepeatedSessionIdTests(unittest.TestCase):
     def test_a_haystack_that_repeats_a_session_id_with_another_date_is_ingested(self):
         base = Path(tempfile.mkdtemp(dir="/tmp", prefix="mk-lhs5-"))
