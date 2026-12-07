@@ -1,0 +1,107 @@
+# The briefing's spreading step on less repetitive long sessions, roadmap items P11-5 and P11-2 (offline, scripted readers, no agent): measured, nothing kept
+
+**What this is.** An attempt at roadmap item P11-5 and at what remained of P11-2, on the long-session filler that repeats about as much as short sessions do (generator 3, [P11-4 record](2026-12-07-offline-long-sessions-generator-p11-4.md)). The goal was more of the prompt hook's needles on generator 3 at 200 and 2,000 long sessions, with no cell of generator 1 or of short histories worse and the hook no slower. Every figure here is an implementation measurement: scripted readers on seeded, synthetic histories, lexical search only, no agent and no model call of any kind. It says what a search put in front of a model, not whether a real agent would use it, and it is not evidence of real-task quality.
+
+**Outcome, plainly.** No change to the product is kept. More than twenty variants of the briefing's spreading step (`Retrieval._spread` in `adapters/retrieval.py`) were measured on development seeds 1 to 5. Many carried clearly more needles on generator 3 (up to 45 of 120 instead of 34 at 2,000 long sessions, and up to 93 instead of 72 at 200), but every one of them that helped generator 3 lost needles on generator 1, where the same step rescues needed parts that rank low. The best balance, a limit of 48 near-equal items that the step may choose from, still carried 105 of 120 instead of 109 at 200 long sessions of generator 1 (107 instead of 110 with the hook's real deadline). That breaks the rule set before the work: no generator-1 or short-session cell worse. So no fresh seed was scored (none was used), and the product is as it was. The candidates the hook never sees were measured and are recorded below: the parts it misses hold only the component's common words, which a portable ranking inside the current storage port cannot reach. The harness gained one option, `preflight.py --generator`, so that the offline T2 pre-flight runs on long sessions of generator 3.
+
+Code measured: the product as at commit `1286db1` (the same `src/` as after P11-2). Variants were applied in process to that code, one lookup at a time and alternating task by task, by a diagnostic script outside the repository. No variant was committed.
+
+## The rule decided before any fresh seed
+
+A variant would be kept only if all of these held on development seeds 1 to 5:
+
+- the prompt hook carries more needles on generator 3 at both 200 and 2,000 long sessions;
+- no cell of the P11-2 tables is worse on generator 1 (200 and 2,000 long sessions) or on short histories (200 and 2,000);
+- the hook is not measurably slower (paired, in process, counting lookups of 1.5 s or more and empty outputs);
+- the context-coverage figures and the `tools/check.py` gates are not worse, with no threshold changed.
+
+Only then would its code be frozen and committed and one fresh seed (not 34, 41 to 43, 61 to 63 or any seed the repository uses) scored once on both generators; a result on that seed with fewer needles than the base on either generator would have meant not keeping it. No variant passed the first two conditions, so the later steps were not reached.
+
+## How the variants were screened
+
+`_spread` puts the briefing's near-equal items in an order that covers different statements: from the best match down, each place goes to the item, among those scoring at least 0.7 of the best one left, whose words are most new (words held by more than three tenths of a large pool do not count). It runs on the order the prompt hook shows, so it decides which of some 32 near-equal records reach the hook's page of about 30 snippets.
+
+To compare variants without the noise of a shared, busy machine, the screen asked the prompt hook for its first page only and gave the lookup 60 seconds instead of 1.5 (the hook normally reads a second page when time allows). Every count in the next tables is from that screen, needles of 120 on seeds 1 to 5 unless marked. Its base counts are lower than those of `hookprobe` with the real deadline (78 at 200 long sessions of generator 3 and 38 at 2,000), which also sees the second page and counts by its own copy of the store.
+
+### Generator 3 (prompt hook, first page)
+
+| Variant | 2,000 long | 200 long |
+| --- | ---: | ---: |
+| base | 34 | 72 |
+| no spreading at all | net about 0 (4 seeds) | 92 (+24 −4) |
+| a part of a session not yet placed adds everything (the second direction P11-5 named) | 35 | 88 |
+| new words counted against at most 10 words of the item | 35 | 58 of base 55 (4 seeds) |
+| new words weigh more: an item adds everything from 10 %, 20 %, 30 % new (base 50 %) | | 90, 87, 84 |
+| the choice among the first 16 near-equal items left | 36 (+12 −10) | 91 (+22 −3) |
+| among the first 24 | 43 (+14 −5) | 84 (+15 −3) |
+| among the first 32 | 45 (+14 −3) | 79 (+10 −3) |
+| among the first 48 | 44 (+10 −0) | 78 (+7 −1) |
+| among the first 64 | 40 (+6 −0) | 74 (+2 −0) |
+| what an item adds times its score's share of the best (power 1, 2, 4) | 33, 34, 40 | 75, 79, 80 |
+| only words no other item of the pool holds count (what is particular to the item) | 41 (+15 −8) | 93 (+25 −4) |
+| only words at most 2 or 3 items hold count | 40, 33 | 90, 84 |
+| only words no other item of the same session holds count | 31 | 61 |
+| words no other item holds, with the choice among the first 48 | 41 | 93 |
+
+The "+ / −" figures are needles gained and lost against the base. Changes in how the hook's candidates are selected were screened too (coordination over the rarest terms, then ranked by the sum of their rarity, in place of the newest-first single-word steps): 28 to 29 at 2,000 long sessions, about 72 at 200, and one of them made 17 lookups take 1.5 s or more.
+
+### Generator 1 and short histories (prompt hook, first page)
+
+Seeds 1, 2, 4 and 5 for the long-session rows marked "4 seeds", whose base is given beside them; seeds 1 to 5 otherwise.
+
+| Variant | 2,000 long | 200 long | 2,000 short | 200 short |
+| --- | ---: | ---: | ---: | ---: |
+| base (5 seeds) | 76 | 109 | 84 | 119 |
+| among the first 48 (5 seeds) | 77 (+2 −1) | **105 (+1 −5)** | 88 (+10 −6) | 119 |
+| among the first 32 (4 seeds; base 64, 43) | 62 | 39 | | |
+| among the first 16 or 24 (seeds 1, 4; base 32, 22) | 31 | 21 | 37 (base 36) | 23 (base 23) |
+| score-weighted, power 4 (4 seeds; base 64, 65) | 61 | 65 | | |
+| words no other item holds (4 seeds; base 64, 65) | 60 | 67 | | |
+| the same, among the first 48 (4 seeds; base 64, 87) | 59 | 83 | | |
+| words at most 2 items hold (4 seeds; base 64, 87) | 60 | 90 | | |
+| no spreading at all (seeds 1, 4; base 32) | 27 | | | |
+
+Every variant that helped generator 3 at one size lost needles on generator 1 at one of its sizes.
+
+### With the hook's real deadline
+
+The best balance (the choice among the first 48) was run again with the hook as installed (two pages when time allows, 1.5 s), on seeds 1 to 5 at 200 long sessions: generator 1 **107 of 120 against 110** (+1 −4), generator 3 81 against 78 (+5 −2). No output was empty. Lookups of 1.5 s or more: 5 against 4 on generator 1 and 2 against 6 on generator 3. The machine was shared with other jobs during every run, so these times are noisy; no paired timing was made, as no variant reached that step.
+
+## Why the step cannot simply be narrowed
+
+On generator 3 the filler of a session names its own functions, tests, people and tickets. A part of an unrelated session about the same component holds many words no earlier item had, so the step puts it on the page ahead of the part with the needed sentence, whose other words repeat the component's common requests. In one task (seed 2, 2,000 long sessions, `t1-money-rounding`) the two needle parts ranked 22nd and 71st, both within 0.86 of the best score, and the base page took items ranked 88th to 196th instead; limiting the choice to the first 48 put both on the page.
+
+On generator 1 the same step does the opposite job. In one task (seed 5, 200 long sessions, `t1-net-timeouts`) the two needle parts ranked 146th and 147th of 149, with scores 0.61 and 0.64 of the best: below the near-equal band at first, inside it once the best items were placed, and then chosen because almost all their words are new. A limit by rank, of any size that helps generator 3, keeps them off the page. Both kinds of item add everything by the step's measure (a share of new words of 50 % or more), so no threshold on what an item adds tells them apart (a variant that looked past the first 48 only when none of them added everything was the base, item for item); and ignoring words other items hold also ignores some of the words that make a needle part new on generator 1.
+
+## The needles that are never candidates (P11-2)
+
+For each needle of the prompt hook that is not among its candidates on generator 3 at 2,000 long sessions (seeds 1, 2, 3 and 5; 34 needles), a diagnostic replay of the hook's own query recorded the query's terms with their frequencies, which of them the needed part holds, the first step of the candidate search that matches the part, how many records that step matches and the part's place in its newest-first order:
+
+| | |
+| --- | --- |
+| kind of the needed record | 26 parts of about 2,000 characters, 8 user's-turns records of about 6,500 |
+| terms in the hook's query | 27 to 34 (about 13 of them in no record at all) |
+| terms the needed record holds | 3 to 11 (median 7) |
+| does it hold the rarest term? | never (34 of 34); typically it lacks the six rarest |
+| matched by no step at all | 19 of 34: it holds none of the seven rarest terms, only the component's common words (each in 750 to 3,400 records) |
+| first matched by a one-word step | 15 of 34 (steps 10 to 13), each matching 57 to 140 records; the part's place in that step's newest-first order 18 to 118 (median 54), after earlier steps had filled the pool's 256 places |
+| matched by a step of two or more words | none: every step that joins terms matches nothing, since the query's rarest terms are words of the prompt that no record holds |
+
+At 200 long sessions only 4 needles of 120 are not candidates, each matched by no step.
+
+So the guess that a needed part misses one rare word does not hold: it misses all of them and holds only the words every part about its component holds. Ranking the matches of a step by score inside the database would need a ranking function in the storage port, which has none today (it offers lexical matching, boolean expressions and byte lengths, written once for SQLite and PostgreSQL); and a ranking by the common words alone would not tell the needed part from hundreds of others. A selection that reads more matches of the common words and ranks them by the sum of their rarity (screened above) found 2 more needles in the pool of two seeds and lost needles from the page. The 8 needles that are shown but cut by the hook's budget or a quote were not attempted.
+
+## T2 on long sessions of generator 3
+
+`preflight.py` has scripted readers for T2 (its `prompt` view is the prompt hook) and now takes `--generator`. The base on seeds 1 and 2, 200 long sessions of generator 3, 16 tasks: the prompt hook showed the current value first in 10, only the current value in 1, only an earlier value in 3 and nothing in 2; `recall` with the subject phrase showed nothing in 10. No variant was run through it.
+
+## What was not verified
+
+- No fresh seed was scored, and no paired timing, context-coverage run or full `hookprobe` table (start briefing, `recall`, careful `recall`, two-step reader) was made for a variant, because none passed the screen; the product is unchanged, so those figures are those of the [P11-2 record](2026-12-07-offline-candidates-p11-2-ffae4b7.md).
+- The screen used the hook's first page with a long deadline; only the best balance was checked with the real deadline, and only at 200 long sessions.
+- The short-history and 200-long-session cells of generator 1 for most variants were measured on fewer than five seeds (marked).
+- Everything is synthetic and lexical: no agent, no model, no real task.
+
+## What remains
+
+The spreading step serves two histories with opposite needs, and a rule by rank or by share of new words cannot serve both. What may: judging what an item adds against the query rather than against the items already placed (the needed sentence states a value of the subject the prompt names; the filler of another session does not), or passing the needed sentence rather than a whole part of about 2,000 characters (the hook shows 240 characters of each). For candidates: a ranking within a step needs a function in the storage port, on both databases, and the parts missed hold only common words, so the gain is uncertain. Both are recorded on the roadmap (P11-5, P11-2).

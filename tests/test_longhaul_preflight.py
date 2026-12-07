@@ -253,6 +253,25 @@ class RefusalTests(unittest.TestCase):
             pf.preflight("T2", 10, 1)
         with self.assertRaises(ValueError):
             pf.preflight("T2", 20, 1, mode="elsewhere")
+        # another filler changes only lengthened sessions, so it needs --long-sessions
+        with self.assertRaises(ValueError):
+            pf.preflight("T2", 20, 1, generator=3)
+
+    def test_the_generator_reaches_the_history(self):
+        calls = []
+        real = pf.gen.build
+
+        def build(*args):
+            calls.append(args)
+            raise RuntimeError("stop")
+
+        pf.gen.build = build
+        try:
+            with self.assertRaises(RuntimeError):
+                pf.preflight("T2", 20, 1, long_sessions=70, generator=3)
+        finally:
+            pf.gen.build = real
+        self.assertEqual(calls, [("T2", 20, 1, 70, 3)])
 
 
 class EndToEndTests(unittest.TestCase):
