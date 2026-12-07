@@ -249,11 +249,12 @@ def folder_line(spec: str, profile: str, python: str | None) -> str:
 # --- Grok Build -------------------------------------------------------------------------
 #
 # The hook file and the bridge entry `memoryking setup grok-build` writes, replayed with events in
-# the shape Grok Build's hooks guide gives (camelCase keys with Claude's snake_case aliases, the
-# event name both ways) and a transcript in the shape its sessions guide gives `updates.jsonl`
-# (one Agent Client Protocol update per line). Grok Build gives no hook's output to its model, so
-# recall is checked where its model gets it: through the memory tools, by starting the bridge
-# from Grok Build's config.toml and calling `recall`.
+# the shape live Grok Build sessions sent (camelCase keys with Claude's snake_case aliases, the
+# event name both ways; a transcript path on every event but a new session's start) and a
+# transcript in the shape of its `updates.jsonl` (one Agent Client Protocol update per line, with
+# Grok Build's own `_x.ai/session/update` lines between them). Grok Build gives no hook's output
+# to its model, so recall is checked where its model gets it: through the memory tools, by
+# starting the bridge from Grok Build's config.toml and calling `recall`.
 
 GROK_EVENTS = {
     "session-start": ("SessionStart", "session_start"),
@@ -304,10 +305,13 @@ def grok_bridge(path: Path) -> list[str] | None:
         return None
 
 
-def grok_event(kind: str, session: str, transcript: Path, **more: Any) -> dict[str, Any]:
-    """An event as Grok Build sends it on stdin (its hooks guide, Input)."""
+def grok_event(kind: str, session: str, transcript: Path | None, **more: Any) -> dict[str, Any]:
+    """An event as Grok Build sends it on stdin, with the fields live sessions sent: the start of
+    a new session (`source` `new`) has no transcript path, a resumed one (`load`) has one; `stop`
+    and `session_end` carry a `reason`, `session_start` and `pre_compact` a `source`."""
     pascal, snake = GROK_EVENTS[kind]
     cwd = str(Path.cwd())
+    where = {"transcriptPath": str(transcript), "transcript_path": str(transcript)}
     return {
         "hookEventName": snake,
         "hook_event_name": pascal,
@@ -315,24 +319,25 @@ def grok_event(kind: str, session: str, transcript: Path, **more: Any) -> dict[s
         "session_id": session,
         "cwd": cwd,
         "workspaceRoot": cwd,
+        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        **(where if transcript is not None else {}),
         "permissionMode": "default",
         "permission_mode": "default",
-        "transcriptPath": str(transcript),
-        "transcript_path": str(transcript),
-        "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         **more,
     }
 
 
 def acp_transcript(path: Path, session: str, prompt: str, fact: str) -> None:
-    """Lines in the shape Grok Build keeps a session in (`updates.jsonl`): the prompt, a message
-    in chunks, a tool call and its result, and a closing message in chunks."""
+    """Lines in the shape Grok Build keeps a session in (`updates.jsonl`): the prompt, the start
+    hook's run (a Grok Build extension line), the model's reasoning, a message in chunks, a tool
+    call and its result, and a closing message in chunks."""
 
-    def update(body: dict[str, Any]) -> dict[str, Any]:
+    def update(body: dict[str, Any], method: str = "session/update") -> dict[str, Any]:
         return {
-            "timestamp": int(time.time()),
-            "method": "session/update",
-            "params": {"sessionId": session, "update": body},
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            "timestamp_us": int(time.time() * 1_000_000),
+            "method": method,
+            "params": {"sessionId": session, "update": body, "_meta": {"eventId": "replay"}},
         }
 
     def chunks(role: str, text: str) -> list[dict[str, Any]]:
@@ -345,6 +350,15 @@ def acp_transcript(path: Path, session: str, prompt: str, fact: str) -> None:
 
     lines = [
         *chunks("user_message_chunk", prompt),
+        update(
+            {
+                "sessionUpdate": "hook_execution",
+                "event_name": "session_start",
+                "runs": [{"name": "memoryking", "status": {"status": "success", "elapsed_ms": 1}}],
+            },
+            "_x.ai/session/update",
+        ),
+        *chunks("agent_thought_chunk", "The user asks about the deploy window."),
         *chunks("agent_message_chunk", "I'll check the deploy configuration."),
         update(
             {
@@ -374,6 +388,12 @@ def acp_transcript(path: Path, session: str, prompt: str, fact: str) -> None:
 def bridge_recall(command: list[str], query: str) -> str:
     """Start the bridge as Grok Build does (no shell, in this directory), call `recall` and return
     the text it gave; empty when it could not."""
+    return bridge_call(command, "recall", {"query": query})
+
+
+def bridge_call(command: list[str], tool: str, arguments: dict[str, Any]) -> str:
+    """Start the bridge as Grok Build does (no shell, in this directory), call one memory tool and
+    return the text it gave; empty when it could not."""
     messages = [
         {
             "jsonrpc": "2.0",
@@ -390,7 +410,7 @@ def bridge_recall(command: list[str], query: str) -> str:
             "jsonrpc": "2.0",
             "id": 2,
             "method": "tools/call",
-            "params": {"name": "recall", "arguments": {"query": query}},
+            "params": {"name": tool, "arguments": arguments},
         },
     ]
     try:
@@ -414,6 +434,39 @@ def bridge_recall(command: list[str], query: str) -> str:
     return ""
 
 
+def grok_replay_steps(tag: str, fact: str, path: Path) -> list[tuple[str, str, dict[str, Any]]]:
+    """(label, hook kind, event) for each step of the replay: one session as a headless Grok Build
+    session ran it live (a start, a turn, a compaction, the `Stop` it sends as it closes, the end),
+    then the start of a second session. Each event has the fields the live one had."""
+    first, second = f"replay-{tag}-1", f"replay-{tag}-2"
+    idle = {"stopHookActive": False, "stop_hook_active": False}
+    turn = {
+        "promptId": f"replay-{tag}",
+        "reason": "end_turn",
+        **idle,
+        "lastAssistantMessage": fact,
+        "last_assistant_message": fact,
+        "backgroundTasks": [],
+        "sessionCrons": [],
+    }
+    return [
+        ("SessionStart", "session-start", grok_event("session-start", first, None, source="new")),
+        ("Stop (a turn ended)", "turn", grok_event("turn", first, path, **turn)),
+        ("PreCompact", "pre-compact", grok_event("pre-compact", first, path, source="manual")),
+        (
+            "Stop (the session closed)",
+            "turn",
+            grok_event("turn", first, path, reason="shutdown", **idle),
+        ),
+        ("SessionEnd", "session-end", grok_event("session-end", first, path, reason="shutdown")),
+        (
+            "second SessionStart",
+            "session-start",
+            grok_event("session-start", second, None, source="new"),
+        ),
+    ]
+
+
 def grok_replay(hooks_file: Path, bridge: list[str] | None) -> tuple[bool, list[str]]:
     """Two replayed sessions as Grok Build runs the hooks (through `sh -c`), then recall through
     the bridge; (all passed, report lines)."""
@@ -433,33 +486,13 @@ def grok_replay(hooks_file: Path, bridge: list[str] | None) -> tuple[bool, list[
         tag = uuid.uuid4().hex[:8]
         fact = f"The release-{tag} deploy window opens on Tuesdays at 14:00 UTC, set by ops."
         ask = f"When does the release-{tag} deploy window open?"
-        first, second = f"replay-{tag}-1", f"replay-{tag}-2"
         path = Path(tmp) / "updates.jsonl"
-        acp_transcript(path, first, ask, fact)
-        steps: list[tuple[str, str, str, dict[str, Any]]] = [
-            ("SessionStart", "session-start", first, {"source": "new"}),
-            (
-                "Stop (a turn ended)",
-                "turn",
-                first,
-                {
-                    "reason": "end_turn",
-                    "stopHookActive": False,
-                    "stop_hook_active": False,
-                    "lastAssistantMessage": fact,
-                    "last_assistant_message": fact,
-                },
-            ),
-            ("PreCompact", "pre-compact", first, {"trigger": "manual"}),
-            ("Stop (the session closed)", "turn", first, {"reason": "shutdown"}),
-            ("SessionEnd", "session-end", first, {"reason": "exit"}),
-            ("second SessionStart", "session-start", second, {"source": "new"}),
-        ]
-        for label, kind, session, fields in steps:
+        acp_transcript(path, f"replay-{tag}-1", ask, fact)
+        for label, kind, event in grok_replay_steps(tag, fact, path):
             if kind not in found:
                 lines.append(f"skip: {label}: not installed")
                 continue
-            event = grok_event(kind, session, path, **fields)
+            session = str(event["sessionId"])
             environment = {
                 **os.environ,
                 "GROK_HOOK_EVENT": GROK_EVENTS[kind][1],

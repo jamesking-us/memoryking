@@ -178,9 +178,9 @@ class Files:
 # --- Codex and Grok Build: a marked block in the host's config.toml ----------------
 #
 # Both read `[mcp_servers.<name>]` tables with `command` and `args` from a TOML file. Grok
-# Build's own `grok mcp add` and `grok mcp remove` rewrite the whole file and drop its comments
-# (seen with grok 2.0.13), so setup writes the table itself, between two marker comments, and
-# `--remove` takes out exactly those lines.
+# Build's own `grok mcp add` and `grok mcp remove` rewrite the whole file and drop its comments,
+# so setup writes the table itself, between two marker comments, and `--remove` takes out exactly
+# those lines.
 
 
 def codex_block(command: list[str], begin: str = CODEX_BEGIN, end: str = CODEX_END) -> str:
