@@ -460,10 +460,15 @@ class RetrievalTests(unittest.TestCase):
         ).fetchone()[0]
         self.assertIn(self.obs["observation"], stored)
         # rendered as text, accepted knowledge and observations are separate sections
-        text = self.run_r(args=self.brief_args(query="timeout", format="text"))["text"]
+        rendered = self.run_r(args=self.brief_args(query="timeout", format="text"))
+        text = rendered["text"]
         self.assertLess(
             text.index("## Accepted knowledge"), text.index("## Unreviewed observations")
         )
+        # and the cited observation, captured beside the other one, is not brought back as a
+        # neighbouring turn of it
+        shown = {source["id"] for source in rendered["sources"]}
+        self.assertEqual({claim["revision"], outside["observation"]}, shown)
 
     def test_revisions_of_one_claim_are_listed_newest_first_whatever_their_ids(self):
         for family in ("alpha", "beta", "gamma", "delta"):
