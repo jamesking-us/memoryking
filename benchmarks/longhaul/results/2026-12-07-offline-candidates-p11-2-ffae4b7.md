@@ -86,7 +86,7 @@ No lookup took 1.5 s or more and none was empty. By stage (thread CPU, seeds 1, 
 
 ## Context coverage and gates
 
-`tools/dates_coverage.py --default-briefing --unit hooks --limit 12`, development seeds 1 to 5, base and new: identical figures (45 of 51 scored, all evidence 0.889, any 0.978, strict 0.778); only the latencies differ. Those briefings are text, where the rule does not act, and the hooks shape of that tool has no part keys, so identical figures are expected; the turn shape was not re-run for the same reason. The fresh-seed score and the reverted tree's gates are in the next sections.
+`tools/dates_coverage.py --default-briefing --unit hooks --limit 12`, development seeds 1 to 5, base and new: identical figures (45 of 51 scored, all evidence 0.889, any 0.978, strict 0.778); only the latencies differ. Those briefings are text, where the rule does not act, and the hooks shape of that tool has no part keys, so identical figures are expected; the turn shape was not re-run for the same reason. The fresh-seed score and the reverted tree's gates are in the sections below.
 
 ## Fresh seed 34 (scored once, the code frozen at `ffae4b7`; 24 needles)
 
@@ -115,4 +115,4 @@ No hook output was empty in any run of either code (the host was shared with oth
 
 ## Tests and checks
 
-The seven new tests passed on SQLite and on PostgreSQL (51 tests in `tests/test_lexical_search.py`; also `test_passages.py` 138, `test_retrieval.py` 30, `test_dense_retrieval.py` 13, `test_briefing_dates.py` 75, the long-history tests 287 and `test_host_hooks.py` 16), with `ruff` and `mypy` clean, at `ffae4b7`. They were removed with the rule. The PostgreSQL server ran from the packaged PostgreSQL 16 under its own system user through a wrapper, since the test host's user may not run `initdb`.
+The seven new tests passed on SQLite and on PostgreSQL (51 tests in `tests/test_lexical_search.py`; also `test_passages.py` 138, `test_retrieval.py` 30, `test_dense_retrieval.py` 13, `test_briefing_dates.py` 75, the long-history tests 287 and `test_host_hooks.py` 16), with `ruff` and `mypy` clean, at `ffae4b7`. They were removed with the rule. The PostgreSQL server ran from the packaged PostgreSQL 16 under its own system user through a wrapper, since the test host's user may not run `initdb`. With the rule reverted (commit `d01f902`), `tools/check.py` passed every step with no threshold changed (contracts and error codes, ruff, formatting, mypy, the TypeScript format check and tests, the unit tests, the Windows path tests, conformance, the documentation and examples, and the evidence-recall, retrieval-benchmark and stale-facts gates); its first run failed only the TypeScript client example, because the restarted test host had lost the workspace's package links, and passed after `npm ci`.
