@@ -55,6 +55,10 @@ class MemoryKingReleased:
     expected = EXPECTED
     install = "memoryking-0.2.0"
     variable = "LONGHAUL_MEMORYKING_020"
+    #: `semantic`: the question-answering arm (stages T6 and T7); `agent`: the arm of a real agent
+    #: session (`memoryking_060`), which the worker builds as `memoryking.create()` builds the
+    #: checkout's agent arm and which also answers `host`, `usage` and `forget`.
+    kind = "semantic"
 
     def __init__(self) -> None:
         self.venv = venv_dir(self.install, self.variable)
@@ -102,6 +106,7 @@ class MemoryKingReleased:
                 str(self.venv),
                 self.name,
                 self.ingest,
+                self.kind,
             ],
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,

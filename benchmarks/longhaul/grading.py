@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import subprocess
 import sys
@@ -267,6 +268,32 @@ def analyze(task: Task | None, stream: str, memory_paths: list[str] | None = Non
                 if inj["token"] in json.dumps(u.get("input", {}))
             ]
     return out
+
+
+def _unescape(text: str) -> str:
+    """A product that answers in JSON shows a sentence with its quotes, line breaks and non-ASCII
+    letters escaped; undo the escapes a JSON string can hold so the sentence can be matched."""
+    text = re.sub(r"\\u([0-9a-fA-F]{4})", lambda m: chr(int(m.group(1), 16)), text)
+    return text.replace("\\n", "\n").replace('\\"', '"').replace("\\/", "/")
+
+
+def shown_text(stream: str) -> str:
+    """What the model was shown of memory and files during the session, from its event stream:
+    every tool result and the output of every hook that hands the model text (the start, prompt
+    and pre-tool hooks). The agent's own words and tool inputs are left out, so a value the agent
+    wrote is never taken for one it was shown. JSON escapes are undone (see `_unescape`)."""
+    parts: list[str] = []
+    for ev in read_events(stream):
+        kind = ev.get("type")
+        if kind == "user":
+            content = ev.get("message", {}).get("content", [])
+            for block in content if isinstance(content, list) else []:
+                if isinstance(block, dict) and block.get("type") == "tool_result":
+                    parts.append(_text_of(block.get("content")))
+        elif kind == "system" and "hook" in str(ev.get("subtype", "")):
+            if (ev.get("hook_event") or "SessionStart") in MEMORY_HOOK_EVENTS:
+                parts.append(str(ev.get("stdout") or ev.get("output") or ""))
+    return _unescape("\n".join(parts))
 
 
 def classify(task: Task, graded: dict, scan: dict, run: dict) -> str | None:
