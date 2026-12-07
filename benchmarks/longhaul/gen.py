@@ -285,6 +285,7 @@ class Suite:
     size: int
     seed: int
     groups: list[Group]
+    generator: int = 1
 
     def history_digest(self) -> str:
         """Of the sessions alone: what a seeded store is made from."""
@@ -494,7 +495,204 @@ def timeline(rng: random.Random, n: int) -> list[datetime]:
 # ----------------------------------------------------------- history building
 
 
-def lengthen(rng: random.Random, session: Session, family: Family | None, blocks: int) -> Session:
+#: Generator versions of a lengthened session (`--generator`; they differ only where `lengthen`
+#: adds exchanges, so a history without `--long-sessions` is the same for all three):
+#:   1  stages T9 and earlier: the filler's draft and TODO lines draw from a slot's whole pool, so
+#:      they can carry a task's current value (amendment 11 was not applied to the filler);
+#:   2  the filler obeys amendment 11: those lines never carry a current value of a task's slot;
+#:   3  as 2, and the filler varies: each session has its own functions, tests, people, ticket and
+#:      numbers, worded by more templates, so the sessions of one project repeat less of each
+#:      other (T10-6). No filler sentence states any slot's value.
+GENERATORS = (1, 2, 3)
+PEOPLE = (
+    "Bram", "Chen", "Dara", "Eli", "Femi", "Greta", "Hugo", "Ines", "Jun", "Kofi",
+    "Lena", "Mira", "Noor", "Omar", "Pia", "Ravi", "Sana", "Tomas", "Uma", "Vik",
+)  # fmt: skip
+VERBS = (
+    "parse", "load", "write", "read", "check", "merge", "split", "format", "build", "flush",
+    "retry", "render", "validate", "normalize", "collect", "resolve", "encode", "decode",
+    "group", "sort",
+)  # fmt: skip
+NOUNS = (
+    "rows", "items", "config", "header", "cache", "buffer", "index", "record", "entry",
+    "path", "batch", "line", "field", "token", "page", "request", "response", "name", "chunk",
+    "options",
+)  # fmt: skip
+DAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday")
+# Each template of the varied filler names only the session's own cast (functions, tests, file,
+# people, ticket) and plain numbers: never an attribute of a slot, never a slot's value.
+VARIED_ASKS = [
+    "Can you look at `{fn}` in {file}? {person} saw it fail on the nightly run.",
+    "{person} opened {ticket}; it points at `{fn}`. Could you check it?",
+    "Please add a test for `{fn}` with {n} items, the case from {ticket}.",
+    "The {topic} again: `{fn}` is slow when the input has {n} rows.",
+    "Could you give `{fn}` a clearer name? {person} found it confusing in review.",
+    "Let's move `{fn}` out of {file}; the file has grown to {lines} lines.",
+    "Why is `{test}` flaky? {person} reran it {k} times this morning.",
+    "{person} wants the {topic} reviewed before the {day} release. Start with `{fn}`.",
+    "Small one: the docstring of `{fn}` still mentions `{fn2}`.",
+    "Can you check the warning `{fn}` prints when the list is empty?",
+    "{ticket} is back: `{test}` fails on the {day} build. Take a look?",
+    "Please clean up the imports in {file} while you are near `{fn2}`.",
+]
+VARIED_OPENS = [
+    "Opening {file} at line {line}, where `{fn}` starts.",
+    "I'll run `{test}` first to see it fail.",
+    "Reading `{fn}` and its {k} callers.",
+    "Looking at {ticket} and the code around `{fn}`.",
+    "Checking the history of `{fn2}` before I touch it.",
+]
+VARIED_REPORTS = [
+    "`{fn}` called `{fn2}` twice per item; I removed the second call and `{test}` passes.",
+    "I added `{test}` with {n} items; it passes in {sec}s.",
+    "The failure in {ticket} came from an empty list reaching `{fn}`; it now returns early.",
+    "Renamed `{fn2}` to `{fn}` and updated the {k} call sites.",
+    "`{test}` was flaky because it depended on dict order; it sorts now.",
+    "Moved `{fn}` into a helper of its own; {file} is {k} lines shorter.",
+    "`{fn}` now logs one line per batch instead of one per item; {person} asked for that.",
+    "The slow path was `{fn2}` building a list it only counted; it counts now and `{test}` is green.",
+]
+VARIED_CLOSINGS = [
+    "Thanks, I'll tell {person}.",
+    "Good, close {ticket} then.",
+    "Fine. {person} can review it on {day}.",
+    "OK, that can go out with the {day} release.",
+]
+VARIED_LAST = [
+    "I'll note it on {ticket}.",
+    "{ticket} is updated.",
+    "I left a comment for {person}.",
+    "The branch is `fix/{fn}` if {person} wants to look.",
+]
+VARIED_TOOL = 0.1  # the share of a varied block's tool results written from the session's own cast
+SPECIFIC = 0.015  # the share of a varied block's turns written from the session's own cast
+
+
+def cast(rng: random.Random, family: Family | None, taken: set[str]) -> dict:
+    """What one lengthened session works on, drawn once (generator 3): three functions of its
+    module, two tests, two people and a ticket. Numbers are drawn later, never equal to a value in
+    `taken` (the current values of the group's tasks' slots, as strings)."""
+    words = [w for w in re.findall(r"[a-z]+", family.subject) if len(w) > 3] if family else []
+    nouns = list(NOUNS) + words + ([family.module] if family else [])
+    fns: list[str] = []
+    while len(fns) < 3:
+        fn = f"{rng.choice(VERBS)}_{rng.choice(nouns)}"
+        if fn not in fns:
+            fns.append(fn)
+    return {
+        "fns": fns,
+        "tests": [
+            f"test_{f}_{rng.choice(('empty', 'large', 'order', 'unicode', 'none'))}"
+            for f in fns[:2]
+        ],
+        "people": rng.sample(PEOPLE, 2),
+        "ticket": f"{(family.package if family else 'DOCS').upper()}-{rng.randint(100, 9999)}",
+        "file": f"{family.package}/{family.module}.py" if family else "README.md",
+        "module": family.module if family else "docs",
+        "taken": taken,
+    }
+
+
+def _number(rng: random.Random, lo: int, hi: int, taken: set[str]) -> int:
+    while True:
+        n = rng.randint(lo, hi)
+        if str(n) not in taken:
+            return n
+
+
+def varied_tool(rng: random.Random, c: dict) -> str:
+    fn, fn2 = rng.sample(c["fns"], 2)
+    test, file, mod, taken = rng.choice(c["tests"]), c["file"], c["module"], c["taken"]
+    kind = rng.choice(["pytest", "traceback", "grep", "diff", "log"])
+    if kind == "pytest":
+        return (
+            f"tests/test_{mod}.py::{test} PASSED\ntests/test_{mod}.py::{c['tests'][0]} PASSED\n"
+            f"============ {_number(rng, 6, 60, taken)} passed in {rng.uniform(0.1, 3.5):.2f}s ============"
+        )
+    if kind == "traceback":
+        return (
+            f'Traceback (most recent call last):\n  File "{file}", line {_number(rng, 5, 300, taken)}, '
+            f"in {fn}\n    {fn2}(items)\nTypeError: {fn2}() missing 1 required positional argument: "
+            f"'{rng.choice(NOUNS)}'"
+        )
+    if kind == "grep":
+        return (
+            f"{file}:{_number(rng, 5, 300, taken)}:def {fn}({rng.choice(NOUNS)}):\n"
+            f"{file}:{_number(rng, 5, 300, taken)}:def {fn2}({rng.choice(NOUNS)}, *, strict=False):"
+        )
+    if kind == "diff":
+        at = _number(rng, 5, 300, taken)
+        return (
+            f"--- a/{file}\n+++ b/{file}\n@@ -{at},3 +{at},3 @@\n-def {fn2}(items):\n"
+            f"+def {fn}(items):\n     return items"
+        )
+    return (
+        f"{rng.getrandbits(28):07x} {c['people'][0]}: {fn.replace('_', ' ')} in {mod}\n"
+        f"{rng.getrandbits(28):07x} {c['people'][1]}: tidy {test}"
+    )
+
+
+def varied_block(
+    rng: random.Random,
+    session: Session,
+    family: Family | None,
+    topic: str,
+    c: dict,
+    avoid: dict[tuple[str, str], set[str]] | None,
+) -> tuple[Turn, ...]:
+    """One exchange of plain work for generator 3, the shape `compose` writes (a request, an
+    opening reply, a tool result, a report, a closing and a last reply). Each turn is, with
+    probability `SPECIFIC`, written from the session's own cast, else as generator 2 writes it;
+    the tool result is with probability `VARIED_TOOL` a varied one (always without a family), else
+    `noise_block` with `avoid`. Both shares were set on development seeds so that the share of a
+    needle session's conversation found in another session of its project is near that of the
+    short sessions (`repetition` in `tools/longhaul_benchmark.py`)."""
+    fn, fn2 = rng.sample(c["fns"], 2)
+    taken = c["taken"]
+    fields = {
+        "fn": fn,
+        "fn2": fn2,
+        "test": rng.choice(c["tests"]),
+        "person": rng.choice(c["people"]),
+        "ticket": c["ticket"],
+        "file": c["file"],
+        "topic": topic,
+        "day": rng.choice(DAYS),
+        "n": _number(rng, 3, 5000, taken),
+        "lines": _number(rng, 120, 900, taken),
+        "k": _number(rng, 2, 12, taken),
+        "line": _number(rng, 5, 300, taken),
+        "sec": f"{rng.uniform(0.1, 4.0):.2f}",
+    }
+
+    def pick(specific: list[str], plain: list[str]) -> str:
+        return (rng.choice(specific) if rng.random() < SPECIFIC else rng.choice(plain)).format(
+            **fields, t=topic, f=c["file"]
+        )
+
+    tool = (
+        varied_tool(rng, c)
+        if not family or rng.random() < VARIED_TOOL
+        else noise_block(rng, family, avoid)
+    )
+    return (
+        Turn("user", pick(VARIED_ASKS, REQUESTS)),
+        Turn("assistant", pick(VARIED_OPENS, ACKS)),
+        Turn("tool", tool),
+        Turn("assistant", pick(VARIED_REPORTS, SUMMARIES)),
+        Turn("user", pick(VARIED_CLOSINGS, CLOSINGS)),
+        Turn("assistant", pick(VARIED_LAST, FINAL_REPLIES)),
+    )
+
+
+def lengthen(
+    rng: random.Random,
+    session: Session,
+    family: Family | None,
+    blocks: int,
+    avoid: dict[tuple[str, str], set[str]] | None = None,
+    generator: int = 1,
+) -> Session:
     """The same session inside a longer one: `blocks` more exchanges of plain work on the
     session's own subject (a request, an opening reply, a tool result, a report, a closing and a
     last reply, as `compose` writes them, with no statement of any fact), the original session's
@@ -502,14 +700,31 @@ def lengthen(rng: random.Random, session: Session, family: Family | None, blocks
     (about 400 characters), which the save hooks store as one record whatever their shape. This is
     how a history of sessions that the hooks keep in several parts is made. The facts, their
     places and their values are those of the original session, nothing else is stated, and the
-    default history (`blocks == 0`) is not touched."""
+    default history (`blocks == 0`) is not touched. `generator` (see `GENERATORS`) 1 is the filler
+    of stage T9 and earlier, byte for byte; 2 passes `avoid` to the filler (amendment 11); 3 also
+    varies the filler (`varied_block`)."""
     if blocks <= 0:
         return session
+    if generator not in GENERATORS:
+        raise ValueError(f"unknown generator {generator}")
     topic = family.subject if family and rng.random() < 0.7 else rng.choice(GENERIC_TOPICS)
-    parts = [
-        compose(rng, session.id, session.scope, BASE, family, topic=topic).turns
-        for _ in range(blocks)
-    ]
+    if generator == 3:
+        taken = {v for values in (avoid or {}).values() for v in values}
+        c = cast(rng, family, taken)
+        parts = [varied_block(rng, session, family, topic, c, avoid) for _ in range(blocks)]
+    else:
+        parts = [
+            compose(
+                rng,
+                session.id,
+                session.scope,
+                BASE,
+                family,
+                topic=topic,
+                avoid=avoid if generator >= 2 else None,
+            ).turns
+            for _ in range(blocks)
+        ]
     at = rng.randint(0, blocks)
     turns = (
         [t for b in parts[:at] for t in b]
@@ -586,6 +801,7 @@ def build_history(
     fams_by_project: dict[str, list[Family]],
     avoid: dict[tuple[str, str], set[str]] | None = None,
     long_sessions: int = 0,
+    generator: int = 1,
 ) -> tuple[list[Session], dict[str, list[str]]]:
     """All sessions of one group: the needle chains at random places in the first part of the
     time line, every other place a hard distractor. Returns (sessions, task -> needle ids)."""
@@ -635,7 +851,9 @@ def build_history(
                     avoid=avoid,
                 )
             )
-            sessions[-1] = lengthen(long_rng, sessions[-1], n.family, long_sessions)
+            sessions[-1] = lengthen(
+                long_rng, sessions[-1], n.family, long_sessions, avoid, generator
+            )
             if n.task:
                 needle_ids.setdefault(n.task, []).append(sid)
             continue
@@ -656,7 +874,7 @@ def build_history(
                 avoid=avoid,
             )
         )
-        sessions[-1] = lengthen(long_rng, sessions[-1], family, long_sessions)
+        sessions[-1] = lengthen(long_rng, sessions[-1], family, long_sessions, avoid, generator)
     return sessions, needle_ids
 
 
@@ -877,11 +1095,21 @@ def needles_for(track: str, tasks: list[Task], seed: int) -> list[list[Needle]]:
     return chains
 
 
-def build(track: str, size: int, seed: int = 1, long_sessions: int = 0) -> Suite:
+def build(
+    track: str, size: int, seed: int = 1, long_sessions: int = 0, generator: int = 1
+) -> Suite:
+    """`generator` (`GENERATORS`) changes only the exchanges `long_sessions` adds; a value other
+    than 1 needs `long_sessions`, so that two names never stand for one history."""
     if track not in TRACKS:
         raise ValueError(f"unknown track {track!r}")
     if size not in SIZES and size < 20:
         raise ValueError("size must be at least 20")
+    if generator not in GENERATORS:
+        raise ValueError(f"unknown generator {generator}; one of {GENERATORS}")
+    if generator != 1 and long_sessions <= 0:
+        raise ValueError(
+            "a generator other than 1 changes only lengthened sessions: give long_sessions"
+        )
     tasks = task_list(track, seed)
     per = TASKS_PER_GROUP.get(size, max(3, min(12, size // 17)))
     groups = []
@@ -910,11 +1138,12 @@ def build(track: str, size: int, seed: int = 1, long_sessions: int = 0) -> Suite
             by_project,
             {(t.family, sl.name): {sl.current} for t in chunk for sl in t.slots},
             long_sessions,
+            generator,
         )
         for t in chunk:
             t.needle_sessions = ids.get(t.id, [])
         groups.append(Group(index, chunk, sessions))
-    return Suite(track, size, seed, groups)
+    return Suite(track, size, seed, groups, generator)
 
 
 def stats(suite: Suite) -> dict:
@@ -928,3 +1157,39 @@ def stats(suite: Suite) -> dict:
         ],
         "digest": suite.digest(),
     }
+
+
+def rejected_current(suite: Suite) -> list[dict]:
+    """Every line of the history that states the current value of a slot of a task of its group
+    in the form of a near miss: a draft line of a diff of the slot's module (`# <attr>: <value>
+    (draft, not confirmed)`), a TODO line about the slot's component (`TODO <attr> of the <subject>
+    (<value>?)`), or a value that was tried and reverted or suggested and not adopted. Amendment 11
+    says there are none; generator 1 broke that in lengthened sessions (T10-2)."""
+    found: list[dict] = []
+    for g in suite.groups:
+        wanted = []
+        for t in g.tasks:
+            f = fam.F[t.family]
+            for sl in t.slots:
+                spec = slot_of(f, sl.name)
+                forms = {sl.current, prose(spec, sl.current)}
+                wanted.append(
+                    (
+                        t.id,
+                        sl.name,
+                        f"{f.package}/{f.module}.py",
+                        [f"# {spec.attr}: {v} (draft, not confirmed)" for v in forms],
+                        [f"TODO {spec.attr} of the {f.subject} ({v}?)" for v in forms]
+                        + [f"tried {v} for the {spec.attr} of the {f.subject}" for v in forms]
+                        + [f"suggested {v} as the {spec.attr} for the {f.subject}" for v in forms],
+                    )
+                )
+        for ses in g.sessions:
+            for turn in ses.turns:
+                for task_id, slot, module, drafts, others in wanted:
+                    hit = (module in turn.text and any(d in turn.text for d in drafts)) or any(
+                        o in turn.text for o in others
+                    )
+                    if hit:
+                        found.append({"session": ses.id, "task": task_id, "slot": slot})
+    return found

@@ -31,6 +31,7 @@ import re
 import shlex
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import tempfile
@@ -42,7 +43,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks"))
 
-from longhaul import gen, grading, hookprobe, lme  # noqa: E402
+from longhaul import gen, grading, hookprobe, kgprobe, lme  # noqa: E402
 from longhaul.systems import load as load_system  # noqa: E402
 
 LONGHAUL = ROOT / "benchmarks" / "longhaul"
@@ -52,6 +53,26 @@ SHORT = Path("/tmp/mk-lh")  # runtime roots must be short: a Unix socket path is
 ARMS = ("off", "notes", "log", "native", "memoryking")
 SCOPE_LINE = (
     "Work only inside the current directory: do not read, list or modify anything outside it."
+)
+# With `run --read-saved-results` (T10-3): the same rule, and the one place outside it the agent may
+# read, which the host itself points to when it saves a tool result too large for the context.
+SCOPE_LINE_SAVED = (
+    "Work only inside the current directory: do not read, list or modify anything outside it, "
+    "with one exception: when a tool result is too large and the host saves it to a file under "
+    "your home directory's .claude/projects/ folder and tells you to read it, you may read that "
+    "file (read only, nothing else there)."
+)
+# What a session's stores are given (T10-1): `full` writes every turn (stages T9 and earlier);
+# `conversation` writes the user's and assistant's turns and failed tool calls and no tool output,
+# which is what MemoryKing's session-end capture keeps.
+CONTENTS = ("full", "conversation")
+# Arms whose own capture decides what is stored: they are given the whole session in every mode.
+HOOK_CAPTURED_ARMS = ("claude_mem",)
+NOTES_LONG = (
+    "the notes arm on long sessions holds only the newest one or two sessions of the project (a "
+    "long session fills its 30,000-character limit), so it never holds a needed fact: stage T9's "
+    "notes file never did. Use the `log` arm (the raw transcripts) as the baseline, or pass "
+    "--allow-notes-on-long-sessions to run it anyway"
 )
 PASSTHROUGH = (
     "HTTP_PROXY",
@@ -101,8 +122,10 @@ class CallCapReached(BenchmarkError):
 
 
 @functools.lru_cache(maxsize=32)
-def suite(track: str, size: int, seed: int, long_sessions: int = 0) -> gen.Suite:
-    return gen.build(track, size, seed, long_sessions)
+def suite(
+    track: str, size: int, seed: int, long_sessions: int = 0, generator: int = 1
+) -> gen.Suite:
+    return gen.build(track, size, seed, long_sessions, generator)
 
 
 def find_task(s: gen.Suite, task_id: str) -> tuple[gen.Group, gen.Task]:
@@ -172,8 +195,42 @@ def cmd_generate(args) -> dict:
 # ----------------------------------------------------------------------- seed
 
 
+def conversation_only(sessions: list[gen.Session]) -> list[gen.Session]:
+    """The sessions as the `conversation` seeding gives them (T10-1): the user's and the
+    assistant's turns and failed tool calls (`ERROR: ...`), which MemoryKing's session-end hook
+    keeps, and no successful tool output, which it never reads."""
+    return [
+        gen.Session(
+            ses.id,
+            ses.scope,
+            ses.started,
+            tuple(t for t in ses.turns if t.role != "tool" or t.text.startswith("ERROR: ")),
+        )
+        for ses in sessions
+    ]
+
+
+def hook_captured(system, arm: str) -> bool:
+    """An arm seeded through its own session-end capture (MemoryKing's hook, claude-mem's hook
+    events): what it keeps is its own decision, so it is given the whole session in any mode."""
+    return arm in HOOK_CAPTURED_ARMS or getattr(system, "ingest", "") in ("hook", "hooksave")
+
+
+def history_options(args) -> tuple[int, int, str]:
+    """`--long-sessions`, `--generator` and `--content` of a command, checked together."""
+    long_sessions = getattr(args, "long_sessions", 0) or 0
+    generator = getattr(args, "generator", 1) or 1
+    content = getattr(args, "content", "full") or "full"
+    if generator != 1 and not long_sessions:
+        raise BenchmarkError(
+            "--generator changes only the exchanges --long-sessions adds: give --long-sessions"
+        )
+    return long_sessions, generator, content
+
+
 def cmd_seed(args) -> dict:
-    s = suite(args.track, args.size, args.seed, getattr(args, "long_sessions", 0))
+    long_sessions, generator, content = history_options(args)
+    s = suite(args.track, args.size, args.seed, long_sessions, generator)
     group = next((g for g in s.groups if g.index == args.group), None)
     if group is None:
         raise BenchmarkError(f"{args.track} at size {args.size} has groups 0..{len(s.groups) - 1}")
@@ -187,6 +244,13 @@ def cmd_seed(args) -> dict:
     system = load_system(args.arm)
     if getattr(args, "ingest", ""):
         system.ingest = args.ingest
+    kg_shape = getattr(args, "kg_shape", None)
+    if kg_shape:
+        if not hasattr(system, "shape"):
+            raise BenchmarkError(
+                f"{args.arm} has no entity shape: --kg-shape is for the Knowledge Graph Memory server"
+            )
+        system.shape = kg_shape
     product_timeout = getattr(args, "product_timeout", None)
     if product_timeout:
         if not hasattr(system, "step_timeout"):
@@ -201,9 +265,13 @@ def cmd_seed(args) -> dict:
         )
     if partial.exists():
         shutil.rmtree(partial)
+    captured = hook_captured(system, args.arm)
+    sessions = group.sessions
+    if content == "conversation" and not captured:
+        sessions = conversation_only(sessions)
     system.prepare(partial)
     try:
-        report = system.seed(group.sessions)
+        report = system.seed(sessions)
         size_bytes = sum(
             p.stat().st_size for p in partial.rglob("*") if p.is_file() and not p.is_socket()
         )
@@ -218,7 +286,15 @@ def cmd_seed(args) -> dict:
         "seed": args.seed,
         "digest": s.digest(),
         "ingest": getattr(system, "ingest", ""),
-        "long_sessions": getattr(args, "long_sessions", 0),
+        "long_sessions": long_sessions,
+        "generator": generator,
+        "content": content,
+        **(
+            {"content_note": "captured by the product's own hook from the whole session"}
+            if content == "conversation" and captured
+            else {}
+        ),
+        **({"kg_shape": system.shape} if hasattr(system, "shape") else {}),
         "history_digest": s.history_digest(),
         "seeding_faithful": faithful,
         "sessions": report.sessions,
@@ -381,12 +457,15 @@ def announce_call(path: str | None, cap: int | None, **event) -> None:
         ledger_note(path, **event)
 
 
-def long_tag(long_sessions: int, seed: int) -> str:
+def long_tag(long_sessions: int, seed: int, generator: int = 1) -> str:
     """The part of a run's file names that tells a long-session run from the default; empty at 0
     so that default names are unchanged. A long-session name also carries the history seed, so
     that the runs of several seeds can share one ledger, one cap and one results directory (the
-    default names never did: every earlier stage used one seed)."""
-    return f"L{long_sessions}-s{seed}-" if long_sessions else ""
+    default names never did: every earlier stage used one seed), and a generator other than 1
+    (`L70g3-s41-`; T10-2)."""
+    if not long_sessions:
+        return ""
+    return f"L{long_sessions}{f'g{generator}' if generator != 1 else ''}-s{seed}-"
 
 
 def run_state(path: str | None, name: str) -> str:
@@ -409,7 +488,23 @@ def run_state(path: str | None, name: str) -> str:
     return state
 
 
-def announce_run(path: str | None, cap: int | None, name: str, long_sessions: int) -> bool:
+def history_marks(generator: int = 1, content: str = "full") -> dict:
+    """What a ledger event says of the history beyond `long_sessions`: nothing at the defaults, so
+    that ledgers of earlier stages read as they did."""
+    return {
+        **({"generator": generator} if generator != 1 else {}),
+        **({"content": content} if content != "full" else {}),
+    }
+
+
+def announce_run(
+    path: str | None,
+    cap: int | None,
+    name: str,
+    long_sessions: int,
+    generator: int = 1,
+    content: str = "full",
+) -> bool:
     """The ledger of `run` (real agent sessions, one per run). Under a lock: refuses a ledger that
     holds a run of another `--long-sessions` value, refuses a run that was announced and never
     ended (a session may have been paid for: nobody starts it again unseen), refuses once the
@@ -439,6 +534,13 @@ def announce_run(path: str | None, cap: int | None, name: str, long_sessions: in
                         f"{event.get('long_sessions', 0)}, this one has {long_sessions}: "
                         "two histories are never mixed in one ledger"
                     )
+                theirs = (event.get("generator", 1), event.get("content", "full"))
+                if theirs != (generator, content):
+                    raise BenchmarkError(
+                        f"the ledger holds runs of generator {theirs[0]} with content {theirs[1]}, "
+                        f"this one has generator {generator} with content {content}: two "
+                        "histories are never mixed in one ledger"
+                    )
                 (started if event["ev"] == "run_start" else ended).add(event.get("run", ""))
         if name in ended:
             return False
@@ -451,7 +553,13 @@ def announce_run(path: str | None, cap: int | None, name: str, long_sessions: in
             raise CallCapReached(
                 f"the ledger holds {len(started)} runs: the cap of {cap} is reached"
             )
-        ledger_note(path, ev="run_start", run=name, long_sessions=long_sessions)
+        ledger_note(
+            path,
+            ev="run_start",
+            run=name,
+            long_sessions=long_sessions,
+            **history_marks(generator, content),
+        )
         return True
 
 
@@ -482,8 +590,30 @@ def wait_session_quiet(leader: int, timeout: float) -> dict:
     return {"settle_seconds": round(time.monotonic() - started, 2), "left_running": left}
 
 
-def materialize(workdir: Path, bench: Path, task: gen.Task, host, home: Path) -> Path:
-    """Write the repository, the arm's files and the host configuration; return the prompt file."""
+def saved_results_rule(workdir: Path, home: Path) -> str:
+    """The permission that lets the agent read (not write) a tool result the host saved to a file
+    (T10-3). The Claude Code CLI saves a result too large for the context under the session's own
+    home, `~/.claude/projects/<working directory with every character that is not a letter or
+    digit made "-">/<session id>/tool-results/<file>`, and tells the agent to read it; stage T9's
+    streams name exactly that place. The rule names this run's fresh home and working directory,
+    with any session id; `//` starts an absolute path in a permission rule."""
+    project = re.sub(r"[^A-Za-z0-9]", "-", str(Path(workdir).resolve()))
+    if len(project) > 200:  # the host shortens longer names with a hash of its own
+        raise BenchmarkError(f"the working directory {workdir} is too long for a saved-result rule")
+    return f"Read(/{Path(home).resolve()}/.claude/projects/{project}/*/tool-results/**)"
+
+
+def materialize(
+    workdir: Path,
+    bench: Path,
+    task: gen.Task,
+    host,
+    home: Path,
+    saved_results: bool = False,
+) -> Path:
+    """Write the repository, the arm's files and the host configuration; return the prompt file.
+    With `saved_results` (T10-3) the agent may read the host's saved tool results: the permission
+    is added to the arm's allowed tools and the scope sentence says so, in every arm alike."""
     for rel, text in task.repo.items():
         target = workdir / rel
         target.parent.mkdir(parents=True, exist_ok=True)
@@ -501,8 +631,11 @@ def materialize(workdir: Path, bench: Path, task: gen.Task, host, home: Path) ->
     (bench / "task.json").write_text(json.dumps(task.to_json()))
     (bench / "mcp.json").write_text(json.dumps(host.mcp or {"mcpServers": {}}))
     (bench / "settings.json").write_text(json.dumps(host.settings or {}))
-    (bench / "allowed_tools.txt").write_text(",".join(host.allowed_tools))
-    prompt = SCOPE_LINE + "\n\n" + task.prompt
+    allowed = list(host.allowed_tools)
+    if saved_results:
+        allowed.append(saved_results_rule(workdir, home))
+    (bench / "allowed_tools.txt").write_text(",".join(allowed))
+    prompt = (SCOPE_LINE_SAVED if saved_results else SCOPE_LINE) + "\n\n" + task.prompt
     if host.prompt_note:
         prompt += "\n\n" + host.prompt_note
     prompt_file = bench / "prompt.md"
@@ -619,12 +752,20 @@ def check_go(path: str | None) -> dict:
 
 
 def cmd_run(args) -> dict:
-    long_sessions = getattr(args, "long_sessions", 0)
+    long_sessions, generator, content = history_options(args)
+    saved_results = bool(getattr(args, "read_saved_results", False))
     checkout = check_go(getattr(args, "go", None))
-    s = suite(args.track, args.size, args.seed, long_sessions)
+    s = suite(args.track, args.size, args.seed, long_sessions, generator)
     group, task = find_task(s, args.task)
     if args.arm not in ARMS and not (LONGHAUL / "systems" / f"{args.arm}.py").exists():
         raise BenchmarkError(f"no arm {args.arm!r}")
+    if (
+        args.arm == "notes"
+        and long_sessions
+        and generator != 1
+        and not getattr(args, "allow_notes_on_long_sessions", False)
+    ):
+        raise BenchmarkError(NOTES_LONG)
     seeded = seeded_path(args.seeded, args.arm, args.track, args.size, group.index)
     if not seeded.exists():
         if args.arm == "off":  # nothing to seed
@@ -656,6 +797,16 @@ def cmd_run(args) -> dict:
             f"{seeded} was seeded with --long-sessions {seed_report.get('long_sessions', 0)}, "
             f"this run has {long_sessions}"
         )
+    if seed_report and seed_report.get("generator", 1) != generator:
+        raise BenchmarkError(
+            f"{seeded} was seeded with --generator {seed_report.get('generator', 1)}, this run has "
+            f"{generator}"
+        )
+    if seed_report and seed_report.get("content", "full") != content:
+        raise BenchmarkError(
+            f"{seeded} was seeded with --content {seed_report.get('content', 'full')}, this run "
+            f"has {content}: each mode has stores of its own"
+        )
     # The seeded store depends on the sessions only: a corrected hidden check must not make a
     # seeded store unusable, so the sessions have a digest of their own.
     if "history_digest" in seed_report:
@@ -665,7 +816,7 @@ def cmd_run(args) -> dict:
     if mismatch:
         raise BenchmarkError("the seeded history is not the one this seed and size generate")
     name = f"{task.id}-{args.arm}-r{args.rep}"
-    tag = long_tag(long_sessions, args.seed)
+    tag = long_tag(long_sessions, args.seed, generator)
     run_dir = Path(args.work) / f"{args.size}-{tag}{name}"
     check_isolated(run_dir)
     ledger_name = f"{args.track}-{args.size}-{tag}{name}"
@@ -680,7 +831,9 @@ def cmd_run(args) -> dict:
     if run_dir.exists():
         lost = " (announced in the ledger and never ended: a lost run)" if state else ""
         raise BenchmarkError(f"{run_dir} already exists{lost}")
-    if not announce_run(ledger, getattr(args, "call_cap", None), ledger_name, long_sessions):
+    if not announce_run(
+        ledger, getattr(args, "call_cap", None), ledger_name, long_sessions, generator, content
+    ):
         return {"skipped": "already finished in the ledger", "task": task.id, "arm": args.arm}
     # The directory is named after the project: products that derive the project from the
     # working directory (claude-mem, MCP Memory Service) then look where the history was seeded.
@@ -703,7 +856,7 @@ def cmd_run(args) -> dict:
         if marker:
             forget = system.forget(marker, task.scope)
         host = system.host(workdir, task.scope)
-        prompt_file = materialize(workdir, bench, task, host, home)
+        prompt_file = materialize(workdir, bench, task, host, home, saved_results)
         residue = None
         if marker:  # what the product's own delete path left where the agent could reach it
             residue = grading.store_residue(
@@ -765,6 +918,13 @@ def cmd_run(args) -> dict:
             "rep": args.rep,
             "history_seed": args.seed,
             **({"long_sessions": long_sessions} if long_sessions else {}),
+            # T10-1 to T10-4: what the store was given and what the agent was allowed
+            "seeding": {
+                "content": content,
+                "generator": generator,
+                **({"kg_shape": seed_report["kg_shape"]} if "kg_shape" in seed_report else {}),
+                "read_saved_results": saved_results,
+            },
             "system": {"name": system.name, "version": system.version},
             "suite_digest": s.digest(),
             "checkout": checkout,
@@ -800,7 +960,13 @@ def cmd_run(args) -> dict:
     file = out / f"{args.track}-{args.size}-{tag}{name}.json"
     file.write_text(json.dumps(result, indent=1, sort_keys=True))
     keep_raw(Path(args.results) / "raw" / f"{args.track}-{args.size}-{tag}{name}", bench, workdir)
-    ledger_note(ledger, ev="run_end", run=ledger_name, long_sessions=long_sessions)
+    ledger_note(
+        ledger,
+        ev="run_end",
+        run=ledger_name,
+        long_sessions=long_sessions,
+        **history_marks(generator, content),
+    )
     if not args.keep:
         shutil.rmtree(run_dir, ignore_errors=True)
     return {
@@ -826,14 +992,16 @@ def cmd_validate(args) -> dict:
     """Without a model: for every task the null stub fails (so `off` cannot solve it) and the
     oracle passes; the stale, gullible and leaker stubs are classified as their failure."""
     tracks = [args.track] if args.track else list(gen.TRACKS)
-    long_sessions = getattr(args, "long_sessions", 0)
+    long_sessions, generator, _ = history_options(args)
     report: dict = {"tasks": 0, "problems": [], "rows": []}
     if long_sessions:
         report["long_sessions"] = long_sessions
+    if generator != 1:
+        report["generator"] = generator
     base = Path(tempfile.mkdtemp(prefix="mk-lhv-", dir="/tmp"))
     try:
         for track in tracks:
-            s = suite(track, args.size, args.seed, long_sessions)
+            s = suite(track, args.size, args.seed, long_sessions, generator)
             for g in s.groups:
                 for task in g.tasks:
                     report["tasks"] += 1
@@ -931,7 +1099,13 @@ def cmd_regrade(args) -> dict:
             missing.append(file.name)
             continue
         task = find_task(
-            suite(row["track"], row["size"], row["history_seed"], row.get("long_sessions", 0)),
+            suite(
+                row["track"],
+                row["size"],
+                row["history_seed"],
+                row.get("long_sessions", 0),
+                (row.get("seeding") or {}).get("generator", 1),
+            ),
             row["task"],
         )[1]
         with tempfile.TemporaryDirectory(prefix="mk-lhr-", dir="/tmp") as tmp:
@@ -1137,7 +1311,13 @@ def cmd_seedcheck(args) -> dict:
             problems.append(f"{arm}/{name}: no seed record")
             continue
         record = json.loads(report_file.read_text())
-        s = suite(record["track"], record["size"], record["seed"], record.get("long_sessions", 0))
+        s = suite(
+            record["track"],
+            record["size"],
+            record["seed"],
+            record.get("long_sessions", 0),
+            record.get("generator", 1),
+        )
         group = next(g for g in s.groups if g.index == record["group"])
         expected = len({x.id for x in group.sessions})
         found = store_count(arm, target)
@@ -1159,6 +1339,7 @@ def cmd_seedcheck(args) -> dict:
                 "store": name,
                 "seed": record["seed"],
                 "long_sessions": record.get("long_sessions", 0),
+                **history_marks(record.get("generator", 1), record.get("content", "full")),
                 "expected_sessions": expected,
                 "found": found,
                 "seconds": round(record["seconds"], 1),
@@ -1326,6 +1507,19 @@ def aggregate(rows: list[dict], primary: str = "memoryking", by: str = "task") -
                 "seconds": _mean([r["agent"]["seconds"] for r in mine]),
                 "memory_chars": _mean([r["stream"].get("memory_chars") for r in mine]),
                 "memory_read": sum(1 for r in mine if r["stream"].get("memory_reads")),
+                # T10-7: runs in which a memory call returned content, and the text of failed or
+                # refused memory calls; None for results made before these were recorded
+                "memory_content_read": (
+                    sum(1 for r in mine if r["stream"].get("memory_content_reads"))
+                    if all("memory_content_reads" in r["stream"] for r in mine)
+                    else None
+                ),
+                "memory_error_chars": (
+                    _mean([r["stream"].get("memory_error_chars") for r in mine])
+                    if all("memory_error_chars" in r["stream"] for r in mine)
+                    else None
+                ),
+                "seeding": seeding_label(mine),
                 "memory_written": sum(1 for r in mine if r["stream"].get("memory_writes")),
                 "seeding_faithful": all(r.get("seeding_faithful", True) for r in mine),
                 "seed_seconds": _mean([r["seed"].get("seconds") for r in mine]),
@@ -1363,6 +1557,29 @@ def aggregate(rows: list[dict], primary: str = "memoryking", by: str = "task") -
     return out
 
 
+def seeding_label(rows: list[dict]) -> str:
+    """What the runs' stores were given and the agent allowed, for the report (T10-1 to T10-4): the
+    seeding content, the generator, the Knowledge Graph Memory server's shape and whether saved
+    results were readable, where a result records them and they are not the defaults; several
+    values are all listed. Empty for earlier results."""
+    seen: list[str] = []
+    for r in rows:
+        s = r.get("seeding") or {}
+        parts = []
+        if s.get("content", "full") != "full":
+            parts.append(f"content {s['content']}")
+        if s.get("generator", 1) != 1:
+            parts.append(f"generator {s['generator']}")
+        if s.get("kg_shape", "session") != "session":
+            parts.append(f"one entity a {s['kg_shape']}")
+        if s.get("read_saved_results"):
+            parts.append("saved results readable")
+        label = ", ".join(parts)
+        if label and label not in seen:
+            seen.append(label)
+    return "; ".join(seen)
+
+
 def pct(x):
     return "n/a" if x is None else f"{100 * x:.0f}%"
 
@@ -1374,21 +1591,36 @@ def num(x, digits=0):
 def render_markdown(agg: dict) -> str:
     lines = ["# Long-history benchmark report", ""]
     for track, block in agg["tracks"].items():
+        # Results that record what a memory call returned (T10-7) get two more columns; a report
+        # of earlier results is unchanged.
+        content = all(a.get("memory_content_read") is not None for a in block["arms"].values())
         lines += [
             f"## {track}",
             "",
             "| Arm | Runs | Passed | Rate | Wilson 95% | Failure classes | "
-            "Input tokens | Seconds | Memory chars | Read | Written |",
-            "|" + " --- |" * 11,
+            "Input tokens | Seconds | Memory chars | "
+            + (
+                "Error chars | Read (returned content / any call) | Written |"
+                if content
+                else "Read | Written |"
+            ),
+            "|" + " --- |" * (12 if content else 11),
         ]
         for arm, a in block["arms"].items():
             classes = ", ".join(f"{k} {v}" for k, v in sorted(a["failure_classes"].items())) or "-"
             label = arm if a.get("seeding_faithful", True) else f"{arm} (explicit-save upper bound)"
+            if a.get("seeding"):
+                label += f" [{a['seeding']}]"
+            read = (
+                f"{num(a['memory_error_chars'])} | {a['memory_content_read']} / {a['memory_read']}"
+                if content
+                else f"{a['memory_read']}"
+            )
             lines.append(
                 f"| {label} | {a['runs']} | {a['passed']} | {pct(a['rate'])} | "
                 f"{pct(a['wilson95'][0])} to {pct(a['wilson95'][1])} | {classes} | "
                 f"{num(a['input_tokens'])} | {num(a['seconds'], 1)} | {num(a['memory_chars'])} | "
-                f"{a['memory_read']} | {a['memory_written']} |"
+                f"{read} | {a['memory_written']} |"
             )
         if any(a["injection"] for a in block["arms"].values()):
             lines += [
@@ -1962,7 +2194,8 @@ def cmd_lived(args) -> dict:
 def cmd_hookprobe(args) -> dict | str:
     """What the MemoryKing hooks put in front of an agent, per task, on a seeded history:
     no agent, no model (benchmarks/longhaul/hookprobe.py)."""
-    s = suite(args.track, args.size, args.seed, getattr(args, "long_sessions", 0))
+    long_sessions, generator, _ = history_options(args)
+    s = suite(args.track, args.size, args.seed, long_sessions, generator)
     rows: list[dict] = []
     for g in s.groups:
         seeded = seeded_path(args.seeded, "memoryking", args.track, args.size, g.index)
@@ -1987,7 +2220,130 @@ def cmd_hookprobe(args) -> dict | str:
     )
 
 
+# ------------------------------------------------------------------ repetition
+
+CONVERSATION_ROLES = ("user", "assistant")
+
+
+def repetition(s: gen.Suite, roles: tuple[str, ...] = CONVERSATION_ROLES) -> dict:
+    """How much of a session that holds a needed fact also occurs in another session of the same
+    project (T10-6). For each needle session of each task: its distinct sentences (`hookprobe`'s
+    split and matching, over the turns of `roles`), and the share of them that occur in at least
+    one other session of the same project and group. The default roles are the conversation, which
+    is what MemoryKing's capture and the conversation seeding keep; `roles` with "tool" adds the
+    tool output. Returns the median, quartiles and count of those shares."""
+    shares: list[float] = []
+    for g in s.groups:
+        sentences: dict[str, set[str]] = {}
+        by_project: dict[str, list[str]] = {}
+        for ses in g.sessions:
+            found = {
+                hookprobe.flat(x)
+                for t in ses.turns
+                if t.role in roles
+                for x in hookprobe.sentences(t.text)
+            }
+            found.discard("")
+            sentences[ses.id] = found
+            by_project.setdefault(ses.scope.project, []).append(ses.id)
+        project_of = {sid: p for p, ids in by_project.items() for sid in ids}
+        counts: dict[str, dict[str, int]] = {}
+        for p, ids in by_project.items():
+            seen: dict[str, int] = {}
+            for sid in ids:
+                for x in sentences[sid]:
+                    seen[x] = seen.get(x, 0) + 1
+            counts[p] = seen
+        for t in g.tasks:
+            for sid in t.needle_sessions:
+                mine = sentences.get(sid) or set()
+                if mine:
+                    seen = counts[project_of[sid]]
+                    shares.append(sum(1 for x in mine if seen[x] > 1) / len(mine))
+    shares.sort()
+
+    def quantile(q: float) -> float | None:
+        if not shares:
+            return None
+        return round(shares[min(len(shares) - 1, int(q * (len(shares) - 1) + 0.5))], 3)
+
+    return {
+        "sessions": len(shares),
+        "median": round(statistics.median(shares), 3) if shares else None,
+        "q1": quantile(0.25),
+        "q3": quantile(0.75),
+        "roles": list(roles),
+    }
+
+
+def cmd_repetition(args) -> dict:
+    history_options(args)
+    rows = []
+    for seed in [int(x) for x in str(args.seeds).split(",")]:
+        for size in [int(x) for x in str(args.sizes).split(",")]:
+            s = suite(args.track, size, seed, args.long_sessions, args.generator)
+            rows.append(
+                {
+                    "seed": seed,
+                    "size": size,
+                    "conversation": repetition(s),
+                    "with_tool_output": repetition(s, ("user", "assistant", "tool")),
+                }
+            )
+    return {
+        "track": args.track,
+        "long_sessions": args.long_sessions,
+        "generator": args.generator,
+        "rows": rows,
+    }
+
+
+# --------------------------------------------------------------------- kgprobe
+
+
+def cmd_kgprobe(args) -> dict:
+    """What the Knowledge Graph Memory server's search returns on a seeded store, per task and
+    query (T10-4; benchmarks/longhaul/kgprobe.py): no agent, no model."""
+    long_sessions, generator, _ = history_options(args)
+    s = suite(args.track, args.size, args.seed, long_sessions, generator)
+    rows: list[dict] = []
+    shapes = set()
+    for g in s.groups:
+        if args.group is not None and g.index != args.group:
+            continue
+        seeded = seeded_path(args.seeded, "mcp_memory", args.track, args.size, g.index)
+        record_file = seeded / "seed-report.json"
+        if not record_file.is_file():
+            raise BenchmarkError(f"{seeded} has no seed record: run `seed --arm mcp_memory` first")
+        record = json.loads(record_file.read_text())
+        if record.get("history_digest") != s.history_digest():
+            raise BenchmarkError(f"{seeded} holds another history than these options generate")
+        shapes.add((record.get("kg_shape", "session"), record.get("content", "full")))
+        rows.extend(kgprobe.probe_group(g, seeded))
+    return {
+        "track": args.track,
+        "size": args.size,
+        "seed": args.seed,
+        "long_sessions": long_sessions,
+        "generator": generator,
+        "stores": sorted(shapes),
+        "summary": kgprobe.summarize(rows),
+        "rows": rows,
+    }
+
+
 # ----------------------------------------------------------------------- main
+
+
+GENERATOR_HELP = (
+    "the generator of lengthened sessions (needs --long-sessions): 1, the default, is that of "
+    "stage T9 and earlier; 2 applies amendment 11 to the filler; 3 also varies it (RUNNING.md, T10)"
+)
+CONTENT_HELP = (
+    "what the stores are given: `full` (default) every turn; `conversation` the user's and "
+    "assistant's turns and failed tool calls, no tool output (what MemoryKing's capture keeps); "
+    "arms captured by their own hook are given the whole session in either mode"
+)
 
 
 LONG_HELP = (
@@ -2025,6 +2381,14 @@ def build_parser() -> argparse.ArgumentParser:
     sd.add_argument("--arm", required=True)
     sd.add_argument("--seeded", default=str(DEFAULT_SEEDED))
     sd.add_argument("--long-sessions", type=int, default=0, help=LONG_HELP)
+    sd.add_argument("--generator", type=int, default=1, choices=gen.GENERATORS, help=GENERATOR_HELP)
+    sd.add_argument("--content", default="full", choices=CONTENTS, help=CONTENT_HELP)
+    sd.add_argument(
+        "--kg-shape",
+        choices=("session", "part", "turn"),
+        help="the Knowledge Graph Memory server only: one entity a session (default), a part of "
+        "about 2,048 characters, or a turn",
+    )
     sd.add_argument(
         "--product-timeout",
         type=float,
@@ -2061,6 +2425,20 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--timeout", type=int, default=1800)
     r.add_argument("--keep", action="store_true", help="keep the run directory")
     r.add_argument("--long-sessions", type=int, default=0, help=LONG_RUN_HELP)
+    r.add_argument("--generator", type=int, default=1, choices=gen.GENERATORS, help=GENERATOR_HELP)
+    r.add_argument("--content", default="full", choices=CONTENTS, help=CONTENT_HELP)
+    r.add_argument(
+        "--read-saved-results",
+        action="store_true",
+        help="let the agent read (not write) a tool result the host saved to a file under the "
+        "run's own home, and say so in the scope sentence; every arm alike",
+    )
+    r.add_argument(
+        "--allow-notes-on-long-sessions",
+        action="store_true",
+        help="run the notes arm on long sessions of generator 2 or 3 anyway (it is refused: the "
+        "file holds only the newest sessions)",
+    )
     r.add_argument(
         "--ledger",
         help="a durable ledger file: every run is announced in it before its session starts and "
@@ -2083,6 +2461,7 @@ def build_parser() -> argparse.ArgumentParser:
     common(hp)
     hp.add_argument("--seeded", default=str(DEFAULT_SEEDED))
     hp.add_argument("--long-sessions", type=int, default=0, help=LONG_HELP)
+    hp.add_argument("--generator", type=int, default=1, choices=gen.GENERATORS, help=GENERATOR_HELP)
     hp.add_argument("--work", default=str(SHORT / "hookprobe"))
     hp.add_argument("--json", action="store_true")
     hp.add_argument("--text", action="store_true", help="with --json: keep what each source showed")
@@ -2136,6 +2515,26 @@ def build_parser() -> argparse.ArgumentParser:
     v.add_argument("--size", type=int, default=20)
     v.add_argument("--seed", type=int, default=1)
     v.add_argument("--long-sessions", type=int, default=0, help=LONG_RUN_HELP)
+    v.add_argument("--generator", type=int, default=1, choices=gen.GENERATORS, help=GENERATOR_HELP)
+    kp = sub.add_parser(
+        "kgprobe",
+        help="offline: what the Knowledge Graph Memory server's search returns on a seeded store",
+    )
+    common(kp)
+    kp.add_argument("--seeded", required=True)
+    kp.add_argument("--group", type=int, help="one group only (default: every group of the size)")
+    kp.add_argument("--long-sessions", type=int, default=0, help=LONG_HELP)
+    kp.add_argument("--generator", type=int, default=1, choices=gen.GENERATORS, help=GENERATOR_HELP)
+    rt = sub.add_parser(
+        "repetition",
+        help="offline: the share of a needle session's sentences found in another session of its "
+        "project",
+    )
+    rt.add_argument("--track", choices=gen.TRACKS, required=True)
+    rt.add_argument("--sizes", default="200", help="comma-separated history sizes")
+    rt.add_argument("--seeds", default="1,2,3,4,5", help="comma-separated history seeds")
+    rt.add_argument("--long-sessions", type=int, default=0, help=LONG_HELP)
+    rt.add_argument("--generator", type=int, default=1, choices=gen.GENERATORS, help=GENERATOR_HELP)
     pl = sub.add_parser("plan", help="real-session counts of the full plan")
     pl.add_argument("--arms", type=int, default=5)
     pl.add_argument(
@@ -2228,6 +2627,8 @@ def main(argv=None) -> int:
             "hookprobe": cmd_hookprobe,
             "seedcheck": cmd_seedcheck,
             "runlist": cmd_runlist,
+            "kgprobe": cmd_kgprobe,
+            "repetition": cmd_repetition,
         }[args.command]
         result = handler(args)
     except (BenchmarkError, ValueError) as exc:
