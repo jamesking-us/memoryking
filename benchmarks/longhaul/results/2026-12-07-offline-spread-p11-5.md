@@ -17,6 +17,22 @@ A variant would be kept only if all of these held on development seeds 1 to 5:
 
 Only then would its code be frozen and committed and one fresh seed (not 34, 41 to 43, 61 to 63 or any seed the repository uses) scored once on both generators; a result on that seed with fewer needles than the base on either generator would have meant not keeping it. No variant passed the first two conditions, so the later steps were not reached.
 
+## The rule changed by the reviewer after the development screen
+
+**The first rule above was changed by the reviewer after reading the development screen below, and the new rule was fixed before any of the measurements that follow it (the section "Confirmation with the hook as installed").** The reviewer's reasons, in short: the clause "no generator-1 cell worse" protects the spreading step's rescue of needed parts ranked as low as 146th of 149, which happens because on generator 1 every other item is a near-copy (that filler repeats 0.96 of its sentences, and the stage T9 audit found it faulty); on generator 3 the same step puts items ranked 88th to 196th on the page ahead of a needed part ranked 22nd. A step that spreads near-equal items and overrides the ranking by a hundred places is wrong on first principles (such steps usually reorder within the first few), so a small, stated loss on generator 1 is accepted for a clear gain elsewhere, unless evidence that comes from neither generator speaks against it.
+
+Two finalists only, no further variants: **A**, the choice among the first 48 near-equal items left; **B**, only words that no other item of the pool holds count as new.
+
+**The new rule.** Measured on development seeds 1 to 5 with the prompt hook as installed (its real deadline, two pages when time allows), base, A and B, in six cells: generator 3 at 200 and 2,000 long sessions, generator 1 at 200 and 2,000 long sessions, short histories of 200 and 2,000 sessions; plus the T2 pre-flight (`preflight.py`) on generator 3 and on short histories, counting the tasks whose current value the prompt hook shows first; plus an arbiter from neither generator if the repository can measure one offline. A finalist qualifies if:
+
+- both generator-3 cells are better than base;
+- neither short cell is worse;
+- no generator-1 cell is worse by more than 5 of 120;
+- T2's "current value first" count is not lower in any cell;
+- the arbiter's all-evidence coverage is not lower (if the arbiter exists).
+
+If both qualify, the one with the larger sum over the six cells is chosen, A on a tie. If neither qualifies, nothing is kept. The one chosen is then built in `adapters/retrieval.py` with tests, timed against base (paired, in process, lookups of 1.5 s or more and empty outputs counted), checked with `tools/check.py` with no threshold changed, frozen and committed; and a fresh-seed rule is written here before one fresh seed is scored once.
+
 ## How the variants were screened
 
 `_spread` puts the briefing's near-equal items in an order that covers different statements: from the best match down, each place goes to the item, among those scoring at least 0.7 of the best one left, whose words are most new (words held by more than three tenths of a large pool do not count). It runs on the order the prompt hook shows, so it decides which of some 32 near-equal records reach the hook's page of about 30 snippets.
