@@ -13,6 +13,7 @@ from test_sdk import envelope, initialize, rpc
 from memoryking import __version__, lean
 from memoryking.adapters import mcp_common
 from memoryking.contracts.canonical import canonical_bytes
+from memoryking.domain.local import LocalError
 
 SECRET = "sk-" + "A1b2C3d4" * 6
 
@@ -347,11 +348,39 @@ class ReplyShapeTests(BridgeCase):
         self.assertEqual({"Run 6", "Run 7"}, set(refs(named)))
         self.assertNotIn("Partial list", every["content"][0]["text"])
 
+    def test_grep_takes_its_words_as_plain_text_with_quoted_phrases(self):
+        # A model asked for a list wrote plain text, which the host refused: the tool takes text.
+        self.assertEqual(lean.terms("orders  export settled", 8), ["orders", "export", "settled"])
+        self.assertEqual(lean.terms('"orders  export" settled', 8), ["orders export", "settled"])
+        self.assertEqual(lean.terms(["orders export", "settled"], 8), ["orders export", "settled"])
+        self.assertEqual(lean.terms("a a b", 8), ["a", "b"])
+        for bad in ('""', "   ", "a b c d e f g h i", "x" * 129):
+            with self.assertRaisesRegex(LocalError, "invalid_request"):
+                lean.terms(bad, 8)
+        schema = next(t for t in lean.TOOLS if t["name"] == "grep")["inputSchema"]["properties"]
+        self.assertEqual({schema["words"]["type"], schema["any_words"]["type"]}, {"string"})
+        _, both, phrase, either = self.bridge(
+            [
+                (
+                    "remember",
+                    {"text": "The export of orders is nightly.\nThe orders export is daily."},
+                ),
+                ("grep", {"words": "orders export"}),
+                ("grep", {"words": '"orders export"'}),
+                ("grep", {"words": "export", "any_words": 'nightly "no such"'}),
+            ]
+        )
+        self.assertIn("2 lines in 1 record matched", both["content"][0]["text"])
+        self.assertIn("1 line in 1 record matched", phrase["content"][0]["text"])
+        self.assertIn("The orders export is daily.", phrase["content"][0]["text"])
+        self.assertIn("The export of orders is nightly.", either["content"][0]["text"])
+        self.assertNotIn("is daily", either["content"][0]["text"])
+
     def test_grep_returns_the_lines_and_a_recall_that_finds_nothing_names_it(self):
         remembered, lines, nothing, found = self.bridge(
             [
                 ("remember", {"text": "Notes.\nThe export delimiter is a semicolon.\nDone."}),
-                ("grep", {"words": ["DELIMITER"]}),
+                ("grep", {"words": "DELIMITER"}),
                 ("recall", {"query": "zanzibar quokka"}),
                 ("recall", {"query": "export delimiter semicolon"}),
             ]

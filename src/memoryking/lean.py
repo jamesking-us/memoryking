@@ -431,26 +431,28 @@ TOOLS += [
             "that hold them, each under its record's id with the day and who said it, newest "
             "first. Use it for an exact word, a name or a value you expect (a flag, a port, a "
             "column, a person), or when `recall` did not show what you need: ask for one or "
-            "two words, read the lines, then narrow with another word. Words are matched "
-            "literally, without case, from the start of a word (`settle` finds `settled`); "
-            "not patterns."
+            "two words, read the lines, then narrow with another word. `words` is plain text: "
+            "words separated by spaces, all of which must be on the line in any order; double "
+            "quotes keep a phrase together. Matched literally, without case, from the start "
+            "of a word (`settle` finds `settled`); not patterns."
         ),
         "inputSchema": {
             "type": "object",
             "properties": {
                 "words": {
-                    "type": "array",
-                    "items": {"type": "string", "minLength": 1, "maxLength": 128},
-                    "minItems": 1,
-                    "maxItems": 8,
-                    "description": "Words or phrases that must all be on the line.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024,
+                    "description": "Up to 8 words that must all be on the line, separated by "
+                    "spaces, e.g. `orders export settled`; a phrase in double quotes, e.g. "
+                    '`"orders export" settled`.',
                 },
                 "any_words": {
-                    "type": "array",
-                    "items": {"type": "string", "minLength": 1, "maxLength": 128},
-                    "minItems": 1,
-                    "maxItems": 16,
-                    "description": "At least one of these must be on the line too.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "Up to 16 words or quoted phrases, written the same way, of "
+                    "which at least one must be on the line too.",
                 },
                 "order": {
                     "enum": ["newest", "oldest"],
@@ -701,6 +703,25 @@ def _time_range(arguments: dict[str, Any]) -> dict[str, int]:
     return window
 
 
+_TERM = re.compile(r'"([^"]*)"|(\S+)')
+
+
+def terms(value: Any, most: int) -> list[str]:
+    """The words and phrases of a lean `grep` argument. A model asked for a list of words
+    writes plain text (every first call of a probe with real agents did, and the host refused
+    it as a list), so the tool takes text: words separated by spaces, a phrase kept together
+    by double quotes. A list, from a caller that sends one, is taken as it is."""
+    if isinstance(value, list):
+        found = [str(v) for v in value]
+    else:
+        found = [a or b.strip('"') for a, b in _TERM.findall(str(value))]
+    found = [" ".join(t.split()) for t in found]
+    found = list(dict.fromkeys(t for t in found if t))
+    if not found or len(found) > most or any(len(t) > 128 for t in found):
+        raise LocalError("invalid_request")
+    return found
+
+
 FETCH_SPAN = 16384  # the most one fetch returns
 
 
@@ -921,11 +942,13 @@ def call(
         return client.tool("memory_brief", {"action": "brief", "args": args})
     if name == "grep":
         found: dict[str, Any] = {
-            "words": arguments["words"],
+            "words": terms(arguments["words"], 8),
             "max_output_tokens": arguments.get("budget", GREP_BUDGET),
             "format": "text",
         }
-        for field in ("any_words", "order", "offset"):
+        if "any_words" in arguments:
+            found["any_words"] = terms(arguments["any_words"], 16)
+        for field in ("order", "offset"):
             if field in arguments:
                 found[field] = arguments[field]
         if "from" in arguments or "to" in arguments:
