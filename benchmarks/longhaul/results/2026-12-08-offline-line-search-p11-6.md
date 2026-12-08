@@ -86,6 +86,14 @@ Every one read all its candidates (`complete`), well inside the search's own lim
 
 ## What follows
 
-- The line search reaches every needle the store holds, within 0.3 s at 2,000 long sessions; whether an agent finds it in time is for the real-agent stage, which should add `grep` to the tools the `memoryking` arm allows (`benchmarks/longhaul/systems/memoryking.py`) before it is declared.
-- The doubled user lines halve how far back a page reaches. Leaving the records of the user's turns out of the line search, or each of their lines that a conversation part of the same session holds, is the next change to measure, under a rule written first and with a fresh seed.
+- The line search reaches every needle the store holds, within 0.3 s at 2,000 long sessions; whether an agent finds it in time is for the real-agent stage.
+- The doubled user lines halve how far back a page reaches. That was changed after this measurement (next section).
 - The save hook's moving of copied words to a tool record cut one needle out of the conversation in two seeds; it is recorded for the hook, not for this item.
+
+## Changed after this measurement
+
+Every figure above is from the product at commit `547498a` and stays as measured. Two things were changed afterwards, both before any stage with real agents:
+
+- **A user's line is listed once.** A matching line of a record of the user's own turns (`user-<host>`) is left out when the same line matched as the user's in a conversation part, one copy for each conversation line, and the reply counts the copies left out (`matched.repeats`). This is not the measurement "under a rule written first and with a fresh seed" that the measurement above asked for: it was checked on one cell of the development seeds only (seed 2, generator 1, 200 long sessions, the reader unchanged). There the search `orders export` matched 1,496 lines, the number the files hold, with 1,488 copies left out (2,984 before); the first page of each search carried 6 of 24 needles, as the file grep's page did (2 before), and every page 23 of 24 as before. The other cells were not run again. The measurement on fresh seeds is the stage with real agents.
+- **The `memoryking` arm allows `grep`** (`benchmarks/longhaul/systems/memoryking.py`), so an agent in a stage can call it.
+

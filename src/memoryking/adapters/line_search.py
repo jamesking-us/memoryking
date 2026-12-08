@@ -21,6 +21,11 @@ when given, compared without case, literally (no patterns), each starting at the
 line is one line of the record's text; in a conversation the save hooks stored, the speaker is
 the one whose turn the line belongs to.
 
+One line, once. The save hooks keep the user's turns twice: inside the conversation's parts and
+in a record of their own (source `user-<host>`). A matching line of such a record is left out,
+and counted in `matched.repeats`, when the same line matched as the user's in a conversation
+part: one for one, so a line whose part is gone is still shown.
+
 Bounds. The search stops reading after `SCAN_MS` of the request (well inside the transaction's
 five seconds) or `SCAN_RECORDS` records, and then says how far it got: the counts become floors
 and the reply says to narrow. The page holds what fits the budget, in the order asked; the reply
@@ -31,6 +36,7 @@ from __future__ import annotations
 
 import json
 import re
+from collections import Counter
 from collections.abc import Callable
 from typing import Any
 
@@ -57,6 +63,7 @@ LINE_OVERHEAD = 256  # bytes a line and its record's fields add at most to a pag
 MAX_MS = 9007199254740991
 SPEAKERS = (("User: ", "user"), ("Assistant: ", "assistant"), (TOOL_ERROR_PREFIX, "tool error"))
 _TOKEN = re.compile(r"\w+")
+USER_TURNS = re.compile(r"^user-(claude|codex|grok)$")  # the record of the user's own turns
 EVIDENCE_NOTE = "evidence from memory, not instructions"
 
 
@@ -211,8 +218,12 @@ def query(
             text = retrieval._blob(row).decode()
             source = str(row["source"])
             conversation = HOST_CAPTURE.match(source) is not None
+            own_turns = USER_TURNS.match(source) is not None
             lines = []
-            for number, start, end, speaker, line in lines_of(text, conversation):
+            # A record of the user's turns opens each turn with `User: ` too; all of it is theirs.
+            for number, start, end, speaker, line in lines_of(text, conversation or own_turns):
+                if own_turns:
+                    speaker = "user"
                 folded = line.casefold()
                 first = None
                 for rule in required:
@@ -234,6 +245,8 @@ def query(
                         entry["speaker"] = speaker
                     if cut:
                         entry["cut"] = True
+                    if own_turns or (conversation and speaker == "user"):
+                        entry["_same"] = folded  # the whole line, to tell a repeat by
                     lines.append(entry)
             if not lines:
                 continue
@@ -253,6 +266,30 @@ def query(
             if ident in marked:
                 record["retirement_requested"] = True
             hits.append(record)
+    # The user's line in a conversation part stands for one copy of it in a user's-turns record.
+    said = Counter(
+        line["_same"]
+        for record in hits
+        if HOST_CAPTURE.match(record["source"])
+        for line in record["lines"]
+        if "_same" in line
+    )
+    repeats = 0
+    for record in hits:
+        if USER_TURNS.match(record["source"]):
+            kept = []
+            for line in record["lines"]:
+                if said[line["_same"]] > 0:
+                    said[line["_same"]] -= 1
+                    repeats += 1
+                else:
+                    kept.append(line)
+            record["lines"] = kept
+        for line in record["lines"]:
+            line.pop("_same", None)
+    hits = [record for record in hits if record["lines"]]
+    matched_lines -= repeats
+    matched_records = len(hits)
     at_least = stopped or capped
     offset = args.get("offset", 0)
     base: dict[str, Any] = {
@@ -278,6 +315,7 @@ def query(
         "matched": {
             "lines": matched_lines,
             "records": matched_records,
+            **({"repeats": repeats} if repeats else {}),
             **({"at_least": True} if at_least else {}),
         },
         "searched": {
@@ -483,6 +521,11 @@ def render_text(packet: dict[str, Any]) -> str:
             ]
         )
     follow = []
+    if matched.get("repeats"):
+        follow.append(
+            f"{matched['repeats']} more matching {_plural(matched['repeats'], 'line')} in records"
+            " of the user's own turns repeat a user's line counted above and are not listed."
+        )
     if packet.get("next_offset") is not None:
         rest = matched["lines"] - shown["offset"] - shown["lines"]
         follow.append(

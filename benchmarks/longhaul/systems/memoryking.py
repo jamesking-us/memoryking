@@ -70,7 +70,7 @@ from memoryking.domain.local import LocalError
 from .. import gen
 from .base import HostConfig, Scope, SeedReport, Session
 
-TOOLS = ("remember", "recall", "save_progress", "resume", "hand_off", "fetch")
+TOOLS = ("remember", "recall", "grep", "save_progress", "resume", "hand_off", "fetch")
 SOCKET_LIMIT = 100
 
 
