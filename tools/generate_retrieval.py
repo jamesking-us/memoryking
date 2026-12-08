@@ -104,6 +104,7 @@ def generate() -> dict[Path, bytes]:
     for name, actions in [
         ("memory_brief", {"brief", "rerun"}),
         ("memory_fetch", {"fetch", "receipt", "replay", "receipts"}),
+        ("memory_grep", {"grep"}),
     ]:
         mcp["tools"].append(
             {

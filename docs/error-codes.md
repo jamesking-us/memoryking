@@ -386,6 +386,12 @@ cannot drift from what the service says. Codes are grouped by their first word.
 | --- | --- |
 | `git_unavailable` | Git is not on PATH; install it or adjust PATH for the daemon. |
 
+## grep
+
+| Code | What to do |
+| --- | --- |
+| `grep_word_required` | A line search needs at least one word with a letter or digit; punctuation alone cannot be searched. |
+
 ## handoff
 
 | Code | What to do |
@@ -605,6 +611,12 @@ cannot drift from what the service says. Codes are grouped by their first word.
 | `legacy_target_mismatch` | The plan targets a different store. |
 | `legacy_total_limit` | The source exceeds 64 MiB of canonical row data. |
 | `legacy_value_unsupported` | A legacy value type is not supported. |
+
+## lexical
+
+| Code | What to do |
+| --- | --- |
+| `lexical_index_not_current` | The word index is in an older format or still being rebuilt; run `memoryking reindex` (the daemon finishes it in batches) and search again, or use `recall` meanwhile. |
 
 ## local
 

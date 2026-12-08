@@ -113,6 +113,12 @@ class Dialect(Protocol):
         only escaping an engine needs."""
         ...
 
+    def lexical_prefixes(self, groups: list[list[tuple[str, bool]]]) -> str:
+        """As `lexical_expression`, for a `lexical_boolean` predicate, where a word marked True
+        matches every indexed token that starts with it (a prefix) and one marked False only
+        itself."""
+        ...
+
     def byte_length(self, expression: str) -> str:
         """The byte length of a text column."""
         ...
@@ -130,6 +136,17 @@ class SQLiteDialect:
     def lexical_expression(self, groups: list[list[str]]) -> str:
         return " AND ".join(
             "(" + " OR ".join('"' + word.replace('"', '""') + '"' for word in group) + ")"
+            for group in groups
+        )
+
+    def lexical_prefixes(self, groups: list[list[tuple[str, bool]]]) -> str:
+        return " AND ".join(
+            "("
+            + " OR ".join(
+                '"' + word.replace('"', '""') + '"' + ("*" if prefix else "")
+                for word, prefix in group
+            )
+            + ")"
             for group in groups
         )
 
@@ -151,6 +168,17 @@ class PostgresDialect:
     def lexical_expression(self, groups: list[list[str]]) -> str:
         return " & ".join(
             "(" + " | ".join("'" + word.replace("'", "''") + "'" for word in group) + ")"
+            for group in groups
+        )
+
+    def lexical_prefixes(self, groups: list[list[tuple[str, bool]]]) -> str:
+        return " & ".join(
+            "("
+            + " | ".join(
+                "'" + word.replace("'", "''") + "'" + (":*" if prefix else "")
+                for word, prefix in group
+            )
+            + ")"
             for group in groups
         )
 

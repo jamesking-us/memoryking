@@ -184,6 +184,8 @@ HINTS: dict[str, str] = {
     "constraint_resolution_incomplete": "Not all mandatory constraints could be resolved; the result is blocked, not truncated.",
     "constraint_conflict": "Mandatory constraints conflict; a reviewer must resolve them.",
     "index_not_ready": "The dense index has not caught up; wait or use lexical retrieval.",
+    "grep_word_required": "A line search needs at least one word with a letter or digit; punctuation alone cannot be searched.",
+    "lexical_index_not_current": "The word index is in an older format or still being rebuilt; run `memoryking reindex` (the daemon finishes it in batches) and search again, or use `recall` meanwhile.",
     "budget_insufficient": "The required content does not fit the token budget; raise max_output_tokens or narrow scope.",
     "no_relevant_memory": "Nothing matched the query under the current permissions; an empty result can be correct.",
     "temporal_requirement_failed": "A claim's validity window does not cover the requested time.",

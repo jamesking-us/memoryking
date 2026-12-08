@@ -210,6 +210,32 @@
         "action",
         "args"
       ]
+    },
+    {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "incarnation": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        },
+        "action": {
+          "const": "grep"
+        },
+        "args": {
+          "$ref": "#/$defs/Grep"
+        }
+      },
+      "required": [
+        "version",
+        "incarnation",
+        "action",
+        "args"
+      ]
     }
   ],
   "$defs": {
@@ -681,6 +707,92 @@
       "required": [
         "project",
         "bindings",
+        "max_output_tokens",
+        "tokenizer"
+      ]
+    },
+    "Grep": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "project": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,96}(?![\\s\\S])"
+        },
+        "words": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 8,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "description": "Words or phrases that must all be on a line. Compared without case and literally (no patterns), each from the start of a word: `settle` finds `settled`, `limiter` does not find `delimiter`; the spaces of a phrase match any run of spaces. At least one must hold a letter or digit."
+        },
+        "any_words": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 16,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "description": "Further words or phrases of which at least one must be on the line, compared as `words` are."
+        },
+        "time_range": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "from_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            },
+            "to_ms": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 9007199254740991
+            }
+          },
+          "minProperties": 1,
+          "description": "Only records observed in this range (Unix ms, both ends inclusive, either may be left out)."
+        },
+        "order": {
+          "enum": [
+            "newest",
+            "oldest"
+          ],
+          "description": "newest (default): the newest records' lines first; oldest: the oldest first. Within a record its lines keep their order."
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 1000000,
+          "description": "Skip this many matching lines, to read the next page of the same search (`next_offset` of the previous reply). Default 0."
+        },
+        "max_output_tokens": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "tokenizer": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 96
+        },
+        "format": {
+          "enum": [
+            "json",
+            "text"
+          ],
+          "description": "json (default) returns the structured page; text returns it as Markdown in a compact envelope with the same receipt."
+        }
+      },
+      "required": [
+        "project",
+        "words",
         "max_output_tokens",
         "tokenizer"
       ]
