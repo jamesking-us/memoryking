@@ -124,6 +124,10 @@ def lines_of(text: str, conversation: bool) -> list[tuple[int, int, int, str | N
     return out
 
 
+def _plural(count: int, word: str) -> str:
+    return word if count == 1 else word + "s"
+
+
 def _shown(line: str, first: int) -> tuple[str, bool]:
     """The line whole when short, else `LINE_CHARS` characters around its first match."""
     if len(line) <= LINE_CHARS:
@@ -431,7 +435,8 @@ def render_text(packet: dict[str, Any]) -> str:
     lines = [
         f"# Lines: {asked}",
         f"_Status {packet['status']} · receipt {packet['receipt']} · {floor}{matched['lines']}"
-        f" lines in {floor}{matched['records']} records matched ·"
+        f" {_plural(matched['lines'], 'line')} in {floor}{matched['records']}"
+        f" {_plural(matched['records'], 'record')} matched ·"
         + (
             f" lines {shown['offset'] + 1} to {shown['offset'] + shown['lines']} shown"
             if shown["lines"]
