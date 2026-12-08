@@ -93,9 +93,10 @@ class DefaultsAndHandshakeTests(BridgeCase):
         # `_meta` keys; the first sentence of each description says when to call the tool.
         (listed,) = self.bridge([("tools/list", {})], "--allow-chat-review")
         tools = {t["name"]: t for t in listed["tools"]}
-        for name in ("remember", "recall", "save_progress", "resume"):
+        working = {"remember", "recall", "grep", "save_progress", "resume"}
+        for name in working:
             self.assertIs(tools[name]["_meta"]["anthropic/alwaysLoad"], True, name)
-        for name in set(tools) - {"remember", "recall", "save_progress", "resume"}:
+        for name in set(tools) - working:
             self.assertNotIn("anthropic/alwaysLoad", tools[name]["_meta"], name)
             self.assertTrue(tools[name]["_meta"]["anthropic/searchHint"], name)
         first = {n: t["description"].split(". ")[0] for n, t in tools.items()}
@@ -104,6 +105,7 @@ class DefaultsAndHandshakeTests(BridgeCase):
         self.assertIn("before you start", first["recall"])
         self.assertIn("before you stop", first["save_progress"])
         self.assertIn("continues earlier work", first["resume"])
+        self.assertIn("exact words", first["grep"])
         said = self.bridge([], raw=True)[0]["result"]["instructions"]
         self.assertIn("As soon as", said)
 
@@ -344,6 +346,32 @@ class ReplyShapeTests(BridgeCase):
         self.assertEqual(["Run 5"], refs(every))
         self.assertEqual({"Run 6", "Run 7"}, set(refs(named)))
         self.assertNotIn("Partial list", every["content"][0]["text"])
+
+    def test_grep_returns_the_lines_and_a_recall_that_finds_nothing_names_it(self):
+        remembered, lines, nothing, found = self.bridge(
+            [
+                ("remember", {"text": "Notes.\nThe export delimiter is a semicolon.\nDone."}),
+                ("grep", {"words": ["DELIMITER"]}),
+                ("recall", {"query": "zanzibar quokka"}),
+                ("recall", {"query": "export delimiter semicolon"}),
+            ]
+        )
+        ident = envelope(remembered)["observation"]
+        text = lines["content"][0]["text"]
+        self.assertTrue(text.startswith("# Lines: `DELIMITER`"))
+        self.assertIn(f"**{ident}**", text)
+        self.assertIn("The export delimiter is a semicolon.", text)
+        self.assertNotIn("Notes.", text)  # the matching line only
+        self.assertRegex(text.rsplit("\n\n", 1)[1], r"^\[receipt rcpt_[0-9a-f]+; status complete")
+        self.assertIn(lean.GREP_NOTE, nothing["content"][0]["text"])
+        self.assertNotIn(lean.GREP_NOTE, found["content"][0]["text"])
+        (full,) = self.bridge(
+            [("memory_grep", {"action": "grep", "args": {"project": "p", "words": ["semicolon"]}})],
+            "--profile",
+            "full",
+        )
+        packet = json.loads(full["content"][0]["text"])
+        self.assertEqual({"lines": 1, "records": 1}, packet["matched"])
 
     def test_full_profile_keeps_the_json_envelope_as_text(self):
         (reply,) = self.bridge([("memory_status", {"project": "p"})], "--profile", "full")

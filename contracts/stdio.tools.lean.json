@@ -629,6 +629,79 @@
       }
     },
     {
+      "name": "grep",
+      "description": "Search every memory you may read for exact words and get back only the lines that hold them, each under its record's id with the day and who said it, newest first. Use it for an exact word, a name or a value you expect (a flag, a port, a column, a person), or when `recall` did not show what you need: ask for one or two words, read the lines, then narrow with another word. Words are matched literally, without case, from the start of a word (`settle` finds `settled`); not patterns.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "words": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 1,
+            "maxItems": 8,
+            "description": "Words or phrases that must all be on the line."
+          },
+          "any_words": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 128
+            },
+            "minItems": 1,
+            "maxItems": 16,
+            "description": "At least one of these must be on the line too."
+          },
+          "order": {
+            "enum": [
+              "newest",
+              "oldest"
+            ],
+            "description": "Which lines come first. Default newest."
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 1000000,
+            "description": "Skip this many matching lines (the next page)."
+          },
+          "from": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "description": "Only memories observed at or after this date (YYYY-MM-DD) or ISO date-time."
+          },
+          "to": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 40,
+            "description": "Only memories observed at or before this; a bare date means the end of that day."
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 256,
+            "maximum": 65536,
+            "description": "Token budget for the lines. Default 8000."
+          }
+        },
+        "required": [
+          "words"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true,
+        "openWorldHint": false
+      },
+      "_meta": {
+        "anthropic/alwaysLoad": true
+      }
+    },
+    {
       "name": "recent",
       "description": "List the newest memories you may read in this project, with ids, so you can correct, forget or fetch one.",
       "inputSchema": {

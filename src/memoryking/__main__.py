@@ -226,6 +226,13 @@ def failed_attempt(value: str) -> dict[str, str]:
     return {"action": action.strip(), "outcome": outcome.strip()}
 
 
+# Printed under a text `recall` that found nothing or is not the whole list (`lean.short_of`).
+GREP_CLI_NOTE = (
+    "Looking for an exact word, name or value? `memoryking grep WORD` prints every line you "
+    "may read that holds it."
+)
+
+
 def lean_command(args: Any) -> dict[str, Any]:
     """Run the lean save_progress or resume tool for the CLI, through the same code."""
     from memoryking import hooks, lean
@@ -1657,6 +1664,41 @@ def main() -> int:
     )
     rec.add_argument("--json", action="store_true", help="Print the structured packet instead")
     add_binding(rec)
+    grp = commands.add_parser(
+        "grep",
+        help="Print every line you may read that holds all the given words (newest first)",
+    )
+    grp.add_argument(
+        "words",
+        nargs="+",
+        metavar="WORD",
+        help="Words or quoted phrases that must all be on the line; no case, literal, matched "
+        "from the start of a word (settle finds settled)",
+    )
+    grp.add_argument(
+        "--any",
+        dest="any_word",
+        action="append",
+        metavar="WORD",
+        help="A word of which at least one must also be on the line (repeat it)",
+    )
+    grp.add_argument("--socket", type=Path)
+    grp.add_argument("--credential", type=Path)
+    grp.add_argument("--project", help="Default: MEMORYKING_PROJECT")
+    grp.add_argument("--oldest", action="store_true", help="Oldest lines first")
+    grp.add_argument("--offset", type=int, default=0, help="Skip this many matching lines")
+    grp.add_argument("--budget", type=int, default=8000)
+    grp.add_argument(
+        "--from",
+        dest="from_time",
+        help="Only records observed at or after this: a date, ISO date-time, or Unix ms",
+    )
+    grp.add_argument(
+        "--to",
+        dest="to_time",
+        help="Only records observed at or before this (a bare date means the end of the day)",
+    )
+    grp.add_argument("--json", action="store_true", help="Print the structured page instead")
     sp = commands.add_parser(
         "save-progress", help="Save where a task stands (the lean save_progress tool)"
     )
@@ -1947,6 +1989,7 @@ def main() -> int:
                 "doctor",
                 "capture",
                 "recall",
+                "grep",
                 "hook",
                 "hooks",
                 "influence",
@@ -1963,7 +2006,7 @@ def main() -> int:
         )
         if args.command == "folders" and args.relay:
             optional = {"socket", "credential"}  # the store side finds its own
-        if args.command in {"capture", "recall", "summarize"} and args.project is None:
+        if args.command in {"capture", "recall", "grep", "summarize"} and args.project is None:
             args.project = os.environ.get("MEMORYKING_PROJECT")
             if not args.project:
                 raise LocalError("project_required")
@@ -2069,7 +2112,7 @@ def main() -> int:
             )
             print(json.dumps({k: result[k] for k in ("observation", "position") if k in result}))
         elif args.command == "recall":
-            from memoryking import hooks
+            from memoryking import hooks, lean
 
             if bool(args.query) == bool(args.start):
                 raise LocalError("invalid_request")
@@ -2114,6 +2157,37 @@ def main() -> int:
                     binding=args.binding,
                     **where,
                 )
+            )
+            if args.json:
+                sys.stdout.buffer.write(canonical_bytes(packet) + b"\n")
+            else:
+                print(packet["text"], end="")
+                if not args.start and lean.short_of(packet):
+                    print("\n" + GREP_CLI_NOTE)
+        elif args.command == "grep":
+            from memoryking import hooks
+
+            packet = hooks.grep(
+                args.words,
+                any_words=args.any_word,
+                budget=args.budget,
+                text=not args.json,
+                order="oldest" if args.oldest else "newest",
+                offset=args.offset,
+                time_range={
+                    **(
+                        {"from_ms": hooks.range_ms(args.from_time, end=False)}
+                        if args.from_time
+                        else {}
+                    ),
+                    **({"to_ms": hooks.range_ms(args.to_time, end=True)} if args.to_time else {}),
+                }
+                or None,
+                socket=args.socket,
+                credential=args.credential,
+                project=args.project,
+                profile=args.profile,
+                config=args.config,
             )
             if args.json:
                 sys.stdout.buffer.write(canonical_bytes(packet) + b"\n")

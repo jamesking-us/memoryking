@@ -834,6 +834,18 @@ class CaptureCommandTests(OperatorCommandTests):
             self.cli("recall", "--project", "demo", "--query", "deadline", "--json", *common)
         )
         self.assertIn("guidance", packet)
+        # The line search: every line that holds the words, and a recall that found nothing
+        # names it.
+        lines = self.cli("grep", "--project", "demo", "retry", "dead", *common)
+        self.assertTrue(lines.startswith("# Lines: `retry` · `dead`"))
+        self.assertIn("- Commit abc fixed the retry deadline", lines)
+        self.assertNotIn("piped from stdin", lines)
+        page = json.loads(self.cli("grep", "--project", "demo", "deadline", "--json", *common))
+        self.assertEqual(page["matched"], {"lines": 2, "records": 2})
+        self.assertEqual(page["status"], "complete")
+        nothing = self.cli("recall", "--project", "demo", "--query", "zanzibar", *common)
+        self.assertIn("`memoryking grep WORD` prints every line", nothing)
+        self.assertNotIn("memoryking grep", text)
         # Environment-driven connection, as hooks use it.
         env = {
             **os.environ,

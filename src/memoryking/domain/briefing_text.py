@@ -202,6 +202,9 @@ def _omitted(packet: dict[str, Any]) -> str:
     )
 
 
+PARTIAL_LIST = "Partial list: records"  # opens the line under a list that is not all that matched
+
+
 def _more(packet: dict[str, Any]) -> str:
     """The line under a list that is not all of what matched: how many matched, which of them
     these are, and exactly how to continue or to narrow. Empty when the list is all of them."""
@@ -219,7 +222,7 @@ def _more(packet: dict[str, Any]) -> str:
         return ""
     floor = " at least" if page.get("at_least") else ""
     return (
-        f"Partial list: records {offset + 1} to {offset + shown} of{floor} {matched} that matched,"
+        f"{PARTIAL_LIST} {offset + 1} to {offset + shown} of{floor} {matched} that matched,"
         " best first and varied"
         + (
             " (more matched than were compared: only the newest candidates are, so an older"

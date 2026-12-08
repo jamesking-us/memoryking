@@ -79,6 +79,18 @@ class CrowdedPromptTests(unittest.TestCase):
         self.assertIn(f"`offset` {host_hooks.PROMPT_LIMIT * host_hooks.PROMPT_PAGES}", shown)
         self.assertIn("`match` `all` requires every word", shown)
         self.assertIn("search again", shown)
+        # A full page names the line search, by the name the host shows the model.
+        self.assertIn("`grep` returns every line that holds it", shown)
+        named = self.submit(budget=6000, tools="mcp", host="claude")
+        self.assertIn("`mcp__memoryking__grep` returns every line that holds it", named)
+
+    def test_the_line_search_the_hook_names_finds_a_record_the_page_left_out(self):
+        shown = self.submit(budget=800)
+        seen = set(re.findall(r"\b(q[a-z]{2}x)\b", shown))
+        missing = next(n for n in names(self.COUNT) if n not in seen)
+        page = hooks.grep([missing], **self.where())
+        self.assertIn(f"the {missing} is {missing[::-1]}", page["text"])
+        self.assertEqual(page["matched"], {"lines": 1, "records": 1})
 
     def test_the_next_page_the_hook_names_starts_after_everything_it_read(self):
         shown = self.submit(budget=6000)

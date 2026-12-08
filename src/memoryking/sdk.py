@@ -24,6 +24,7 @@ from memoryking.contracts.validation import (
 )
 from memoryking.domain.checkpoint import complete
 from memoryking.domain.local import LocalError, is_user_project
+from memoryking.hooks import GREP_BUDGET
 from memoryking.memory_api import MemoryMethods
 from memoryking.relay_client import RelayCredential
 
@@ -323,7 +324,9 @@ class LocalClient(MemoryMethods):
         if "bindings" in fields:
             args.setdefault("bindings", [dict(b) for b in self.bindings])
         if "max_output_tokens" in fields:
-            args.setdefault("max_output_tokens", DEFAULT_BUDGET)
+            args.setdefault(
+                "max_output_tokens", GREP_BUDGET if name == "memory_grep" else DEFAULT_BUDGET
+            )
         if "tokenizer" in fields:
             args.setdefault("tokenizer", default_tokenizer())
         nested = args.get("brief")
@@ -344,7 +347,7 @@ class LocalClient(MemoryMethods):
             return self.context()
         if name == "memory_capture":
             return self.capture(arguments["key"], arguments["request"])
-        if name in {"memory_brief", "memory_fetch"}:
+        if name in {"memory_brief", "memory_fetch", "memory_grep"}:
             return self.retrieval(arguments)
         if name == "memory_handoff":
             return self.handoff(arguments)

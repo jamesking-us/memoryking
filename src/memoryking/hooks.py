@@ -280,3 +280,48 @@ def recall(
         "args": args,
     }
     return request(socket, token, "retrieval", {"command": command})
+
+
+# A line search's default page: a few hundred short lines, as `grep` would give, and under the
+# size from which a host saves a tool result to a file instead of showing it (stage T10 saw
+# results of 47,491 characters taken and of 58,506 saved): about 24,000 characters.
+GREP_BUDGET = 8000
+
+
+def grep(
+    words: list[str],
+    *,
+    any_words: list[str] | None = None,
+    budget: int = GREP_BUDGET,
+    text: bool = True,
+    order: str = "newest",
+    offset: int = 0,
+    time_range: dict[str, int] | None = None,
+    **where: Any,
+) -> dict[str, Any]:
+    """Every line the caller may read that holds all of `words` (and one of `any_words`), as
+    Markdown by default: the store's own `grep` (`adapters/line_search.py`)."""
+    socket, token, project = connection(**where)
+    context = request(socket, token, "context", {"project": project})
+    args: dict[str, Any] = {
+        "project": project,
+        "words": list(words),
+        "max_output_tokens": budget,
+        "tokenizer": "chars-estimate-v1",
+        "order": order,
+    }
+    if text:
+        args["format"] = "text"
+    if any_words:
+        args["any_words"] = list(any_words)
+    if offset:
+        args["offset"] = offset
+    if time_range:
+        args["time_range"] = time_range
+    command = {
+        "version": 1,
+        "incarnation": context["incarnation"],
+        "action": "grep",
+        "args": args,
+    }
+    return request(socket, token, "retrieval", {"command": command})
