@@ -568,7 +568,7 @@ class SharedHTTPTests(unittest.TestCase):
                         initialized = await session.initialize()
                         self.assertEqual("2025-11-25", initialized.protocol_version)
                         listed = await session.list_tools()
-                        self.assertEqual(9, len(listed.tools))
+                        self.assertEqual(10, len(listed.tools))
                         status = await session.call_tool("memory_status", {"project": "demo"})
                         self.assertFalse(status.is_error)
                         body = json.loads(status.content[0].text)
