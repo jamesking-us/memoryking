@@ -875,10 +875,10 @@ As in stage T9, about 2 to 4 hours of wall clock for the 396 runs at four at a t
 
 ### What was done before this declaration, and what was not
 
-- **A probe of four real sessions on development seed 2** (2,000 long sessions of generator 3, arm `memoryking` only; its own ledger under `/tmp/mk-t11/probe`, a ceiling of four). It was run to see whether an agent can call the new tool at all, and it changed the product once. In the first three sessions the tool was listed at the start, the agent called it 5 to 8 times, no call was denied, and each session's **first** call was refused by the host: the model wrote the list of words as plain text, which is not a list. The lean tool was then changed to take its words as plain text (commit `LEANCOMMIT`), and in the fourth session the first call went through. All four sessions passed their task. These are development-seed sessions that the product was changed on; they are not part of the stage and are not evidence for it.
+- **A probe of four real sessions on development seed 2** (2,000 long sessions of generator 3, arm `memoryking` only; its own ledger under `/tmp/mk-t11/probe`, a ceiling of four). It was run to see whether an agent can call the new tool at all, and it changed the product once. In the first three sessions the tool was listed at the start, the agent called it 5 to 8 times, no call was denied, and each session's **first** call was refused by the host: the model wrote the list of words as plain text, which is not a list. The lean tool was then changed to take its words as plain text (commit `3d4a7e4`), and in the fourth session the first call went through. All four sessions passed their task. These are development-seed sessions that the product was changed on; they are not part of the stage and are not evidence for it.
 - After the offline record, the line search was also changed to list once a line that the save hooks keep twice (commit `dc0fd32`), checked on one development cell only, as that record says.
 - The three history seeds of the stage were generated, validated (`validate`) and **seeded offline into the three arms** (no model, no agent). For each store only its seeding time, its size on disk and its count of sessions (`seedcheck`) were read.
-- The plan was **rehearsed with the stub agent in `oracle` mode** on these stores, with a ledger of its own (`/tmp/mk-t11/rehearsal/`): REHEARSAL. That stub writes the right values without reading memory, so the rehearsal checks the pipeline and says nothing about any arm.
+- The plan was **rehearsed with the stub agent in `oracle` mode** on these stores, with a ledger of its own (`/tmp/mk-t11/rehearsal/`): all 108 runs of the plan, four at a time, in 285 seconds. Every run passed, nothing was written to standard error, no run directory or product process was left, the ledger holds 108 starts and 108 ends, and `report --pair-by instance` paired 36 instances for each comparison. That stub writes the right values without reading memory, so the rehearsal checks the pipeline and says nothing about any arm.
 - **Nothing measured what an arm would show or find on seeds 71 to 73**: no `hookprobe`, `grepprobe` or `reader` stub on them, no search of their stores, no look at a needle's carry.
 
 ### What runs
@@ -901,11 +901,17 @@ As in stage T9, about 2 to 4 hours of wall clock for the 396 runs at four at a t
 
 Every store was seeded offline on this host with no model, the two MemoryKing arms one store at a time each, side by side. Seconds are the seed record's.
 
-SEEDTABLE
+| Arm | Seconds, seeds 71 / 72 / 73 | Store MB | Sessions found (`seedcheck`) |
+| --- | --- | ---: | --- |
+| `memoryking` | 227 / 225 / 202 | 223.2 to 223.5 | 2,000 in each of 3 |
+| `memoryking_060` | 227 / 225 / 200 | 223.3 to 223.5 | 2,000 in each of 3 |
+| `log` | under 1 for every store | 41.0 to 41.1 | 2,000 in each of 3 |
+
+The two MemoryKing arms hold the same records in each seed (19,154 to 19,197 conversation parts and 2,000 records of the user's turns). `memoryking` was seeded from commits `3d4a7e4` and `f335e65`, whose `src/` is that of the go-ahead commit (only this guide changed after them).
 
 ### Agent, limits and isolation
 
-Those of stage T10: `benchmarks/longhaul/agent.sh` (Claude Code CLI headless, model `sonnet`, at most 60 turns, `acceptEdits`, the same allowed tools in every arm plus the arm's own, which for `memoryking` now include `grep`), a fresh `HOME` and a scrubbed environment, `--strict-mcp-config`, auto-memory off, **timeout 900 seconds a session** (a timeout is a result), **up to four runs at a time**, in the **fixed shuffle `t11-20261208`** (the list of 108 runs has SHA-256 `RUNSHA`). **The first wave**, the first 12 runs of the list, are measured runs, kept, and read for harness faults only, never for who passed: the init event shows the arm's own tool server and no other, connected; the `memoryking` arm's tools include `mcp__memoryking__grep` and the `memoryking_060` arm's do not; the two MemoryKing arms' streams have their `SessionStart` and `UserPromptSubmit` hook events and their stores gained the session's records; no call of a memory tool was denied by the harness's permissions; no run ended before its first event. If a check fails in the first wave, the stage stops there: the fault is fixed, and the stage is declared again, on the same stores, with the first wave's runs listed as spent.
+Those of stage T10: `benchmarks/longhaul/agent.sh` (Claude Code CLI headless, model `sonnet`, at most 60 turns, `acceptEdits`, the same allowed tools in every arm plus the arm's own, which for `memoryking` now include `grep`), a fresh `HOME` and a scrubbed environment, `--strict-mcp-config`, auto-memory off, **timeout 900 seconds a session** (a timeout is a result), **up to four runs at a time**, in the **fixed shuffle `t11-20261208`** (the list of 108 runs has SHA-256 `276185782da6ac4528bd0433af6458b50bcc9fa83bddb6d97e4f1d7e35e7b0bf`). **The first wave**, the first 12 runs of the list, are measured runs, kept, and read for harness faults only, never for who passed: the init event shows the arm's own tool server and no other, connected; the `memoryking` arm's tools include `mcp__memoryking__grep` and the `memoryking_060` arm's do not; the two MemoryKing arms' streams have their `SessionStart` and `UserPromptSubmit` hook events and their stores gained the session's records; no call of a memory tool was denied by the harness's permissions; no run ended before its first event. If a check fails in the first wave, the stage stops there: the fault is fixed, and the stage is declared again, on the same stores, with the first wave's runs listed as spent.
 
 ### The ceiling and the ledger
 
@@ -923,7 +929,7 @@ export AGENT="$PWD/benchmarks/longhaul/agent.sh {workdir} {prompt_file} {mcp_con
 for s in 71 72 73; do $PY tools/longhaul_benchmark.py seedcheck --seeded $T11/seeded/s$s; done   # exit 0 each
 $PY tools/longhaul_benchmark.py runlist --track T1 --sizes 2000 --seeds 71,72,73 --arms memoryking,memoryking_060,log \
   --long-sessions 70 --shuffle t11-20261208 --seeded-root $T11/seeded > $T11/runs.txt
-wc -l < $T11/runs.txt; sha256sum $T11/runs.txt   # 108 and `RUNSHA`
+wc -l < $T11/runs.txt; sha256sum $T11/runs.txt   # 108 and `276185782da6ac4528bd0433af6458b50bcc9fa83bddb6d97e4f1d7e35e7b0bf`
 git rev-parse HEAD > $T11/GO-T11   # the go-ahead: the commit that holds this section, clean tree
 
 t11() { xargs -P 4 -L 1 sh -c 'exec "$0" tools/longhaul_benchmark.py run "$@" --long-sessions 70 \
