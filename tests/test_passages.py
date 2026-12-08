@@ -701,6 +701,48 @@ class PassageCases(LexicalCases):
         with self.assertRaises(LocalError):
             self.replay(packet)
 
+    def test_a_text_briefing_never_lists_again_what_a_shown_item_stands_for(self):
+        # A text briefing fills what is left of its budget with the turns beside what it shows
+        # (the same source, minutes apart). An older version and another copy are such turns.
+        v1 = self.capture("plan", "Release plan: ship the exporter in March after the audit.")
+        v2 = self.capture("plan__v2", "Release plan: ship the exporter in April after the audit.")
+        copy = self.capture("d1", "The release plan lists one exporter file per tenant.")
+        kept = self.capture("d2", "The release plan lists one exporter file per tenant.")
+        beside = self.capture("next", "Lunch is at noon on Thursday.")
+
+        def brief():
+            packet = self.brief("release plan exporter", format="text")
+            shown = [source["id"] for source in packet["sources"]]
+            # a turn that no shown item stands for still fills the budget
+            self.assertEqual({v2, kept, beside}, set(shown))
+            self.assertEqual(len(shown), len(set(shown)))
+            return packet
+
+        packet = brief()
+        self.assertEqual(1, packet["text"].count(v1))  # named by the newest version only
+        self.assertEqual(1, packet["text"].count(copy))
+        self.assertEqual(1, packet["text"].count("one exporter file per tenant"))
+        self.assertNotIn("in March", packet["text"])
+        trace = self.stage(packet)
+        self.assertEqual(1, trace["versions_collapsed"])
+        self.assertEqual(1, trace["duplicates_collapsed"])
+        self.assertEqual(2, trace["neighbours_not_repeated"])
+        self.assertEqual(1, trace["neighbours_added"])
+        # A structured briefing adds no neighbours, so the count is absent there.
+        self.assertNotIn("neighbours_not_repeated", self.stage(self.brief("release plan exporter")))
+        # Each record a shown item stands for is still a dependency: a purge retires the page.
+        from memoryking.domain.local import LocalError
+
+        self.assertIsInstance(self.replay(packet), bytes)
+        self.store.purge(self.owner, copy)
+        with self.assertRaises(LocalError):
+            self.replay(packet)
+        packet = brief()
+        self.assertIsInstance(self.replay(packet), bytes)
+        self.store.purge(self.owner, v1)
+        with self.assertRaises(LocalError):
+            self.replay(packet)
+
     def test_collapsing_makes_room_for_other_results_within_top_k(self):
         for n in range(6):
             self.capture(

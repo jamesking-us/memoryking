@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from memoryking import hook_cli, hook_cursor, hook_spool, host_hooks
+from memoryking import hook_cli, hook_cursor, hook_spool, hooks, host_hooks
 from memoryking.adapters.local_ipc import Server
 from memoryking.adapters.local_store import LocalStore
 from memoryking.adapters.retrieval import Retrieval
@@ -612,6 +612,60 @@ class RelayShapeTests(PartsCase):
         self.assertEqual(where, self.root / "state" / "memoryking" / hook_cursor.DIRECTORY)
         windows = hook_cursor.directory(None, {"LOCALAPPDATA": str(self.root / "local")})
         self.assertEqual(windows, self.root / "local" / "MemoryKing" / hook_cursor.DIRECTORY)
+
+
+def said(role, text):
+    """One line of the transcript Grok Build keeps (an Agent Client Protocol update)."""
+    update = {"sessionUpdate": f"{role}_message_chunk", "content": {"type": "text", "text": text}}
+    return {"method": "session/update", "params": {"sessionId": "s", "update": update}}
+
+
+class RecallOnceTests(PartsCase):
+    """A text recall shows a record once. The hooks store the user's turns on their own and again
+    inside the session's part, and a briefing folds the first into the second; the turns beside
+    what a briefing shows must not bring the folded record back as an item of its own."""
+
+    def session(self, name, asked, answered):
+        self.transcript = self.root / f"{name}.jsonl"
+        self.write([said("user", asked), said("agent", answered)])
+        done = self.save(event={"host": "grok", "session": name})
+        return done["observation"], done["user_observation"]
+
+    def test_the_users_turns_folded_into_their_session_are_not_listed_beside_another_turn(self):
+        part, mine = self.session(
+            "one",
+            "Note that the quokka port is 7311 on the staging gateway host.",
+            "Saved: the quokka port is 7311.",
+        )
+        # A second session in the same project. Its user's turn is too short to be compared
+        # (under eight distinct words), so it is shown beside its part, and the first session's
+        # record of the user's turns is the turn before it: same source, minutes apart.
+        later_part, later_mine = self.session(
+            "two", "The quokka port?", "The quokka port is 7311, as you noted."
+        )
+        sources = dict(
+            self.store.db.execute("SELECT id,source FROM observations WHERE deleted=0").fetchall()
+        )
+        self.assertEqual("grok-session", sources[part])
+        self.assertEqual("user-grok", sources[mine])
+        packet = hooks.recall("quokka port", **self.where)
+        shown = [source["id"] for source in packet["sources"]]
+        self.assertEqual(len(shown), len(set(shown)))
+        self.assertEqual({part, later_part, later_mine}, set(shown))
+        self.assertIn(f"also recorded in {mine}", packet["text"])
+        self.assertEqual(1, packet["text"].count(mine))  # named once, never an item of its own
+        self.assertEqual(1, packet["text"].count("User: Note that the quokka port"))
+        diagnostics, dependencies = self.store.db.execute(
+            "SELECT diagnostics,dependencies FROM rendered_artifacts WHERE id=?",
+            (packet["receipt"],),
+        ).fetchone()
+        stage = next(
+            t for t in json.loads(diagnostics)["trace"] if t["stage"] == "one_answer_per_fact"
+        )
+        self.assertEqual(1, stage["contained_collapsed"])
+        self.assertEqual(1, stage["neighbours_not_repeated"])
+        # The folded record is still what the briefing depends on.
+        self.assertIn({"kind": "observation", "id": mine}, json.loads(dependencies))
 
 
 class CursorFileTests(unittest.TestCase):
