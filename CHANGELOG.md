@@ -4,6 +4,11 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 ## Unreleased
 
+### Release build
+
+- `tools/build_release.py` gives the wheel and the sdist the same file permissions whatever the builder's umask (files 0644, executables and directories 0755, as git checks out under umask 022; the wheel's `RECORD` stays 0664 as the wheel builder writes it). Before, a checkout under umask 0002, the default on many Linux systems, built the same commit with different hashes, because the build copied group-write bits into both archives. A build under umask 022 is unchanged byte for byte: the 0.7.0 files rebuild to their published hashes under either umask. `tools/check_wheel.py` now refuses a wheel with other permission bits.
+- The project description on PyPI (the README) no longer has a relative link, which PyPI cannot follow: the getting-started guide is linked by its full address, and `tools/check_wheel.py` refuses a package description with a relative link.
+
 ## 0.7.0 (2026-12-08)
 
 Phase 11 of the [roadmap](https://github.com/jamesking-us/memoryking/blob/main/docs/roadmap.md). What you will notice: a new tool, `grep`, that searches every line of memory for exact words, for the name, number or setting that a ranked briefing can miss in a long history; Grok Build as a supported host, set up in one run like Claude Code and Codex; and a briefing that no longer lists the same record twice. What was measured is said plainly, both ways: on histories of 2,000 long sessions agents with the new search passed 33 of 36 tasks where 0.6.0 passed 17, and a run before it found MemoryKing ahead of three other memory products on long sessions and, without the new search, well behind an agent that simply searches the saved conversations. One roadmap item stays open: what the prompt hook shows unasked on such a history is unchanged (P11-2). Install with `uv tool install --python 3.12 memoryking==0.7.0` or `pip install memoryking==0.7.0`, then `memoryking setup claude-code --register`; the local-daemon image is `ghcr.io/jamesking-us/memoryking:0.7.0`. **After upgrading**, stop the running service once (`memoryking --profile default stop`) so that the next use starts it on the new version; on Windows, run setup again, which upgrades both sides. Nothing is migrated and nothing already stored is rewritten.

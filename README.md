@@ -168,7 +168,7 @@ flowchart LR
 
 ## What is new
 
-Release 0.7.0 adds a search of every line of memory for exact words (`grep`), for the name, number or setting that a ranked summary can miss in a long history: with it, agents passed 33 of 36 tasks on histories of 2,000 long sessions, against 17 for release 0.6.0. It also supports Grok Build as a host, beside Claude Code and Codex, and a summary no longer lists the same record twice. Nothing needs migrating: upgrade the package, then stop the running service once so that it starts again on the new version (the [getting-started guide](docs/getting-started.md) has the commands; on Windows, run setup again).
+Release 0.7.0 adds a search of every line of memory for exact words (`grep`), for the name, number or setting that a ranked summary can miss in a long history: with it, agents passed 33 of 36 tasks on histories of 2,000 long sessions, against 17 for release 0.6.0. It also supports Grok Build as a host, beside Claude Code and Codex, and a summary no longer lists the same record twice. Nothing needs migrating: upgrade the package, then stop the running service once so that it starts again on the new version (the [getting-started guide](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md) has the commands; on Windows, run setup again).
 
 Release 0.5.0 made one setup enough for everything you work on: each folder is its own project, so two repositories never share a memory. The session hooks keep a whole session, in parts, where they kept only its newest part, a new store is backed up every day, and the install is one line.
 

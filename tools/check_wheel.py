@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Ensure a wheel contains the same schema as the canonical source."""
 
+import re
 import subprocess
 import sys
 import zipfile
@@ -98,6 +99,23 @@ with zipfile.ZipFile(wheel) as archive:
             archive.read("memoryking/adapters/" + resource)
             == (root / "src/memoryking/adapters" / resource).read_bytes()
         )
+    # Permission bits do not depend on the builder's umask (tools/build_release.py).
+    modes = {
+        info.filename: (info.external_attr >> 16) & 0o7777
+        for info in archive.infolist()
+        if info.create_system == 3 and info.external_attr >> 16
+    }
+    # The wheel builder writes RECORD itself, always as 0664.
+    odd = {
+        name: oct(mode)
+        for name, mode in modes.items()
+        if mode not in {0o644, 0o755} and not (name.endswith(".dist-info/RECORD") and mode == 0o664)
+    }
+    assert not odd, f"permission bits other than 0644/0755: {sorted(odd.items())[:5]}"
+    # PyPI shows the README as the project description and cannot follow a relative link.
+    description = text.split("\n\n", 1)[1] if "\n\n" in text else ""
+    relative = re.findall(r"\]\((?!https?://|#|mailto:)([^)\s]+)\)", description)
+    assert not relative, f"relative links in the package description: {relative[:5]}"
 entry = Path(sys.executable).with_name("memoryking-reference-agent")
 result = subprocess.run([str(entry), "--help"], capture_output=True, text=True, timeout=10)
 assert result.returncode == 0 and "create-file" in result.stdout
