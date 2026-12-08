@@ -141,7 +141,7 @@ def main():
                 )
                 responses = [json.loads(line) for line in run.stdout.splitlines()]
                 assert len(responses) == 5 and not run.stderr
-                assert len(responses[1]["result"]["tools"]) == 9
+                assert len(responses[1]["result"]["tools"]) == 10
                 assert not responses[-1]["result"]["isError"]
                 assert (
                     json.loads(responses[-1]["result"]["content"][0]["text"])["progress"]["total"]
@@ -159,7 +159,7 @@ def main():
                             "checks": [
                                 "bound_python_sdk",
                                 "real_mcp_stdio_subprocess",
-                                "nine_implemented_tools",
+                                "ten_implemented_tools",
                                 "canonical_counted_text",
                             ],
                             "provider_calls": 0,
