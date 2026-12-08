@@ -1943,7 +1943,10 @@ class Retrieval:
         3. An accepted claim in the briefing is the answer for the observations it cites
            when they hold nothing it lacks: the excerpt lies inside the cited span, or
            nearly all its words are in the claim. They are listed in the claim's
-           `evidence_not_repeated`; the claim still cites them as its evidence."""
+           `evidence_not_repeated`; the claim still cites them as its evidence.
+
+        A record that a shown item names in one of these three ways is not listed again among
+        the turns beside what is shown (`_beside`)."""
         count = {
             "duplicates_collapsed": 0,
             "contained_collapsed": 0,
@@ -2128,6 +2131,14 @@ class Retrieval:
         # Only a briefing that asked for no particular count, page, exact match, file or floor.
         if args is not None and args.get("format") == "text" and not floor and not offset:
             if args.get("top_k") is None and args.get("match") != "all" and not args.get("file"):
+                # What a shown item already stands for is not brought back as a turn beside one.
+                stood_for = {
+                    reference
+                    for entry in chosen
+                    for item in entry[2]
+                    for field in ("supersedes", "also_recorded_in", "evidence_not_repeated")
+                    for reference in named.get((id(item), field), ())
+                }
                 chosen = self._beside(
                     who,
                     chosen,
@@ -2137,6 +2148,7 @@ class Retrieval:
                     upto,
                     at,
                     count,
+                    stood_for,
                 )
         shown = [positions[e[1]] for e in chosen if single(e) and e[1] in positions]
         recorded: dict[int, int] = {}
@@ -2306,9 +2318,15 @@ class Retrieval:
         recorded: int,
         at: int,
         count: dict[str, int],
+        stood_for: set[str],
     ) -> list[tuple[int, str, list[dict[str, Any]]]]:
+        """The turns beside what is shown (`adapters.episodes`), as fillers after it. A record
+        in `stood_for` is one a shown item already names as a repeat of itself, an older version
+        or evidence it does not repeat (`_present`): it is never listed again as a turn of its
+        own, and stays a dependency of the receipt through the item that names it."""
         window = args.get("time_range")
         shown = {e[1] for e in chosen}
+        repeats: set[str] = set()
         rows = self.s.observation_rows(
             who["tenant"],
             [e[1] for e in chosen if len(e[2]) == 1 and e[2][0]["authority"] == "observed_episode"],
@@ -2320,6 +2338,9 @@ class Retrieval:
                 continue
             mine = []
             for near in episodes.beside(row, NEIGHBOURS):
+                if near["id"] in stood_for:
+                    repeats.add(near["id"])
+                    continue
                 if near["id"] in shown or near["id"] in wanted or near["id"] in mine:
                     continue
                 if window and not (
@@ -2330,6 +2351,9 @@ class Retrieval:
                     continue
                 mine.append(near["id"])
                 wanted[near["id"]] = [near, entry[1]]
+        if repeats:
+            # Said only when the rule acted, so a receipt without such a neighbour is as before.
+            count["neighbours_not_repeated"] = len(repeats)
         if not wanted:
             return chosen
         hidden, retiring = Corrections(self.s).screen(who, list(wanted), recorded, at)
