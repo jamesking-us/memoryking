@@ -131,6 +131,9 @@ ARCHIVAL_PENALTY = 4_000_000  # below any reachable score; archival stays search
 # share of the best score in the candidate list, so a date never beats a clearly better match
 # on words but does decide between near-equal ones. A hard filter only on an explicit time_range.
 TIME_BOOST_PPM = 250_000
+# Deliveries that are not a briefing's citations: an atlas page depends on every node it shows,
+# and a line search on every record a literal word matched, so neither says a record was used.
+NOT_CITATIONS = frozenset({"atlas", "grep"})
 VALIDATOR = Draft202012Validator(
     json.loads(Path(__file__).with_name("retrieval.schema.json").read_text(encoding="utf-8"))
 )
@@ -281,8 +284,12 @@ class Retrieval:
                 args = args["brief"]
                 action = "brief"
             deps: list[dict[str, str]] = []
-            if action in {"brief", "fetch", "atlas", "start"}:
-                if action == "start":
+            if action in {"brief", "fetch", "atlas", "start", "grep"}:
+                if action == "grep":
+                    from memoryking.adapters.line_search import query as grep
+
+                    raw, diag, deps = grep(self, who, args, decision, access_id)
+                elif action == "start":
                     from memoryking.adapters.session_start import start
 
                     raw, diag, deps = start(self, who, args, decision, access_id)
@@ -572,7 +579,7 @@ class Retrieval:
             "SELECT diagnostics,dependencies FROM rendered_artifacts WHERE tenant=? AND principal=? AND project=? AND incarnation=? AND state='retained' AND expires>?",
             (who["tenant"], who["principal"], project, self.s.incarnation, at),
         ).fetchall():
-            if json.loads(row["diagnostics"]).get("kind") == "atlas":
+            if json.loads(row["diagnostics"]).get("kind") in NOT_CITATIONS:
                 continue
             for dep in json.loads(row["dependencies"]):
                 counts[dep["id"]] = counts.get(dep["id"], 0) + 1
@@ -593,7 +600,7 @@ class Retrieval:
             "SELECT id,diagnostics,dependencies FROM rendered_artifacts WHERE tenant=? AND principal=? AND project=? AND incarnation=? AND state='retained' AND expires>? ORDER BY created DESC,id DESC",
             (who["tenant"], who["principal"], project, self.s.incarnation, at),
         ).fetchall():
-            if json.loads(candidate["diagnostics"]).get("kind") == "atlas":
+            if json.loads(candidate["diagnostics"]).get("kind") in NOT_CITATIONS:
                 continue
             kinds = [d["kind"] for d in json.loads(candidate["dependencies"]) if d["id"] == node]
             if not kinds:
@@ -2565,8 +2572,8 @@ class Retrieval:
             (who["tenant"], project, at - SALIENCE_WINDOW_MS),
         ).fetchall():
             diagnostics = json.loads(row["diagnostics"] or "{}")
-            if diagnostics.get("kind") == "atlas":
-                continue  # looking at the graph never counts as use
+            if diagnostics.get("kind") in NOT_CITATIONS:
+                continue  # looking at the graph or matching a word never counts as use
             mine = row["principal"] == who["principal"]
             for dep in json.loads(row["dependencies"]):
                 reference = dep.get("id")

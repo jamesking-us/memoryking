@@ -18,8 +18,10 @@ import time
 from typing import Any
 
 from memoryking.contracts.canonical import canonical_bytes
+from memoryking.domain.briefing_text import PARTIAL_LIST
 from memoryking.domain.local import LocalError
 from memoryking.domain.provenance import is_third_party
+from memoryking.hooks import GREP_BUDGET
 from memoryking.sdk import LocalClient
 
 IDENTIFIER = {"type": "string", "pattern": "^[A-Za-z0-9_-]{1,96}$"}
@@ -423,6 +425,65 @@ TOOLS += [
         },
     },
     {
+        "name": "grep",
+        "description": (
+            "Search every memory you may read for exact words and get back only the lines "
+            "that hold them, each under its record's id with the day and who said it, newest "
+            "first. Use it for an exact word, a name or a value you expect (a flag, a port, a "
+            "column, a person), or when `recall` did not show what you need: ask for one or "
+            "two words, read the lines, then narrow with another word. `words` is plain text: "
+            "words separated by spaces, all of which must be on the line in any order; double "
+            "quotes keep a phrase together. Matched literally, without case, from the start "
+            "of a word (`settle` finds `settled`); not patterns."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "words": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024,
+                    "description": "Up to 8 words that must all be on the line, separated by "
+                    "spaces, e.g. `orders export settled`; a phrase in double quotes, e.g. "
+                    '`"orders export" settled`.',
+                },
+                "any_words": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 2048,
+                    "description": "Up to 16 words or quoted phrases, written the same way, of "
+                    "which at least one must be on the line too.",
+                },
+                "order": {
+                    "enum": ["newest", "oldest"],
+                    "description": "Which lines come first. Default newest.",
+                },
+                "offset": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "maximum": 1000000,
+                    "description": "Skip this many matching lines (the next page).",
+                },
+                "from": {
+                    **TEXT,
+                    "maxLength": 40,
+                    "description": "Only memories observed at or after this date (YYYY-MM-DD) "
+                    "or ISO date-time.",
+                },
+                "to": {
+                    **TEXT,
+                    "maxLength": 40,
+                    "description": "Only memories observed at or before this; a bare date means "
+                    "the end of that day.",
+                },
+                "budget": {**BUDGET, "description": "Token budget for the lines. Default 8000."},
+            },
+            "required": ["words"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "openWorldHint": False},
+    },
+    {
         "name": "recent",
         "description": (
             "List the newest memories you may read in this project, with ids, so you can "
@@ -452,9 +513,10 @@ CHAT_REVIEW_TOOLS = {"confirm"}
 # searches for it, so a model that never searches never saves anything. It reads these keys of a
 # tool's `_meta` (verified in the CLI's own configuration schema and tool loader; other hosts
 # ignore them): `anthropic/alwaysLoad` keeps a tool's full definition in every prompt, and
-# `anthropic/searchHint` is what tool search matches besides the description. The four tools a
-# session needs are always loaded; the rest stay deferred behind a hint.
-ALWAYS_LOADED = ("remember", "recall", "save_progress", "resume")
+# `anthropic/searchHint` is what tool search matches besides the description. The tools a
+# session needs are always loaded (with `grep`, which `recall` and the prompt hook point to when
+# their ranked page falls short); the rest stay deferred behind a hint.
+ALWAYS_LOADED = ("remember", "recall", "grep", "save_progress", "resume")
 SEARCH_HINTS = {
     "hand_off": "pass a task to another agent or reviewer",
     "propose": "suggest a lasting rule or fact for the user to approve",
@@ -627,6 +689,37 @@ def _confirm(client: LocalClient, arguments: dict[str, Any]) -> dict[str, Any]:
         key,
     )
     return {"proposal": done["revision"], "state": done["state"]}
+
+
+def _time_range(arguments: dict[str, Any]) -> dict[str, int]:
+    """`from` and `to` (dates or ISO date-times) as a request's `time_range` in Unix ms."""
+    from memoryking.hooks import range_ms
+
+    window = {}
+    if "from" in arguments:
+        window["from_ms"] = range_ms(arguments["from"], end=False)
+    if "to" in arguments:
+        window["to_ms"] = range_ms(arguments["to"], end=True)
+    return window
+
+
+_TERM = re.compile(r'"([^"]*)"|(\S+)')
+
+
+def terms(value: Any, most: int) -> list[str]:
+    """The words and phrases of a lean `grep` argument. A model asked for a list of words
+    writes plain text (every first call of a probe with real agents did, and the host refused
+    it as a list), so the tool takes text: words separated by spaces, a phrase kept together
+    by double quotes. A list, from a caller that sends one, is taken as it is."""
+    if isinstance(value, list):
+        found = [str(v) for v in value]
+    else:
+        found = [a or b.strip('"') for a, b in _TERM.findall(str(value))]
+    found = [" ".join(t.split()) for t in found]
+    found = list(dict.fromkeys(t for t in found if t))
+    if not found or len(found) > most or any(len(t) > 128 for t in found):
+        raise LocalError("invalid_request")
+    return found
 
 
 FETCH_SPAN = 16384  # the most one fetch returns
@@ -841,19 +934,26 @@ def call(
 
             args["as_of_ms"] = as_of_ms(arguments["as_of"])
         if "from" in arguments or "to" in arguments:
-            from memoryking.hooks import range_ms
-
-            window = {}
-            if "from" in arguments:
-                window["from_ms"] = range_ms(arguments["from"], end=False)
-            if "to" in arguments:
-                window["to_ms"] = range_ms(arguments["to"], end=True)
-            args["time_range"] = window
+            args["time_range"] = _time_range(arguments)
         if arguments.get("salience"):
             args["salience"] = "on"
         if arguments.get("rerank"):
             args["rerank"] = "on"
         return client.tool("memory_brief", {"action": "brief", "args": args})
+    if name == "grep":
+        found: dict[str, Any] = {
+            "words": terms(arguments["words"], 8),
+            "max_output_tokens": arguments.get("budget", GREP_BUDGET),
+            "format": "text",
+        }
+        if "any_words" in arguments:
+            found["any_words"] = terms(arguments["any_words"], 16)
+        for field in ("order", "offset"):
+            if field in arguments:
+                found[field] = arguments[field]
+        if "from" in arguments or "to" in arguments:
+            found["time_range"] = _time_range(arguments)
+        return client.tool("memory_grep", {"action": "grep", "args": found})
     if name == "save_progress":
         principal = client.binding[2]
         checkpoint: dict[str, Any] = {
@@ -976,6 +1076,32 @@ def _trailer(result: dict[str, Any]) -> str:
     return "[" + "; ".join(parts) + "]"
 
 
+# One line under a briefing that found nothing, or whose list is not all that matched: the
+# ranked page is a sample, and the line search reads every record for a given word.
+GREP_NOTE = (
+    "Looking for an exact word, name or value? `grep` with one or two of its words returns "
+    "every line you may read that holds them."
+)
+
+
+def short_of(result: dict[str, Any]) -> bool:
+    """Whether a text briefing came up short: no relevant memory, matches left out for the
+    budget, or a partial list (more matched than the page holds)."""
+    text = str(result.get("text", ""))
+    return (
+        result.get("status") == "no_relevant_memory"
+        or bool(result.get("omitted_for_budget"))
+        or PARTIAL_LIST in text
+    )
+
+
+def _grep_trailer(result: dict[str, Any]) -> str:
+    parts = [f"receipt {result['receipt']}", f"status {result['status']}"]
+    if result.get("sources"):
+        parts.append("`fetch` with a record id and a line's bytes reads around it")
+    return "[" + "; ".join(parts) + "]"
+
+
 def present(name: str, result: dict[str, Any], *, replayed: bool = False) -> str:
     """The text a model reads: nothing else is returned for a lean tool.
 
@@ -985,7 +1111,10 @@ def present(name: str, result: dict[str, Any], *, replayed: bool = False) -> str
     and warnings; a write is one line with an id. Machine consumers use the full profile.
     Anything not listed keeps the envelope as its text."""
     if name in {"recall", "resume"} and isinstance(result.get("text"), str):
-        return str(result["text"]).rstrip("\n") + "\n\n" + _trailer(result)
+        note = "\n" + GREP_NOTE if name == "recall" and short_of(result) else ""
+        return str(result["text"]).rstrip("\n") + "\n\n" + _trailer(result) + note
+    if name == "grep" and isinstance(result.get("text"), str):
+        return str(result["text"]).rstrip("\n") + "\n\n" + _grep_trailer(result)
     if name in {"remember", "correct"} and "observation" in result:
         ident = result["observation"]
         verb = "correction" if name == "correct" else "memory"

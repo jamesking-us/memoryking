@@ -1031,9 +1031,11 @@ def prompt_view(
     # Where the rest of the list starts, for the next lookup: the first record not shown.
     reach = max((i.get("_at", n) for n, i in enumerate(fetched)), default=-1) + 1
     after = next((i["_at"] for i in cut[shown:] if "_at" in i), reach)
+    grep = (tools or {}).get("grep", "grep")
     onward = (
         f" To read on, call it again with the same query and `offset` {after}; `match` `all`"
-        " requires every word of the query."
+        f" requires every word of the query. For an exact word, name or value, `{grep}`"
+        " returns every line that holds it."
         if more > 0 or capped
         else ""
     )
@@ -1178,7 +1180,7 @@ def tool_names(host: str, tools: str | None) -> dict[str, str] | None:
     if tools != "mcp":
         return None
     prefix = {"claude": "mcp__memoryking__", "grok": "memoryking__"}.get(host, "")
-    return {n: f"{prefix}{n}" for n in ("remember", "recall", "save_progress")}
+    return {n: f"{prefix}{n}" for n in ("remember", "recall", "grep", "save_progress")}
 
 
 def start_note(host: str, tools: str | None) -> str:

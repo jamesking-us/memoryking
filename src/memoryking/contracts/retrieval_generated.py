@@ -82,6 +82,17 @@ class Start(TypedDict):
     recent_days: NotRequired[int]
     recent_limit: NotRequired[int]
 
+class Grep(TypedDict):
+    project: str
+    words: list[str]
+    any_words: NotRequired[list[str]]
+    time_range: NotRequired[dict[str, Any]]
+    order: NotRequired[Literal["newest", "oldest"]]
+    offset: NotRequired[int]
+    max_output_tokens: int
+    tokenizer: str
+    format: NotRequired[Literal["json", "text"]]
+
 class Command0(TypedDict):
     version: Literal[1]
     incarnation: str
@@ -130,4 +141,10 @@ class Command7(TypedDict):
     action: Literal["start"]
     args: Start
 
-RetrievalCommand = Command0 | Command1 | Command2 | Command3 | Command4 | Command5 | Command6 | Command7
+class Command8(TypedDict):
+    version: Literal[1]
+    incarnation: str
+    action: Literal["grep"]
+    args: Grep
+
+RetrievalCommand = Command0 | Command1 | Command2 | Command3 | Command4 | Command5 | Command6 | Command7 | Command8

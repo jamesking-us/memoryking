@@ -86,6 +86,18 @@ export interface Start {
   recent_limit?: number;
 }
 
+export interface Grep {
+  project: string;
+  words: Array<string>;
+  any_words?: Array<string>;
+  time_range?: Record<string, unknown>;
+  order?: "newest" | "oldest";
+  offset?: number;
+  max_output_tokens: number;
+  tokenizer: string;
+  format?: "json" | "text";
+}
+
 export interface Command0 {
   version: 1;
   incarnation: string;
@@ -142,4 +154,11 @@ export interface Command7 {
   args: Start;
 }
 
-export type RetrievalCommand = Command0 | Command1 | Command2 | Command3 | Command4 | Command5 | Command6 | Command7;
+export interface Command8 {
+  version: 1;
+  incarnation: string;
+  action: "grep";
+  args: Grep;
+}
+
+export type RetrievalCommand = Command0 | Command1 | Command2 | Command3 | Command4 | Command5 | Command6 | Command7 | Command8;

@@ -311,14 +311,16 @@ class SDKTests(unittest.TestCase):
                 "forget",
                 "fetch",
                 "feedback",
+                "grep",
                 "recent",
             ],
         )
-        # Flat tools, no oneOf. The served tools are about 11.6 KB (ceiling 12 KiB), including
-        # the "when to call me" first sentences and the host `_meta` keys; the catalog file
-        # also lists `confirm`, served only with chat review (ceiling 13 KiB).
-        self.assertLess(len(json.dumps(lean.tools(), separators=(",", ":"))), 12288)
-        self.assertLess(len(json.dumps(lean.CATALOG, separators=(",", ":"))), 13312)
+        # Flat tools, no oneOf. The served tools are about 13.6 KB (ceiling 14 KiB; 12 KiB before
+        # `grep` added about 2 KB), including the "when to call me" first sentences and the host
+        # `_meta` keys; the catalog file also lists `confirm`, served only with chat review
+        # (ceiling 15 KiB).
+        self.assertLess(len(json.dumps(lean.tools(), separators=(",", ":"))), 14336)
+        self.assertLess(len(json.dumps(lean.CATALOG, separators=(",", ":"))), 15360)
         for tool in lean.TOOLS:
             self.assertNotIn("oneOf", json.dumps(tool["inputSchema"]))
         first = lean.call(
@@ -637,7 +639,7 @@ class SDKTests(unittest.TestCase):
             sorted(t["name"] for t in listed),
             sorted(t["name"] for t in lean.tools() if t["name"] != "confirm"),
         )
-        self.assertEqual(len(listed), 11)
+        self.assertEqual(len(listed), 12)
         recalled = next(r for r in replies if r.get("id") == 4)["result"]
         self.assertFalse(recalled["isError"])
         self.assertIn("from the lean bridge", envelope(recalled)["text"])
@@ -808,6 +810,7 @@ class SDKTests(unittest.TestCase):
                 "memory_status",
                 "memory_capture",
                 "memory_brief",
+                "memory_grep",
                 "memory_fetch",
                 "memory_checkpoint",
                 "memory_resume",

@@ -93,6 +93,7 @@ ACTION_DESCRIPTIONS = {
     "receipt": "Show the diagnostics behind a receipt.",
     "replay": "Return the exact bytes delivered for a receipt.",
     "receipts": "List recent receipts.",
+    "grep": "Return every line you may read that holds the words.",
     "save": "Save a checkpoint.",
     "resume": "Pick up a saved task.",
     "plan_save": "Create or revise the whole plan.",
@@ -133,6 +134,13 @@ DESCRIPTIONS = {
         "the diagnostics behind a receipt, `replay` the exact bytes that were delivered, "
         "`receipts` to list recent ones. Replays can report expired or purged; that is "
         "an answer, not an error to retry."
+    ),
+    "memory_grep": (
+        "Search every record you may read for exact words and get back the matching lines "
+        "only, each with its record id, the day it was observed and who said it, with counts "
+        "and the `offset` of the next page. Use it for an exact word, a name or a value you "
+        "expect, or when `brief` did not show what you need: one or two words, then narrow. "
+        "Literal and case-insensitive, matched from the start of a word; not ranked."
     ),
     "memory_checkpoint": (
         "Save progress before you stop or hand over: objective, current state, next "
@@ -309,6 +317,7 @@ def generate():
             [
                 ("memory_brief", {"brief", "rerun"}, True),
                 ("memory_fetch", {"fetch", "receipt", "replay", "receipts"}, True),
+                ("memory_grep", {"grep"}, True),
             ],
         ),
         (
