@@ -867,6 +867,104 @@ As in stage T9, about 2 to 4 hours of wall clock for the 396 runs at four at a t
 
 **Record of this stage:** [results/2026-12-08-t10-long-sessions-af82868.md](results/2026-12-08-t10-long-sessions-af82868.md).
 
+## Stage T11: real agents at 2,000 long sessions, MemoryKing with its line search against plain `grep` and against 0.6.0
+
+**Declared before the first session of this stage and not changed after any result is seen.** The go-ahead file (`/tmp/mk-t11/GO-T11`, below) names the commit that holds this section; that commit is the product under test for the `memoryking` arm and the harness for every arm, and `run --go` refuses to start a session from any other commit or from a tree with changes. This section was written on 2026-12-08, before any session of the stage; the owner approved the model calls for this work in advance, and nothing in this section changes after the first session, except that the record of the stage is named at its end when the run has finished.
+
+**Why this stage exists.** Roadmap item P11-6. In [stage T10](#stage-t10-real-agents-on-long-sessions-that-repeat-less-every-arm-given-the-same-conversation), at 2,000 long sessions, the agent that ran `grep` over the task project's saved conversations passed 34 of 36 tasks and MemoryKing 17: its ranked pages did not hold the needed sentence. The product now has a line search of its own (`grep`: every line the reader may read that holds given words), named by the prompt hook and by `recall` when their page is not the whole list. Offline it reaches every needle the store holds ([record](results/2026-12-08-offline-line-search-p11-6.md)); that says nothing about whether an agent asks it. This stage asks, on new seeds: **at 2,000 long sessions, does MemoryKing with the line search pass more tasks than MemoryKing 0.6.0 as released, which has none, and where does it stand against plain `grep` over the files?**
+
+### What was done before this declaration, and what was not
+
+- **A probe of four real sessions on development seed 2** (2,000 long sessions of generator 3, arm `memoryking` only; its own ledger under `/tmp/mk-t11/probe`, a ceiling of four). It was run to see whether an agent can call the new tool at all, and it changed the product once. In the first three sessions the tool was listed at the start, the agent called it 5 to 8 times, no call was denied, and each session's **first** call was refused by the host: the model wrote the list of words as plain text, which is not a list. The lean tool was then changed to take its words as plain text (commit `LEANCOMMIT`), and in the fourth session the first call went through. All four sessions passed their task. These are development-seed sessions that the product was changed on; they are not part of the stage and are not evidence for it.
+- After the offline record, the line search was also changed to list once a line that the save hooks keep twice (commit `dc0fd32`), checked on one development cell only, as that record says.
+- The three history seeds of the stage were generated, validated (`validate`) and **seeded offline into the three arms** (no model, no agent). For each store only its seeding time, its size on disk and its count of sessions (`seedcheck`) were read.
+- The plan was **rehearsed with the stub agent in `oracle` mode** on these stores, with a ledger of its own (`/tmp/mk-t11/rehearsal/`): REHEARSAL. That stub writes the right values without reading memory, so the rehearsal checks the pipeline and says nothing about any arm.
+- **Nothing measured what an arm would show or find on seeds 71 to 73**: no `hookprobe`, `grepprobe` or `reader` stub on them, no search of their stores, no look at a needle's carry.
+
+### What runs
+
+- **Track T1, needle at scale, all 12 tasks; long sessions, N = 70, generator 3; the same conversation for every arm (`--content conversation`); a saved tool result can be read (`--read-saved-results`)**: all as in stage T10.
+- **One size: 2,000 sessions** (one group of 12 tasks per seed), the size at which stage T10 found the gap.
+- **History seeds 71, 72 and 73**, new: development seeds 1 to 5, seeds 32 to 34 and 38, 41 to 43, 61 to 63 and the measured seeds of earlier stages are not used.
+- **One repetition. A pair is an instance: one task at one history seed.** 12 tasks x 3 seeds = **36 pairs** for each comparison.
+- **Three arms, 108 runs.**
+
+| Arm | Version | What it is given | Told in the prompt |
+| --- | --- | --- | --- |
+| `memoryking` | the commit of the go-ahead | **as captured**: each session written as a Claude Code transcript and stored by the product's own session-end hook; the agent gets what `memoryking setup claude-code` installs (session hooks, the prompt-time recall hook, the lean MCP bridge with `grep`), keyword search | nothing |
+| `memoryking_060` | 0.6.0 as released (the wheel and lock of stage T9) | **as captured** by 0.6.0's own code; it has no line search. Between 0.6.0 and the commit, what acts on such a store is the line search and what names it, P10-6, P11-5 and the briefing fix of pull request 42; stage T10 found the two arms 52 and 50 of 72 before the line search existed | nothing |
+| `log` | files | **the conversation**: every session of the task's project as a file under `history/`; no memory product | where the files are, and that it may search them with `grep`, `ls` and `cat` |
+
+**Not run, and why.** The three other memory products: stage T10 measured them on this kind of history and nothing about them has changed. A `memoryking` arm at the commit with the line search turned off: 0.6.0 as released is the comparison a reader of the release needs, and stage T10 found the commit before the line search no better than 0.6.0.
+
+### Seeding, measured before the declaration
+
+Every store was seeded offline on this host with no model, the two MemoryKing arms one store at a time each, side by side. Seconds are the seed record's.
+
+SEEDTABLE
+
+### Agent, limits and isolation
+
+Those of stage T10: `benchmarks/longhaul/agent.sh` (Claude Code CLI headless, model `sonnet`, at most 60 turns, `acceptEdits`, the same allowed tools in every arm plus the arm's own, which for `memoryking` now include `grep`), a fresh `HOME` and a scrubbed environment, `--strict-mcp-config`, auto-memory off, **timeout 900 seconds a session** (a timeout is a result), **up to four runs at a time**, in the **fixed shuffle `t11-20261208`** (the list of 108 runs has SHA-256 `RUNSHA`). **The first wave**, the first 12 runs of the list, are measured runs, kept, and read for harness faults only, never for who passed: the init event shows the arm's own tool server and no other, connected; the `memoryking` arm's tools include `mcp__memoryking__grep` and the `memoryking_060` arm's do not; the two MemoryKing arms' streams have their `SessionStart` and `UserPromptSubmit` hook events and their stores gained the session's records; no call of a memory tool was denied by the harness's permissions; no run ended before its first event. If a check fails in the first wave, the stage stops there: the fault is fixed, and the stage is declared again, on the same stores, with the first wave's runs listed as spent.
+
+### The ceiling and the ledger
+
+**At most 108 runs and a reserve of 6 (5%, rounded up): 114 sessions** (`--call-cap 114`). The rules of stage T9 hold unchanged: every run is announced in the ledger (`/tmp/mk-t11/ledger.jsonl`) before its session starts; a finished run is skipped on a resume; a run announced and never ended is lost and never started again unseen; the reserve is used only to run once more, as repetition 2, a run that was lost or excluded for a harness fault; a session refused for the host's usage limit is such a fault and is waited out. **Exclusions are decided without looking at pass or fail**, by the harness faults of the [general rules](#analysis-fixed-before-any-real-run) only.
+
+### Commands
+
+The measured run starts only when no seeding is running, from a clean checkout of the go-ahead commit, with the project's Python, after the clean-checkout job (`tools/local_ci.py`) has passed at that commit.
+
+```sh
+PY=$PWD/.venv/bin/python
+T11=/tmp/mk-t11
+export AGENT="$PWD/benchmarks/longhaul/agent.sh {workdir} {prompt_file} {mcp_config} {settings} {allowed_tools}"
+
+for s in 71 72 73; do $PY tools/longhaul_benchmark.py seedcheck --seeded $T11/seeded/s$s; done   # exit 0 each
+$PY tools/longhaul_benchmark.py runlist --track T1 --sizes 2000 --seeds 71,72,73 --arms memoryking,memoryking_060,log \
+  --long-sessions 70 --shuffle t11-20261208 --seeded-root $T11/seeded > $T11/runs.txt
+wc -l < $T11/runs.txt; sha256sum $T11/runs.txt   # 108 and `RUNSHA`
+git rev-parse HEAD > $T11/GO-T11   # the go-ahead: the commit that holds this section, clean tree
+
+t11() { xargs -P 4 -L 1 sh -c 'exec "$0" tools/longhaul_benchmark.py run "$@" --long-sessions 70 \
+  --generator 3 --content conversation --read-saved-results \
+  --results /tmp/mk-t11/results --work /tmp/mk-t11/w --ledger /tmp/mk-t11/ledger.jsonl \
+  --call-cap 114 --go /tmp/mk-t11/GO-T11 --timeout 900 --agent "$AGENT"' "$PY" \
+  >> $T11/driver.out 2>> $T11/driver.err; }
+
+head -n 12 $T11/runs.txt | t11   # the first wave; read it for harness faults (above)
+t11 < $T11/runs.txt              # the rest (finished runs are skipped); the same line resumes
+```
+
+Stores, results, raw streams, ledger and logs stay under `/tmp/mk-t11/` and are never committed; the record is the only thing committed.
+
+### Analysis, fixed in advance
+
+1. **Pass counts** per arm, with Wilson 95% intervals, failure classes, and by who stated the needle.
+2. **Primary, two comparisons, Holm over the two: `memoryking` against `memoryking_060`, and `memoryking` against `log`**, each paired by instance (36 pairs), exact two-sided sign test on the instances where the two arms differ (`report --pair-by instance --arms memoryking,memoryking_060,log`). A comparison passes only after the correction; its uncorrected p is shown too. **Both are two-sided: a comparison that MemoryKing loses is reported with the same weight as one it wins.**
+3. **Evidence beside correctness**, per arm, as in stage T10: the runs in which every needed fact was in what the model was shown, the failed runs split into shown and not used, partly shown and never shown, and passes with no fact shown.
+4. **Descriptive, not tested, how the line search was used** in the `memoryking` arm: the runs with at least one `grep` call, the calls per run, the calls the host or the product refused, and, for each needed fact that was shown, whether it was first shown by the prompt hook, by `recall` or by `grep`; the same split for passed and failed runs.
+5. **Descriptive, not tested:** tokens, agent seconds, characters of memory in the context, runs with a denied command, the CLI's computed cost (not a bill), seeding seconds and store sizes.
+6. **Nothing else is tested** and no comparison is added after seeing data; anything else in the record is labelled exploratory.
+
+**The audit, and what the record may claim.** As in stage T10: after the last run and before the record is written, every failed run of every arm and every passed run in which a needed fact was not shown is classified from its raw stream as **H** (decided by the harness), **P** (the product's) or **A** (the agent's), by the definitions of stage T10; a `grep` call that the host refused as malformed and the agent then repeated correctly is not a fault of any class. For the two MemoryKing arms, whose stores their own hook wrote, a needed fact that the hook did not keep whole is class P and not H: the hook is the product. Each primary comparison is computed twice: as declared, and with every instance left out in which either arm's run is of class H. **The record claims a lead, for either side, only where the comparison passes after Holm both ways. If 4 or more of an arm's 36 runs are of class H, no comparison with that arm is claimed; if that arm is `memoryking`, neither is.**
+
+**What the result will be taken to mean, fixed now.**
+
+- **Against 0.6.0.** If `memoryking` leads `memoryking_060` and the comparison is claimed, roadmap item P11-6 is done and the release notes may say that MemoryKing finds more in a history of this size than 0.6.0 did, with the counts. If it is not claimed, the item stays open, the line search ships as a tool with its offline record, and nothing is said about tasks.
+- **Against `grep`.** If `log` leads and the comparison is claimed, the README keeps saying that MemoryKing is behind plain search on the longest histories, with the new counts. If `memoryking` leads and it is claimed, it says so. If neither, the README says the two were not distinguishable in this stage, gives both counts, and does not say "as good as": with 36 pairs only a large difference can show (below).
+- The README's statements from stage T10 about the other products stand as they are; this stage does not touch them.
+
+**What the design can and cannot show.** One agent, one model, one repetition, one size, synthetic histories and 12 task families. With 36 pairs the sign test needs, for p below 0.025 (the first Holm step of two), 7 wins against no loss, 9 against 1, 11 against 2 or 13 against 3; for p below 0.05, 6 against none, 8 against 1 or 10 against 2. **So only large differences can show, and a result that does not pass is "not distinguishable", not a tie.** Each task is one session on one fixture with one hidden check; a pass is not real-task quality. Beyond that:
+
+- **The line search was built after stage T10 showed `grep` winning on this very kind of task**, and its wording and input were adjusted on development seeds of the same generator (above). The seeds of the stage are new; the kind of history and the 12 task families are the ones the change was aimed at. A lead here says the change does what it was built for on this benchmark, not that it helps on another kind of history.
+- **The `log` arm reads files of one project that the harness sorted for it**; MemoryKing's search goes through authorization and scope in a store of 2,000 sessions. The comparison is of outcomes on these tasks, not of what each could do elsewhere.
+- **The host is Claude Code CLI as installed today** (version read from the first run's init event and stated in the record); stage T10 ran on 2.1.337, so counts of the two stages are not pooled or compared as if one run.
+
+### Expected duration
+
+The 108 runs, four at a time, at one to four minutes a run: about one to two hours of wall clock, plus the reading of the first wave and any wait for the host's usage limit.
+
 ## Analysis, fixed before any real run
 
 - **Primary:** `memoryking` against each other arm, per track, paired by task. A task's outcome in an arm is its pass rate over its repetitions; the comparison is an exact two-sided sign test (the exact McNemar test) on the tasks where the two arms differ, ties dropped, so repetitions of one task never count as independent tasks. Wilson 95% intervals for every pass rate (the intervals treat runs as independent and are too narrow when there are repetitions; say so). Holm correction across the comparisons of one track.
