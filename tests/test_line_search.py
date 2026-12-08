@@ -261,16 +261,17 @@ class LineSearchCases:
         mine = self.cap("mine", "The batch size note to retire.", credential=agent)["observation"]
         self.store.purge(self.owner, gone)
         self.assertEqual(self.references(self.grep("batch size", credential=agent)), [mine, new])
-        Knowledge(self.store).execute(
-            agent,
-            {
-                "version": 1,
-                "incarnation": self.store.incarnation,
-                "action": "retire",
-                "key": "r1",
-                "args": {"project": "p", "observation": mine, "note": "stale"},
-            },
-        ).emit(lambda raw: None)
+        with self.actor(agent) as store:
+            Knowledge(store).execute(
+                agent,
+                {
+                    "version": 1,
+                    "incarnation": self.store.incarnation,
+                    "action": "retire",
+                    "key": "r1",
+                    "args": {"project": "p", "observation": mine, "note": "stale"},
+                },
+            ).emit(lambda raw: None)
         # The requester no longer sees it; anyone else sees it marked.
         self.assertEqual(self.references(self.grep("batch size", credential=agent)), [new])
         marked = self.grep("batch size")["records"]
