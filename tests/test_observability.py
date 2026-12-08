@@ -279,6 +279,9 @@ class MetricsTests(unittest.TestCase):
                             time.sleep(0.02)
                     lines = [line for line in logs.output if "event=trace" in line]
                     self.assertEqual(len(lines), 2)
+                    # Each handler logs after its own response is out, on its own thread, so
+                    # the first request's line can come after the second's: tell them by route.
+                    lines.sort(key=lambda line: " route=/app.css " not in line)
                     self.assertIn("component=dashboard event=trace", lines[0])
                     self.assertIn(" method=GET ", lines[0])
                     self.assertIn(" route=/app.css ", lines[0])
