@@ -16,6 +16,8 @@ import json
 import os
 import platform
 import shutil
+import stat
+import struct
 import subprocess
 import sys
 import tarfile
@@ -37,11 +39,22 @@ def digest(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
+def normal_mode(mode: int, directory: bool = False) -> int:
+    """The permission bits git itself would give a checkout under umask 022.
+
+    Git records only whether a file is executable. The checkout's other permission bits come
+    from the builder's umask (0002 on many Linux systems makes files group-writable), and the
+    build copies them into both archives, so without this two machines building one commit
+    can disagree byte for byte.
+    """
+    return 0o755 if directory or mode & 0o111 else 0o644
+
+
 def normalise_sdist(path: Path, epoch: int) -> None:
     """Rewrite the sdist with fixed member metadata so one commit yields one archive.
 
-    setuptools writes build-time modification times, owners and a gzip timestamp into the
-    tarball; the member contents are already deterministic.
+    setuptools writes build-time modification times, owners, the builder's permission bits
+    and a gzip timestamp into the tarball; the member contents are already deterministic.
     """
     with tarfile.open(path, "r:gz") as source:
         members = sorted(source.getmembers(), key=lambda m: m.name)
@@ -53,10 +66,52 @@ def normalise_sdist(path: Path, epoch: int) -> None:
                 member.uid = member.gid = 0
                 member.uname = member.gname = ""
                 member.pax_headers = {}
+                if member.isfile() or member.isdir():
+                    member.mode = normal_mode(member.mode, member.isdir())
                 if member.isfile():
                     target.addfile(member, io.BytesIO(payloads[member.name]))
                 else:
                     target.addfile(member)
+
+
+WHEEL_RECORD = b".dist-info/RECORD"
+
+
+def normalise_wheel(path: Path) -> None:
+    """Give every file copied into the wheel the permission bits of `normal_mode`.
+
+    The wheel builder copies each file's permission bits into the zip's central directory
+    (the high half of "external attributes"). Only those four bytes per entry are rewritten
+    in place: names, order, times, compressed data and RECORD's contents are untouched, so a
+    wheel built under umask 022 comes out byte for byte as it went in. RECORD itself is not
+    copied from disk: the wheel builder always writes it as 0664, whatever the umask, and
+    it keeps that, which is what every wheel published so far has.
+    """
+    data = bytearray(path.read_bytes())
+    end = data.rfind(b"PK\x05\x06")
+    if end < 0 or len(data) - end < 22:
+        raise SystemExit(f"{path.name}: no end of central directory")
+    entries, size, offset = struct.unpack_from("<HII", data, end + 10)
+    if entries == 0xFFFF or 0xFFFFFFFF in (size, offset):
+        raise SystemExit(f"{path.name}: zip64 wheels are not handled")
+    position = offset
+    for _ in range(entries):
+        if data[position : position + 4] != b"PK\x01\x02":
+            raise SystemExit(f"{path.name}: malformed central directory at {position}")
+        made_by = struct.unpack_from("<H", data, position + 4)[0]
+        name_length, extra_length, comment_length = struct.unpack_from("<HHH", data, position + 28)
+        (attributes,) = struct.unpack_from("<I", data, position + 38)
+        mode = attributes >> 16
+        # Only entries made on Unix carry permission bits; leave any other entry as it is.
+        name = bytes(data[position + 46 : position + 46 + name_length])
+        if made_by >> 8 == 3 and mode and not name.endswith(WHEEL_RECORD):
+            directory = stat.S_ISDIR(mode) or name.endswith(b"/")
+            mode = (mode & ~0o7777) | normal_mode(mode, directory)
+            struct.pack_into("<I", data, position + 38, (mode << 16) | (attributes & 0xFFFF))
+        position += 46 + name_length + extra_length + comment_length
+    if position != offset + size:
+        raise SystemExit(f"{path.name}: central directory size does not match its entries")
+    path.write_bytes(bytes(data))
 
 
 def main() -> None:
@@ -86,11 +141,12 @@ def main() -> None:
         ROOT,
         env,
     )
-    run([sys.executable, "tools/check_wheel.py"], ROOT, env) if output == ROOT / "dist" else None
     artifacts = sorted(p for p in output.iterdir() if p.suffix in {".whl", ".gz"})
     if len(artifacts) != 2:
         raise SystemExit(f"expected one wheel and one sdist in {output}, found {artifacts}")
+    normalise_wheel(next(p for p in artifacts if p.suffix == ".whl"))
     normalise_sdist(next(p for p in artifacts if p.suffix == ".gz"), int(committed))
+    run([sys.executable, "tools/check_wheel.py"], ROOT, env) if output == ROOT / "dist" else None
     hashes = {p.name: digest(p) for p in artifacts}
     (output / "SHA256SUMS").write_text(
         "".join(f"{hashes[name]}  {name}\n" for name in sorted(hashes))
