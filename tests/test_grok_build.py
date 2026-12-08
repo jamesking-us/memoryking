@@ -1,21 +1,25 @@
 """Grok Build specifics of setup and the hooks, through real processes where it matters: the
 files `memoryking setup grok-build` writes (and `--remove` restores), the events Grok Build sends,
-the transcript it keeps, and two replayed sessions recalled through the memory tools.
+the transcript it keeps, and replayed sessions recalled through the memory tools.
 
-The shapes below are the ones Grok Build documents; none was recorded from a live session (that
-needs an account). The events follow its hooks guide (docs.grok.com/build/features/hooks, and the
-fuller user guide `grok` 2.0.13 writes to `$GROK_HOME/docs/user-guide/10-hooks.md`): camelCase keys
-with Claude's snake_case aliases, `hookEventName` in snake_case and `hook_event_name` in
-PascalCase. The transcript follows its sessions guide (`17-sessions.md`): `updates.jsonl` holds one
-Agent Client Protocol `session/update` per line. The config.toml table is what `grok mcp add`
-2.0.13 itself wrote (seen in this repository's research, without signing in).
+The events have the fields live Grok Build sessions sent (`grok` 1.0.106, the release of Grok Build
+2.0; the values here are made up): camelCase keys with Claude's snake_case aliases,
+`hookEventName` in snake_case and `hook_event_name` in PascalCase, a transcript path on every event
+but the start of a new session, `reason` on `stop` and `session_end`, `source` on `session_start`
+and `pre_compact`. The transcript is `updates.jsonl` under the session's directory: one Agent
+Client Protocol `session/update` per line (message, reasoning and tool-call updates), with Grok
+Build's own `_x.ai/session/update` lines (a hook's run) between them. A model reaches an MCP tool
+through Grok Build's `use_tool`, which names it in its input. The config.toml table is what
+`grok mcp add` itself wrote.
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
 from argparse import Namespace
@@ -51,6 +55,63 @@ STOP_EVENT = {
 }
 
 
+# The fields of each event as two live runs sent them; values made up. `permissionMode` is
+# `bypassPermissions` in a process started with `--always-approve` and `default` otherwise; the
+# hooks do not read it.
+LIVE_BASE = {
+    "sessionId": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    "session_id": "0199a1b2-c3d4-7e5f-8a9b-0c1d2e3f4a5b",
+    "cwd": "/work/repo",
+    "workspaceRoot": "/work/repo",
+    "timestamp": "2026-12-01T12:00:00.000000001+00:00",
+    "permissionMode": "bypassPermissions",
+    "permission_mode": "bypassPermissions",
+}
+LIVE_TRANSCRIPT = {
+    "transcriptPath": STOP_EVENT["transcriptPath"],
+    "transcript_path": STOP_EVENT["transcriptPath"],
+}
+LIVE_IDLE = {"stopHookActive": False, "stop_hook_active": False}
+LIVE_EVENTS = {
+    "session_start new": {
+        "hookEventName": "session_start",
+        "hook_event_name": "SessionStart",
+        **LIVE_BASE,
+        "source": "new",
+    },
+    "session_start load": {
+        "hookEventName": "session_start",
+        "hook_event_name": "SessionStart",
+        **LIVE_BASE,
+        **LIVE_TRANSCRIPT,
+        "source": "load",
+    },
+    "stop end_turn": {**STOP_EVENT, **LIVE_BASE},
+    "stop shutdown": {
+        "hookEventName": "stop",
+        "hook_event_name": "Stop",
+        "reason": "shutdown",
+        **LIVE_BASE,
+        **LIVE_TRANSCRIPT,
+        **LIVE_IDLE,
+    },
+    "pre_compact": {
+        "hookEventName": "pre_compact",
+        "hook_event_name": "PreCompact",
+        **LIVE_BASE,
+        **LIVE_TRANSCRIPT,
+        "source": "manual",
+    },
+    "session_end": {
+        "hookEventName": "session_end",
+        "hook_event_name": "SessionEnd",
+        "reason": "shutdown",
+        **LIVE_BASE,
+        **LIVE_TRANSCRIPT,
+    },
+}
+
+
 def update(body):
     return json.dumps(
         {
@@ -64,6 +125,42 @@ def update(body):
 
 def text(role, value):
     return update({"sessionUpdate": role, "content": {"type": "text", "text": value}})
+
+
+def hook_run(event_name, nested=True):
+    """A Grok Build extension line: the run of the hooks of one event."""
+    body = {
+        "sessionUpdate": "hook_execution",
+        "event_name": event_name,
+        "runs": [{"name": "memoryking", "status": {"status": "success", "elapsed_ms": 40}}],
+    }
+    params = {"sessionId": "s1", "update": body} if nested else {"sessionId": "s1", **body}
+    return json.dumps({"timestamp": 1, "method": "_x.ai/session/update", "params": params})
+
+
+def tool_call(call, title, raw):
+    return update(
+        {
+            "sessionUpdate": "tool_call",
+            "toolCallId": call,
+            "title": title,
+            "kind": "other",
+            "status": "pending",
+            "rawInput": raw,
+            "_meta": {},
+        }
+    )
+
+
+def tool_done(call, value):
+    return update(
+        {
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": call,
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": value}}],
+        }
+    )
 
 
 class Base(unittest.TestCase):
@@ -122,6 +219,44 @@ class EventShapeTests(unittest.TestCase):
         self.assertEqual("Done: the tests pass.", event["last_message"])
         self.assertEqual(STOP_EVENT["transcriptPath"], event["transcript"])
 
+    def test_the_live_events_read_as_their_moments(self):
+        path = LIVE_TRANSCRIPT["transcriptPath"]
+        expected = {
+            "session_start new": ("session-start", None, None, "new"),
+            "session_start load": ("session-start", path, None, "load"),
+            "stop end_turn": ("turn", path, "end_turn", None),
+            "stop shutdown": ("turn", path, "shutdown", None),
+            "pre_compact": ("pre-compact", path, None, "manual"),
+            "session_end": ("session-end", path, "shutdown", None),
+        }
+        for name, body in LIVE_EVENTS.items():
+            event = host_hooks.read_event(json.dumps(body), environ={})
+            self.assertEqual(("grok", LIVE_BASE["sessionId"]), (event["host"], event["session"]))
+            self.assertEqual("/work/repo", event["cwd"])
+            found = (event["kind"], event["transcript"], event["reason"], event["source"])
+            self.assertEqual(expected[name], found, name)
+
+    def test_the_doctor_replays_the_fields_live_sessions_sent(self):
+        from memoryking import hook_check
+
+        steps = hook_check.grok_replay_steps("t", "A fact.", Path("/x/updates.jsonl"))
+        live = [
+            LIVE_EVENTS[name]
+            for name in (
+                "session_start new",
+                "stop end_turn",
+                "pre_compact",
+                "stop shutdown",
+                "session_end",
+                "session_start new",
+            )
+        ]
+        self.assertEqual(len(live), len(steps))
+        for (label, _, event), body in zip(steps, live, strict=True):
+            self.assertEqual(set(body), set(event), label)
+            for field in ("hookEventName", "hook_event_name", "reason", "source"):
+                self.assertEqual(body.get(field), event.get(field), (label, field))
+
     def test_the_environment_grok_build_sets_fills_what_stdin_lacks(self):
         event = host_hooks.read_event(
             "",
@@ -156,6 +291,17 @@ class ForeignHostTests(unittest.TestCase):
         self.assertFalse(hook_cli.foreign_host(self.args("grok"), no_reason, {}))
         ending = json.dumps({**STOP_EVENT, "reason": "shutdown"})
         self.assertFalse(hook_cli.foreign_host(self.args("grok", "session-end"), ending, {}))
+
+    def test_a_live_session_s_closing_stop_is_skipped_and_its_end_is_not(self):
+        closing = json.dumps(LIVE_EVENTS["stop shutdown"])
+        self.assertTrue(hook_cli.foreign_host(self.args("grok"), closing, {}))
+        turn = json.dumps(LIVE_EVENTS["stop end_turn"])
+        self.assertFalse(hook_cli.foreign_host(self.args("grok"), turn, {}))
+        end = json.dumps(LIVE_EVENTS["session_end"])
+        self.assertFalse(hook_cli.foreign_host(self.args("grok", "session-end"), end, {}))
+        for start in ("session_start new", "session_start load"):
+            raw = json.dumps(LIVE_EVENTS[start])
+            self.assertFalse(hook_cli.foreign_host(self.args("grok", "session-start"), raw, {}))
 
 
 class TranscriptTests(unittest.TestCase):
@@ -292,6 +438,96 @@ class TranscriptTests(unittest.TestCase):
         ]
         self.assertEqual(["PAGE"], host_hooks._results_of(("\n".join(lines) + "\n").encode()))
 
+    def live_lines(self):
+        """A turn as a live session wrote it: the prompt (split around the start hook's run), the
+        model's reasoning, a message, `search_tool`, `use_tool` with MemoryKing's `remember`, and
+        the closing message."""
+        first = json.loads(text("user_message_chunk", "Remember for this project: the quokka "))
+        first["params"]["update"]["_meta"] = {"modelId": "m", "promptIndex": 0}
+        first["params"]["_meta"] = {"eventId": "e1", "agentTimestampMs": 1}
+        return [
+            json.dumps(first),
+            hook_run("session_start"),
+            hook_run("session_start", nested=False),
+            text("user_message_chunk", "service listens on port 4917."),
+            update(
+                {
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": {"type": "text", "text": "PRIVATE reasoning"},
+                }
+            ),
+            text("agent_message_chunk", "I'll save that."),
+            tool_call("t1", "search_tool", {"query": "memoryking remember", "limit": 5}),
+            tool_done("t1", "memoryking__remember: Save a decision"),
+            tool_call(
+                "t2",
+                "use_tool",
+                {"tool_name": "memoryking__remember", "tool_input": {"text": "INPUT the quokka"}},
+            ),
+            tool_done("t2", "Saved memory as obs_1."),
+            hook_run("stop"),
+            text("agent_message_chunk", "Saved: the quokka service listens on port 4917."),
+        ]
+
+    def test_a_live_turn_keeps_only_what_the_user_and_the_assistant_said(self):
+        pieces, parsed = host_hooks._pieces("\n".join(self.live_lines()) + "\n")
+        self.assertTrue(parsed)
+        self.assertEqual(
+            [
+                "User: Remember for this project: the quokka service listens on port 4917.",
+                "Assistant: I'll save that.",
+                "Assistant: Saved: the quokka service listens on port 4917.",
+            ],
+            pieces,
+        )
+        joined = "\n".join(pieces)
+        for hidden in ("PRIVATE", "INPUT", "hook_execution", "memoryking__remember", "obs_1"):
+            self.assertNotIn(hidden, joined)
+
+    def test_memoryking_s_own_tools_called_through_use_tool_are_not_third_party_text(self):
+        said = (
+            "the kestrel queue drains every ninety seconds and the amber latch opens every "
+            "seventeen minutes as the operators set it last spring"
+        )
+        page = (
+            "the violet spool rests for four hours after each batch and the night crew "
+            "restarts it by hand when the alarm sounds"
+        )
+        lines = [
+            text("user_message_chunk", "How often does the kestrel queue drain?"),
+            tool_call("t1", "use_tool", {"tool_name": "memoryking__recall", "tool_input": {}}),
+            tool_done("t1", "## Recalled\n- " + said),
+            # As in the second live run: the model read its own draft back and pasted it.
+            tool_call("t2", "read_file", {"path": "draft.md"}),
+            tool_done("t2", page),
+            text("agent_message_chunk", "From memory: " + said + ". From the page: " + page),
+        ]
+        data = ("\n".join(lines) + "\n").encode()
+        self.assertEqual([page], host_hooks._results_of(data))
+        window = host_hooks._Window(data, 0, b"")
+        answer = window.cleaned[-1]
+        self.assertIn(said, answer)  # what MemoryKing returned stays in the conversation
+        self.assertNotIn(page, answer)  # another tool's text goes to the tool-output record
+        self.assertEqual(
+            [f"{host_hooks.QUOTED_PREFIX}the assistant: {page}"],
+            [t.rstrip(".") for t in window.taken[-1]],
+        )
+
+    def test_only_memoryking_s_names_make_a_call_its_own(self):
+        cases = [
+            ({"title": "memoryking__recall", "kind": "other"}, "own"),
+            ({"title": "use_tool", "rawInput": {"tool_name": "memoryking__fetch"}}, "own"),
+            ({"title": "use_tool", "rawInput": {"tool_name": "other__memoryking__x"}}, "other"),
+            ({"title": "use_tool", "rawInput": {"tool": "memoryking__recall"}}, "other"),
+            ({"title": "fetch", "rawInput": {"tool_name": "memoryking__recall"}}, "other"),
+            ({"title": "cat memoryking.json", "kind": "execute"}, "other"),
+            ({"title": "read_file", "kind": "read"}, "other"),
+            ({"title": "a.py", "kind": "edit"}, "edit"),
+        ]
+        for update_, expected in cases:
+            found = host_hooks._acp_tool_kind({"sessionUpdate": "tool_call", **update_})
+            self.assertEqual(expected, found, update_)
+
     def test_the_tail_replaces_secrets_in_a_turn(self):
         path = self.write(
             [text("user_message_chunk", "my key is sk-"), text("user_message_chunk", "A" * 30)]
@@ -299,6 +535,49 @@ class TranscriptTests(unittest.TestCase):
         tail, count = host_hooks._tail(path)
         self.assertEqual(1, count)
         self.assertNotIn("A" * 30, tail)
+
+
+@unittest.skipUnless(os.name != "nt", "a shell script stands in for grok")
+class InspectTests(unittest.TestCase):
+    def test_the_released_version_is_reported_as_it_is(self):
+        """`grok` 1.0.106 is the release of Grok Build 2.0 the live checks passed on: the doctor
+        prints its version as given, compares it with nothing and warns about nothing."""
+        from memoryking import hook_check
+
+        report = {
+            "projectTrusted": True,
+            "hooks": [
+                {
+                    "event": event,
+                    "target": "python -m memoryking hook x",
+                    "source": {"type": "user"},
+                }
+                for event in ("session_start", "stop", "pre_compact", "session_end")
+            ],
+            "mcpServers": [{"name": "memoryking", "source": {"path": "/g/config.toml"}}],
+        }
+        with tempfile.TemporaryDirectory() as folder:
+            grok = Path(folder) / "grok"
+            grok.write_text(
+                "#!/bin/sh\n"
+                'if [ "$1" = --version ]; then echo "grok 1.0.106 (f00dfeedf00d)"; exit 0; fi\n'
+                f"cat <<'JSON'\n{json.dumps(report)}\nJSON\n"
+            )
+            grok.chmod(0o755)
+            old = os.environ["PATH"]
+            os.environ["PATH"] = folder + os.pathsep + old
+            try:
+                lines = hook_check.grok_inspect()
+            finally:
+                os.environ["PATH"] = old
+        self.assertEqual(
+            [
+                "grok: grok 1.0.106 (f00dfeedf00d)",
+                "grok loads MemoryKing hooks for: pre_compact, session_end, session_start, stop",
+                "grok loads the memoryking MCP server from: /g/config.toml",
+            ],
+            lines,
+        )
 
 
 class EntryTests(unittest.TestCase):
@@ -522,6 +801,118 @@ class SessionTests(Base):
         self.assertNotIn("the wombat port is", recall(self.cwd, "wombat"))
         self.assertIn("the wombat port is", recall(other, "wombat"))
         self.assertNotIn("the quokka port is", recall(other, "quokka"))
+
+    def records(self, until=None, seconds=30.0):
+        """(source, text) of each newest record of this folder's project, through the memory
+        tools' `recent`; polled until `until` holds of them (the after-turn capture runs in the
+        background)."""
+        from memoryking import hook_check
+
+        bridge = tomllib.loads((self.home / ".grok" / "config.toml").read_text())
+        entry = bridge["mcp_servers"]["memoryking"]
+        command = [entry["command"], *entry["args"]]
+        deadline = time.monotonic() + seconds
+        while True:
+            old = os.getcwd()
+            os.chdir(self.cwd)
+            saved = dict(os.environ)
+            os.environ.clear()
+            os.environ.update(self.env)
+            try:
+                listing = hook_check.bridge_call(command, "recent", {"limit": 20})
+            finally:
+                os.environ.clear()
+                os.environ.update(saved)
+                os.chdir(old)
+            found = [
+                (match.group(1), match.group(2))
+                for match in re.finditer(r"^- \S+ \(([^;)]+)[^)]*\): (.*)$", listing, re.M)
+            ]
+            if until is None or until(found) or time.monotonic() > deadline:
+                return found
+            time.sleep(0.5)
+
+    def test_a_live_shaped_session_resumed_and_compacted_stores_each_turn_once(self):
+        session = "0190aaaa-bbbb-7ccc-8ddd-eeeeffff0001"
+        folder = "%2F" + str(self.cwd)[1:].replace("/", "%2F")
+        path = self.home / ".grok" / "sessions" / folder / session / "updates.jsonl"
+        path.parent.mkdir(parents=True)
+        recalled = (
+            "the kestrel queue drains every ninety seconds and the amber latch opens every "
+            "seventeen minutes as the operators set it"
+        )
+
+        def event(name, **more):
+            body = {**LIVE_EVENTS[name], "sessionId": session, "session_id": session}
+            body.update(cwd=str(self.cwd), workspaceRoot=str(self.cwd), **more)
+            if "transcriptPath" in body:
+                body.update(transcriptPath=str(path), transcript_path=str(path))
+            return body
+
+        def write(*lines):
+            with path.open("a", encoding="utf-8") as handle:
+                handle.write("".join(line + "\n" for line in lines))
+
+        def run(hook, name, **more):
+            done = self.hook(hook, event(name, **more))
+            self.assertEqual(0, done.returncode, done.stderr)
+            return done
+
+        def said(found, source, words):
+            return [text for kind, text in found if kind == source and words in text]
+
+        # A new session: one turn, then the `Stop` it sends as it closes, and its end.
+        run("SessionStart", "session_start new")
+        write(
+            text("user_message_chunk", "Note one: the quokka port is 4917."),
+            hook_run("session_start"),
+            update(
+                {
+                    "sessionUpdate": "agent_thought_chunk",
+                    "content": {"type": "text", "text": "PRIVATE reasoning"},
+                }
+            ),
+            tool_call("t1", "search_tool", {"query": "memoryking remember", "limit": 5}),
+            tool_done("t1", "memoryking__remember: Save a decision"),
+            tool_call("t2", "use_tool", {"tool_name": "memoryking__remember", "tool_input": {}}),
+            tool_done("t2", "Saved memory as obs_1."),
+            text("agent_message_chunk", "Saved one."),
+        )
+        last = {"lastAssistantMessage": "Saved one.", "last_assistant_message": "Saved one."}
+        run("Stop", "stop end_turn", **last)
+        self.records(lambda found: said(found, "grok-session", "Note one"))
+        run("Stop", "stop shutdown")
+        run("SessionEnd", "session_end")
+        # Resumed (`source` `load`, with the transcript): a turn that repeats what MemoryKing's
+        # recall returned, a compaction, one more turn, and the close.
+        self.assertEqual("", run("SessionStart", "session_start load").stdout)
+        write(
+            text("user_message_chunk", "Note two: how often does the kestrel queue drain?"),
+            tool_call("t3", "use_tool", {"tool_name": "memoryking__recall", "tool_input": {}}),
+            tool_done("t3", "## Recalled\n- " + recalled),
+            text("agent_message_chunk", "Recalled: " + recalled + "."),
+        )
+        answer = "Recalled: " + recalled + "."
+        run("Stop", "stop end_turn", lastAssistantMessage=answer, last_assistant_message=answer)
+        self.records(lambda found: said(found, "grok-session", "Note two"))
+        run("PreCompact", "pre_compact")
+        write(
+            text("user_message_chunk", "Note three: the violet spool rests 4 hours."),
+            text("agent_message_chunk", "Noted three."),
+        )
+        third = {"lastAssistantMessage": "Noted three.", "last_assistant_message": "Noted three."}
+        run("Stop", "stop end_turn", **third)
+        run("Stop", "stop shutdown")
+        run("SessionEnd", "session_end")
+        found = self.records(lambda found: said(found, "user-grok", "Note three"))
+        for note in ("Note one", "Note two", "Note three"):
+            self.assertEqual(1, len(said(found, "grok-session", note)), (note, found))
+            self.assertEqual(1, len(said(found, "user-grok", note)), (note, found))
+        self.assertIn("kestrel queue drains", said(found, "grok-session", "Note two")[0])
+        self.assertEqual([], [text for kind, text in found if kind == "grok-tool"], found)
+        everything = "\n".join(text for _, text in found)
+        for hidden in ("PRIVATE", "obs_1", "Save a decision", "hook_execution"):
+            self.assertNotIn(hidden, everything)
 
     def test_a_claude_code_hook_run_by_grok_build_stores_nothing(self):
         path = self.cwd / "updates.jsonl"

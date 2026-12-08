@@ -65,7 +65,7 @@ flowchart LR
     E[Session ends] -->|session-end hook: capture| M
 ```
 
-**The five moments.** Claude Code, Codex and Grok all run command hooks. MemoryKing ships one command for each moment (`memoryking hook session-start`, `prompt`, `turn`, `pre-compact` and `session-end`, in `hook_cli.py` and `host_hooks.py`), and `memoryking setup` installs them under the same agent credential as the tool bridge. On Codex CLI 0.166.0 (Ubuntu) the start, prompt, pre-compaction and session-end hooks, the briefings and the captures were checked in real sessions; the start hook after a compaction on Codex, Codex on Windows and macOS, and long sessions at session end are not verified (see [the agent guide](agent-guide.md#codex)).
+**The five moments.** Claude Code, Codex and Grok all run command hooks. MemoryKing ships one command for each moment (`memoryking hook session-start`, `prompt`, `turn`, `pre-compact` and `session-end`, in `hook_cli.py` and `host_hooks.py`), and `memoryking setup` installs them under the same agent credential as the tool bridge. On Codex CLI 0.166.0 (Ubuntu) the start, prompt, pre-compaction and session-end hooks, the briefings and the captures were checked in real sessions; the start hook after a compaction on Codex, Codex on Windows and macOS, and long sessions at session end are not verified (see [the agent guide](agent-guide.md#codex)). On Grok Build (`grok` 1.0.106, Linux) the save hooks and recall through the memory tools were checked in real sessions; its hooks' output does not reach its model, so it has no start briefing or prompt hook (see [the agent guide](agent-guide.md#grok-build)).
 
 | Moment | What the hook does |
 | --- | --- |

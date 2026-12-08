@@ -158,8 +158,9 @@ MEMORY_HOOK_EVENTS = ("SessionStart", "UserPromptSubmit", "PreToolUse")
 REFUSED_RESULT = re.compile(
     r"^\s*Error: result \([\d,]+ characters\) exceeds maximum allowed tokens"
 )
-# A file the host saved a memory tool's result to (`.../tool-results/mcp-<server>-<tool>-...`).
-SAVED_MEMORY_RESULT = re.compile(r"/tool-results/mcp-")
+# A file the host saved a memory tool's result to (`.../tool-results/mcp-<server>-<tool>-...`),
+# named by a `Read` or by a `Bash` command (`jq`, `grep`, `cat`; T10-8).
+SAVED_MEMORY_RESULT = re.compile(r"tool-results/mcp-")
 
 
 def memory_call_failed(block: dict, body: str) -> bool:
@@ -226,8 +227,9 @@ def analyze(task: Task | None, stream: str, memory_paths: list[str] | None = Non
                     shown = json.dumps(use.get("input", {}))
                     body = _text_of(block.get("content"))
                     failed = memory_call_failed(block, body)
-                    if name == "Read" and SAVED_MEMORY_RESULT.search(shown):
-                        # a memory result the host saved to a file, read back (T10-3)
+                    if name in ("Read", "Bash") and SAVED_MEMORY_RESULT.search(shown):
+                        # a memory result the host saved to a file, read back (T10-3) or
+                        # searched through Bash (T10-8)
                         reads += 1
                         if failed:
                             error_chars += len(body)
