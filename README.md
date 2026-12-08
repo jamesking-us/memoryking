@@ -108,7 +108,7 @@ memoryking setup claude-code --remove
 
 ## How it measures up
 
-We tested MemoryKing head to head against three other memory products, and against simply handing the agent every raw transcript to search. Each got the same tasks with a real coding agent (Claude Code). **MemoryKing had the top score in all four tests**, level with a plain notes file in one.
+We tested MemoryKing head to head against three other memory products, and against simply handing the agent every raw transcript to search. Each got the same tasks with a real coding agent (Claude Code). **MemoryKing had the top score in all four tests**, level with a plain notes file in one. A later run on much longer sessions is described under "Long sessions" below: there, plain search of the transcripts passed as many tasks or more.
 
 | What we tested | MemoryKing | Runner-up | Who the runner-up was |
 | --- | ---: | ---: | --- |
