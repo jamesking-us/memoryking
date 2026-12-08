@@ -971,6 +971,8 @@ Stores, results, raw streams, ledger and logs stay under `/tmp/mk-t11/` and are 
 
 The 108 runs, four at a time, at one to four minutes a run: about one to two hours of wall clock, plus the reading of the first wave and any wait for the host's usage limit.
 
+**Record of this stage:** [results/2026-12-08-t11-line-search-0ad7ba5.md](results/2026-12-08-t11-line-search-0ad7ba5.md).
+
 ## Analysis, fixed before any real run
 
 - **Primary:** `memoryking` against each other arm, per track, paired by task. A task's outcome in an arm is its pass rate over its repetitions; the comparison is an exact two-sided sign test (the exact McNemar test) on the tasks where the two arms differ, ties dropped, so repetitions of one task never count as independent tasks. Wilson 95% intervals for every pass rate (the intervals treat runs as independent and are too narrow when there are repetitions; say so). Holm correction across the comparisons of one track.
