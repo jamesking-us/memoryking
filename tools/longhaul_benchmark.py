@@ -14,6 +14,7 @@ See benchmarks/longhaul/RUNNING.md.
     longhaul_benchmark.py report   --results DIR [--json]
     longhaul_benchmark.py validate [--track T]            (stub agent: null fails, oracle passes)
     longhaul_benchmark.py hookprobe --track T1 --size 200 --seed 1 --seeded DIR   (offline, no agent)
+    longhaul_benchmark.py grepprobe --track T1 --size 200 --seed 1 --seeded DIR   (offline, no agent)
     longhaul_benchmark.py plan     [--arms N]             (real-session counts of the full plan)
     longhaul_benchmark.py t5-select | t5-run | t5-report  (LongMemEval question answering)
     longhaul_benchmark.py lived    --task ID --arm ARM --agent CMD    (T2b)
@@ -43,7 +44,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks"))
 
-from longhaul import gen, grading, hookprobe, kgprobe, lme  # noqa: E402
+from longhaul import gen, grading, grepprobe, hookprobe, kgprobe, lme  # noqa: E402
 from longhaul.systems import load as load_system  # noqa: E402
 
 LONGHAUL = ROOT / "benchmarks" / "longhaul"
@@ -2226,6 +2227,36 @@ def cmd_hookprobe(args) -> dict | str:
     )
 
 
+# ------------------------------------------------------------------- grepprobe
+
+
+def cmd_grepprobe(args) -> dict | str:
+    """MemoryKing's line search against a literal grep of the `log` arm's files, with a reader
+    whose searches come from the task prompt only: no agent, no model
+    (benchmarks/longhaul/grepprobe.py)."""
+    long_sessions, generator, _ = history_options(args)
+    s = suite(args.track, args.size, args.seed, long_sessions, generator)
+    rows: list[dict] = []
+    for g in s.groups:
+        seeded = seeded_path(args.seeded, "memoryking", args.track, args.size, g.index)
+        if not seeded.exists():
+            raise BenchmarkError(f"{seeded} does not exist: run `seed` first")
+        sessions = conversation_only(g.sessions)
+        rows.extend(grepprobe.probe_group(s, g, seeded, Path(args.work), sessions))
+    result = {
+        "track": args.track,
+        "size": args.size,
+        "seed": args.seed,
+        "summary": grepprobe.summarize(rows),
+        "tasks": rows,
+    }
+    if args.json:
+        return result
+    return f"track {args.track} size {args.size} seed {args.seed}\n" + grepprobe.render(
+        result["summary"]
+    )
+
+
 # ------------------------------------------------------------------ repetition
 
 CONVERSATION_ROLES = ("user", "assistant")
@@ -2474,6 +2505,16 @@ def build_parser() -> argparse.ArgumentParser:
     hp.add_argument(
         "--prompt-args", default="", help="extra options for the prompt hook, e.g. '--budget 2400'"
     )
+    gp = sub.add_parser(
+        "grepprobe",
+        help="offline: needle sentences MemoryKing's line search and a grep of the log files carry",
+    )
+    common(gp)
+    gp.add_argument("--seeded", default=str(DEFAULT_SEEDED))
+    gp.add_argument("--long-sessions", type=int, default=0, help=LONG_HELP)
+    gp.add_argument("--generator", type=int, default=1, choices=gen.GENERATORS, help=GENERATOR_HELP)
+    gp.add_argument("--work", default=str(SHORT / "grepprobe"))
+    gp.add_argument("--json", action="store_true")
     sc = sub.add_parser("seedcheck", help="count what every seeded store under a directory holds")
     sc.add_argument("--seeded", required=True)
     rl = sub.add_parser("runlist", help="the runs of a stage, one line of `run` arguments each")
@@ -2631,6 +2672,7 @@ def main(argv=None) -> int:
             "t5-run": cmd_t5_run,
             "lived": cmd_lived,
             "hookprobe": cmd_hookprobe,
+            "grepprobe": cmd_grepprobe,
             "seedcheck": cmd_seedcheck,
             "runlist": cmd_runlist,
             "kgprobe": cmd_kgprobe,

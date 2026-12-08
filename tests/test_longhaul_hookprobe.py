@@ -17,7 +17,7 @@ sys.path.insert(0, str(ROOT / "benchmarks"))
 sys.path.insert(0, str(ROOT / "tools"))
 
 import longhaul_benchmark as lb  # noqa: E402
-from longhaul import gen, hookprobe  # noqa: E402
+from longhaul import gen, grepprobe, hookprobe  # noqa: E402
 from longhaul.systems import load as load_system  # noqa: E402
 
 
@@ -243,6 +243,71 @@ class EndToEndTests(unittest.TestCase):
                     },
                 )()
             )
+
+
+class GrepReaderTests(unittest.TestCase):
+    """`grepprobe`: the line search and a grep of the `log` files, asked with the prompt's words."""
+
+    def test_the_searches_come_from_the_prompt_alone_one_or_two_words_at_a_time(self):
+        prompt = (
+            "In ledger-sync, implement `write_orders(rows, path)` in `ledger/exporter.py`. "
+            "Follow the conventions this team has already settled for the orders export."
+        )
+        self.assertEqual(["orders export", "write_orders"], grepprobe.searches(prompt))
+        longer = "Use `call_with_retry(fn)` and `sleep`. Follow what we settled for the gateway retry policy."
+        self.assertEqual(
+            ["gateway retry", "retry policy", "call_with_retry"], grepprobe.searches(longer)
+        )
+        for group in gen.build("T1", 20, 1).groups:
+            for task in group.tasks:
+                found = grepprobe.searches(task.prompt)
+                self.assertTrue(found, task.id)
+                self.assertTrue(all(1 <= len(s.split()) <= 2 for s in found), found)
+                for slot in task.slots:  # blind to the history: no needle value in it
+                    self.assertNotIn(slot.current.lower(), [s.lower() for s in found])
+
+    def test_the_file_grep_is_literal_without_case_newest_file_first_and_bounded(self):
+        files = [
+            ("history/2-b.md", "[user] The Orders Export uses tabs.\n[assistant] ok"),
+            ("history/1-a.md", "[user] the orders  export\n[user] orders export is CSV"),
+        ]
+        every = grepprobe.file_grep(files, "orders export", None)
+        self.assertEqual(
+            "history/2-b.md:[user] The Orders Export uses tabs.\n"
+            "history/1-a.md:[user] orders export is CSV",
+            every,
+        )
+        self.assertEqual(
+            "history/2-b.md:[user] The Orders Export uses tabs.",
+            grepprobe.file_grep(files, "orders export", 20),  # 60 characters
+        )
+
+    def test_the_search_and_the_file_grep_are_measured_on_a_seeded_history(self):
+        suite = gen.build("T1", 20, 1)
+        group = suite.groups[0]
+        root = Path(tempfile.mkdtemp(prefix="mk-gp-", dir="/tmp"))
+        self.addCleanup(shutil.rmtree, root, True)
+        seeded = root / "s"
+        system = load_system("memoryking")
+        system.prepare(seeded)
+        try:
+            system.seed(group.sessions)
+        finally:
+            system.close()
+        sessions = lb.conversation_only(group.sessions)
+        rows = grepprobe.probe_group(suite, group, seeded, root / "w", sessions)
+        self.assertEqual([t.id for t in group.tasks], [r["task"] for r in rows])
+        for row in rows:
+            # every page of the search reaches what every line of the files holds
+            self.assertGreaterEqual(
+                sum(row["carried"]["grep_all"]), sum(row["carried"]["file_grep_all"]), row["task"]
+            )
+            for search in row["searches"]:
+                self.assertIn(search["status"], ("complete", "partial", "no_match"))
+        json.dumps(rows)
+        summary = grepprobe.summarize(rows)
+        self.assertEqual(sum(r["needles"] for r in rows), summary["needles"])
+        self.assertIn("file_grep_all", grepprobe.render(summary))
 
 
 class DistinguishabilityTests(unittest.TestCase):
