@@ -468,6 +468,22 @@ class LineSearchTests(unittest.TestCase):
         self.assertTrue(all(1 <= len(words) <= 2 for words in searches))
         self.assertEqual(len(searches), len({tuple(w) for w in searches}))
 
+    def test_an_on_off_fact_is_searched_by_its_attribute_alone(self):
+        # Its statement ("We no longer send the X-Trace-Id header ...") need not name the subject.
+        from longhaul import families as fam
+
+        flagged = []
+        for group in gen.build("T2", 20, 1, 6, 3).groups:
+            for task in group.tasks:
+                family = fam.F[task.family]
+                for slot in task.slots:
+                    spec = gen.slot_of(family, slot.name)
+                    if spec.flag is not None:
+                        flagged.append((task, spec))
+        self.assertTrue(flagged)
+        for task, spec in flagged:
+            self.assertIn([spec.attr], stub_agent.grep_searches(task))
+
     def test_a_result_list_number_is_not_read_as_a_value(self):
         task = next(
             t

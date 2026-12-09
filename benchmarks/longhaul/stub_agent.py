@@ -265,12 +265,15 @@ def extra_queries(task: gen.Task) -> list[str]:
 def grep_searches(task: gen.Task) -> list[list[str]]:
     """The line searches a careful agent makes: for each fact, the subject and the attribute as two
     phrases that must both be on the line (the attribute alone for a preference stated for every
-    project), and after a delete the forgotten fact the same way."""
+    project, and for an on/off fact, whose statement need not name the subject), and after a
+    delete the forgotten fact the same way."""
     family = fam.F[task.family]
     out = []
     for s in task.slots:
-        attr = gen.slot_of(family, s.name).attr
-        out.append([attr] if is_preference(task, s) else [family.subject, attr])
+        spec = gen.slot_of(family, s.name)
+        # An on/off fact is stated in a sentence of its own that need not name the subject.
+        alone = is_preference(task, s) or spec.flag is not None
+        out.append([spec.attr] if alone else [family.subject, spec.attr])
     marker = (task.canaries.get("forgotten") or [None])[0]
     if marker is not None:
         out.append([family.subject, gen.slot_of(family, task.canaries["forget_slot"]).attr])
