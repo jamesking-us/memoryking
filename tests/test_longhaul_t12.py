@@ -63,6 +63,46 @@ def installer():
     return module
 
 
+class OnOffRestatementTests(unittest.TestCase):
+    """Amendment 13: a near-miss about another component never restates, in the task's own
+    words, an on/off fact that a task of the group needs (it did, with a drawn value, after the
+    correction in 4 of the 24 T2 instances of seeds 81 to 83)."""
+
+    def test_no_session_but_the_needles_states_a_tasks_on_off_sentence(self):
+        from longhaul import families as fam
+
+        found = []
+        for seed in (1, 2, 3, 4, 5, 81, 82, 83):
+            for g in gen.build("T2", 200, seed).groups:
+                for t in g.tasks:
+                    for st in t.slots:
+                        flag = gen.slot_of(fam.F[t.family], st.name).flag
+                        if flag is None:
+                            continue
+                        for x in g.sessions:
+                            if x.id in t.needle_sessions or x.scope.project != t.scope.project:
+                                continue
+                            if any(s in turn.text for turn in x.turns for s in flag):
+                                found.append((seed, t.id, x.id))
+        self.assertEqual(found, [])
+
+    def test_the_near_miss_names_the_other_component(self):
+        import random
+
+        from longhaul import families as fam
+
+        f = fam.F["trace-header"]
+        avoid = {("trace-header", "trace_header"): {"off"}}
+        texts = set()
+        for i in range(400):
+            got, statements, _ = gen.distractor_statement(
+                random.Random(i), "gateway-client", [f], avoid
+            )
+            texts.update(text for _, text in statements)
+        self.assertFalse(any(text in t for text in f.slots[0].flag or () for t in texts))
+        self.assertTrue(any("webhook request headers: the X-Trace-Id header" in t for t in texts))
+
+
 class VersionTests(unittest.TestCase):
     def test_the_current_versions_are_pinned_and_the_earlier_ones_kept(self):
         def pinned(lock, package):
