@@ -8,6 +8,8 @@ lines that hold the prompt's own words, from one line search under the same rule
 import json
 import os
 import re
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -306,6 +308,29 @@ class PromptLinesTests(unittest.TestCase):
             self.assertEqual(search.call_count, 1)
             asked = search.call_args.kwargs["max_records"]
             self.assertEqual(asked, host_hooks.PROMPT_LINES_RECORDS)
+        # The installed command: `--lines-budget` and the environment switch.
+        command = [sys.executable, "-m", "memoryking", "hook", "prompt", "--host", "claude"]
+        where = self.where()
+        command += ["--project", "alpha", "--socket", str(where["socket"])]
+        command += ["--credential", str(self.credential), "--budget", "600"]
+        env = {k: v for k, v in os.environ.items() if not k.startswith("MEMORYKING_")}
+        env["PYTHONPATH"] = str(Path(host_hooks.__file__).parents[1])
+
+        def run(*extra, **more):
+            done = subprocess.run(
+                [*command, *extra],
+                input=json.dumps({"prompt": ASK}),
+                capture_output=True,
+                text=True,
+                env={**env, **more},
+                timeout=60,
+            )
+            self.assertEqual(0, done.returncode, done.stderr)
+            return done.stdout
+
+        self.assertIn(LINES, run())
+        self.assertNotIn(LINES, run("--lines-budget", "0"))
+        self.assertNotIn(LINES, run(MEMORYKING_HOOK_LINES="off"))
         lines = self.submit(lines=100).partition(LINES)[2]
         listed = re.findall(r"^- .*$", lines, re.M)
         self.assertLessEqual(len("\n".join(listed)), 100 * host_hooks.PROMPT_CHARS_PER_TOKEN)
