@@ -10,7 +10,11 @@ compile --generate-hashes` output). Network use: the npm and PyPI registries, pl
 Usage: install_systems.py [--root /tmp] [--force] [name ...]
 Names: mcp-memory, basic-memory, claude-mem, mcp-memory-service, mem0, graphiti, memoryking-0.2.0,
 memoryking-0.4.0, memoryking-0.6.0 (default: all but the released MemoryKings, which stages T6, T7 and
-T9 use; name one to install it)
+T9 use; name one to install it), and the earlier versions of three products, mcp-memory-2.2.1,
+basic-memory-1.0.0 and mcp-memory-service-13.0.0 (stages up to T10). An earlier version is installed
+into the same directory name as the current one, so give it a root of its own and point the harness
+at that root when it is to run: `install_systems.py --root /tmp/mk-lh-prev basic-memory-1.0.0`, then
+`LONGHAUL_SYSTEMS_ROOT=/tmp/mk-lh-prev`.
 """
 
 from __future__ import annotations
@@ -77,12 +81,12 @@ def npm_ci(lock_dir: Path, prefix: Path, home: Path) -> None:
     )
 
 
-def install_mcp_memory(root: Path, force: bool) -> None:
+def install_mcp_memory(root: Path, force: bool, lock: str = "mcp-memory") -> None:
     t = root / "mk-lh-mcp-memory"
     if not fresh(t, force):
         return
     (t / "home").mkdir()
-    npm_ci(LOCKS / "mcp-memory", t / "prefix", t / "home")
+    npm_ci(LOCKS / lock, t / "prefix", t / "home")
     # the server declares node >= 24; the adapter runs it with LONGHAUL_NODE24 (default /opt/node24/bin/node)
     print("note: @modelcontextprotocol/server-memory needs Node 24 or later to run")
 
@@ -98,12 +102,25 @@ def fetch_commit(repo: str, commit: str, dest: Path, env: dict) -> None:
 
 # Plugin and hook sources, at the release tags that match the pinned packages.
 BASIC_MEMORY_REPO = "https://github.com/basicmachines-co/basic-memory.git"
-BASIC_MEMORY_PLUGIN_COMMIT = "c9bd187b83baba549d5cd16bacc180f8023d51c8"  # tag v1.0.0
+BASIC_MEMORY_PLUGIN_COMMIT = "51036fbadc850dc1686dcb9c22df76885d153201"  # tag v1.1.0
 MMS_REPO = "https://github.com/doobidoo/mcp-memory-service.git"
-MMS_HOOKS_COMMIT = "d22f074da21d18385541bf2c77061d79518557b0"  # tag v13.0.0
+MMS_HOOKS_COMMIT = "93544de12f306661e60d43f1a25c77f8ef05ce0b"  # tag v13.3.0
+# The versions stages up to T10 used: their lock files and the plugin sources at their tags.
+EARLIER = {
+    "basic-memory-1.0.0": ("basic-memory-1.0.0.lock", "c9bd187b83baba549d5cd16bacc180f8023d51c8"),
+    "mcp-memory-service-13.0.0": (
+        "mcp-memory-service-13.0.0.lock",
+        "d22f074da21d18385541bf2c77061d79518557b0",
+    ),
+}
 
 
-def install_basic_memory(root: Path, force: bool) -> None:
+def install_basic_memory(
+    root: Path,
+    force: bool,
+    lock: str = "basic-memory.lock",
+    commit: str = BASIC_MEMORY_PLUGIN_COMMIT,
+) -> None:
     t = root / "mk-lh-basic-memory"
     if not fresh(t, force):
         return
@@ -119,12 +136,16 @@ def install_basic_memory(root: Path, force: bool) -> None:
             t / "venv/bin/python",
             "--require-hashes",
             "-r",
-            LOCKS / "basic-memory.lock",
+            LOCKS / lock,
         ],
         env=env,
     )
     run([t / "venv/bin/basic-memory", "--version"], env=env)
-    fetch_commit(BASIC_MEMORY_REPO, BASIC_MEMORY_PLUGIN_COMMIT, t / "src", env)
+    fetch_commit(BASIC_MEMORY_REPO, commit, t / "src", env)
+    # `claude plugin install` copies the plugin's own directory into the host's plugin cache, so a
+    # hook never sees the rest of the repository. The repository's `.python-version` (3.14 at
+    # v1.1.0) would otherwise make `uv run --script` fetch that interpreter for every hook.
+    shutil.copytree(t / "src/plugins/claude-code", t / "plugin/claude-code")
 
 
 def install_claude_mem(root: Path, force: bool) -> None:
@@ -148,7 +169,12 @@ def install_claude_mem(root: Path, force: bool) -> None:
     run(["node", cli, "telemetry", "disable"], env=env, stdin=subprocess.DEVNULL)
 
 
-def install_mcp_memory_service(root: Path, force: bool) -> None:
+def install_mcp_memory_service(
+    root: Path,
+    force: bool,
+    lock: str = "mcp-memory-service.lock",
+    commit: str = MMS_HOOKS_COMMIT,
+) -> None:
     t = root / "mk-lh-mcp-memory-service"
     if not fresh(t, force):
         return
@@ -164,11 +190,11 @@ def install_mcp_memory_service(root: Path, force: bool) -> None:
             t / "venv/bin/python",
             "--require-hashes",
             "-r",
-            LOCKS / "mcp-memory-service.lock",
+            LOCKS / lock,
         ],
         env=env,
     )
-    fetch_commit(MMS_REPO, MMS_HOOKS_COMMIT, t / "src", env)
+    fetch_commit(MMS_REPO, commit, t / "src", env)
 
 
 def install_mem0(root: Path, force: bool) -> None:
@@ -276,8 +302,20 @@ INSTALLERS = {
     "memoryking-0.2.0": install_memoryking_released,
     "memoryking-0.4.0": lambda root, force: install_memoryking_released(root, force, "0.4.0"),
     "memoryking-0.6.0": lambda root, force: install_memoryking_released(root, force, "0.6.0"),
+    "mcp-memory-2.2.1": lambda root, force: install_mcp_memory(root, force, "mcp-memory-2.2.1"),
+    "basic-memory-1.0.0": lambda root, force: install_basic_memory(
+        root, force, *EARLIER["basic-memory-1.0.0"]
+    ),
+    "mcp-memory-service-13.0.0": lambda root, force: install_mcp_memory_service(
+        root, force, *EARLIER["mcp-memory-service-13.0.0"]
+    ),
 }
-DEFAULT = [n for n in INSTALLERS if not n.startswith("memoryking-0.")]
+# The current version of each product; an earlier one only when it is named.
+DEFAULT = [
+    n
+    for n in INSTALLERS
+    if not n.startswith("memoryking-0.") and n not in (*EARLIER, "mcp-memory-2.2.1")
+]
 
 
 def register(name: str, fn) -> None:

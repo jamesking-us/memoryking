@@ -64,7 +64,11 @@ class BasicMemory:
 
     @staticmethod
     def plugin_dir() -> Path:
-        return c.install_dir(NAME) / "src/plugins/claude-code"
+        """The plugin's own directory, copied out of the repository by the installer as
+        `claude plugin install` copies it (an install made before that copy existed uses the
+        checkout)."""
+        copied = c.install_dir(NAME) / "plugin/claude-code"
+        return copied if copied.is_dir() else c.install_dir(NAME) / "src/plugins/claude-code"
 
     @staticmethod
     def plugin_available() -> bool:
