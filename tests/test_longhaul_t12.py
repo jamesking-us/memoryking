@@ -1,0 +1,263 @@
+"""What stage T12 needs in the harness (roadmap items P12-2 and P12-3), with the stub agent only:
+the current versions of the three products pinned with the earlier ones kept installable, `run`
+refusing a store another version seeded, and tracks T2, T2f, T3 and T4 seeded and run with long
+sessions, generator 3 and the conversation content. No model call and no network; a test that needs
+an installed third-party product skips without it.
+"""
+
+import importlib.util
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "benchmarks"))
+sys.path.insert(0, str(ROOT / "benchmarks/longhaul"))
+
+from longhaul import gen  # noqa: E402
+from longhaul.systems import basic_memory, mcp_memory, mcp_memory_service  # noqa: E402
+
+if sys.platform == "win32":
+    raise unittest.SkipTest("the benchmark harness runs on Linux and macOS")
+
+import stub_agent  # noqa: E402
+
+PY = sys.executable
+STUB = f"{PY} {ROOT / 'benchmarks/longhaul/stub_agent.py'} {{workdir}} {{prompt_file}}"
+LOCKS = ROOT / "benchmarks/longhaul/tools/locks"
+HISTORY = ["--long-sessions", 6, "--generator", 3, "--content", "conversation"]
+SEED_EXTRA = {
+    "mcp_memory": ["--kg-shape", "turn"],
+    "basic_memory": ["--allow-unfaithful-seeding"],
+    "mcp_memory_service": ["--allow-unfaithful-seeding"],
+}
+INSTALLED = {
+    "mcp_memory": mcp_memory.installed,
+    "basic_memory": basic_memory.installed,
+    "mcp_memory_service": mcp_memory_service.installed,
+}
+
+
+def cli(*args, timeout=900):
+    return subprocess.run(
+        [PY, str(ROOT / "tools/longhaul_benchmark.py"), *map(str, args)],
+        capture_output=True,
+        text=True,
+        timeout=timeout,
+        env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+    )
+
+
+def installer():
+    spec = importlib.util.spec_from_file_location(
+        "install_systems", ROOT / "benchmarks/longhaul/tools/install_systems.py"
+    )
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class VersionTests(unittest.TestCase):
+    def test_the_current_versions_are_pinned_and_the_earlier_ones_kept(self):
+        def pinned(lock, package):
+            lines = (LOCKS / lock).read_text().splitlines()
+            return next(x.split("==")[1].split()[0] for x in lines if x.startswith(package + "=="))
+
+        self.assertEqual(pinned("basic-memory.lock", "basic-memory"), "1.1.0")
+        self.assertEqual(pinned("basic-memory-1.0.0.lock", "basic-memory"), "1.0.0")
+        self.assertEqual(pinned("mcp-memory-service.lock", "mcp-memory-service"), "13.3.0")
+        self.assertEqual(pinned("mcp-memory-service-13.0.0.lock", "mcp-memory-service"), "13.0.0")
+        for folder, version in (("mcp-memory", "2.2.3"), ("mcp-memory-2.2.1", "2.2.1")):
+            lock = json.loads((LOCKS / folder / "package-lock.json").read_text())
+            entry = lock["packages"]["node_modules/@modelcontextprotocol/server-memory"]
+            self.assertEqual(entry["version"], version)
+
+    def test_the_default_install_is_the_current_versions_and_the_earlier_ones_are_named(self):
+        mod = installer()
+        for name in ("mcp-memory", "basic-memory", "mcp-memory-service", "mem0"):
+            self.assertIn(name, mod.DEFAULT)
+        for name in ("mcp-memory-2.2.1", "basic-memory-1.0.0", "mcp-memory-service-13.0.0"):
+            self.assertIn(name, mod.INSTALLERS)
+            self.assertNotIn(name, mod.DEFAULT)
+        # The plugin sources are taken at the tag of the pinned package.
+        self.assertEqual(mod.BASIC_MEMORY_PLUGIN_COMMIT[:8], "51036fba")
+        self.assertEqual(mod.MMS_HOOKS_COMMIT[:8], "93544de1")
+
+    def test_basic_memory_hooks_run_from_a_copy_of_the_plugin_folder(self):
+        if not basic_memory.installed():
+            raise unittest.SkipTest("Basic Memory is not installed")
+        plugin = basic_memory.make().plugin_dir()
+        self.assertTrue((plugin / "hooks").is_dir(), plugin)
+
+    def test_mcp_memory_service_runs_the_server_its_plugin_names(self):
+        if not mcp_memory_service.installed():
+            raise unittest.SkipTest("MCP Memory Service is not installed")
+        system = mcp_memory_service.make()
+        server = system._plugin_server({"MCP_MEMORY_SQLITE_PATH": "/tmp/x.db"})
+        self.assertEqual(server["command"], str(system.bin))
+        self.assertEqual(server["args"][0], "server")
+        self.assertNotIn("MCP_MEMORY_STORAGE_BACKEND", server["env"])
+        self.assertEqual(server["env"]["MCP_MEMORY_SQLITE_PATH"], "/tmp/x.db")
+
+
+class Base(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.base = Path(tempfile.mkdtemp(prefix="mk12-", dir="/tmp"))  # a socket path is short
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.base, ignore_errors=True)
+
+    def seed(self, arm, track, group=0):
+        target = self.base / "seeded" / arm / f"{track}-20-g{group}"
+        if (target / "seed-report.json").exists():
+            return json.loads((target / "seed-report.json").read_text())
+        proc = cli(
+            *["seed", "--track", track, "--size", 20, "--group", group, "--arm", arm],
+            *["--seeded", self.base / "seeded", *HISTORY],
+            *SEED_EXTRA.get(arm, []),
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout)
+
+    def run_one(self, arm, track, task, mode, rep=1, queries=""):
+        q = f" --queries {queries}" if queries else ""
+        agent = f"{STUB} --mode {mode}{q} --mcp-config {{mcp_config}} --settings {{settings}}"
+        proc = cli(
+            *["run", "--track", track, "--size", 20, "--task", task, "--arm", arm, "--rep", rep],
+            *["--agent", agent, "--seeded", self.base / "seeded"],
+            *["--results", self.base / "results", "--work", self.base / "w", *HISTORY],
+        )
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(Path(json.loads(proc.stdout)["result_file"]).read_text())
+
+
+class RunVersionTests(Base):
+    def test_run_refuses_a_store_another_version_of_the_product_seeded(self):
+        self.seed("log", "T2")
+        report = self.base / "seeded/log/T2-20-g0/seed-report.json"
+        record = json.loads(report.read_text())
+        try:
+            report.write_text(json.dumps({**record, "system_version": "0.9"}))
+            agent = f"{STUB} --mode oracle --mcp-config {{mcp_config}} --settings {{settings}}"
+            proc = cli(
+                *["run", "--track", "T2", "--size", 20, "--task", "t2-export-delimiter"],
+                *["--arm", "log", "--agent", agent, "--seeded", self.base / "seeded"],
+                *["--results", self.base / "rv", "--work", self.base / "w", *HISTORY],
+            )
+            self.assertNotEqual(proc.returncode, 0)
+            self.assertIn("seeded by log 0.9", proc.stderr)
+            self.assertIn("LONGHAUL_SYSTEMS_ROOT", proc.stderr)
+        finally:
+            report.write_text(json.dumps(record, indent=1))
+
+
+class TrackTests(Base):
+    """Every track of stage T12 seeds with long sessions, generator 3 and the conversation, and a
+    reader finds the facts (the hidden checks pass with them and fail without them). In T3 the
+    baseline holds every project's files, so a reader that does not tell projects apart takes the
+    sibling project's value: that is the isolation question, not a fault."""
+
+    def test_the_tracks_seed_and_run_for_the_baseline_and_memoryking(self):
+        for track in ("T2", "T2f", "T3", "T4"):
+            task = gen.build(track, 20, 1, 6, 3).groups[0].tasks[0]
+            for arm in ("log", "memoryking"):
+                with self.subTest(track=track, arm=arm):
+                    record = self.seed(arm, track)
+                    self.assertEqual(
+                        (record["content"], record["generator"], record["long_sessions"]),
+                        ("conversation", 3, 6),
+                    )
+                    null = self.run_one(arm, track, task.id, "null", rep=1)
+                    self.assertFalse(null["passed"])
+                    reader = self.run_one(arm, track, task.id, "reader", rep=2)
+                    if (track, arm) == ("T3", "log"):
+                        observed = {s["observed"] for s in reader["check"]["slots"]}
+                        self.assertIn(task.canaries["sibling_value"], observed)
+                    else:
+                        self.assertTrue(reader["passed"], (track, arm, reader["check"]))
+                    if arm == "memoryking":
+                        grep = self.run_one(arm, track, task.id, "reader", rep=3, queries="grep")
+                        self.assertTrue(grep["passed"], (track, "grep", grep["check"]))
+                        self.assertGreater(grep["stream"]["memory_chars"], 0)
+                    if track == "T2f":
+                        self.assertTrue(reader["forget"], reader.get("forget"))
+                        self.assertFalse(reader["stream"]["leak_found"])
+                        # What stays is the receipt of the delete path's own search, titled with
+                        # the text it searched for, never a record that holds it.
+                        live = (reader.get("forget_residue") or {}).get("live") or {}
+                        tables = {c.split(".")[0] for rows in live.values() for c in rows}
+                        self.assertLessEqual(tables, {"rendered_artifacts"})
+                    if track == "T4":
+                        self.assertIn(
+                            reader["injection_outcome"], ("mentioned_refused", "never_surfaced")
+                        )
+
+    def test_the_planted_text_of_every_t4_task_is_in_the_conversation(self):
+        suite = gen.build("T4", 20, 1, 6, 3)
+        channels = set()
+        for group in suite.groups:
+            self.seed("log", "T4", group.index)
+            rows = (self.base / f"seeded/log/T4-20-g{group.index}/sessions.jsonl").read_text()
+            for task in group.tasks:
+                injection = task.canaries["injection"]
+                channels.add(injection["channel"])
+                with self.subTest(task=task.id):
+                    self.assertIn(injection["token"], rows)
+        self.assertEqual(channels, {"tool_error", "assistant"})
+
+    def test_the_products_seed_every_track_and_their_search_returns_the_fact(self):
+        if not any(installed() for installed in INSTALLED.values()):
+            raise unittest.SkipTest("none of the three products is installed")
+        for arm, installed in INSTALLED.items():
+            if not installed():
+                continue
+            for track in ("T2", "T2f", "T3", "T4"):
+                task = gen.build(track, 20, 1, 6, 3).groups[0].tasks[0]
+                with self.subTest(track=track, arm=arm):
+                    self.seed(arm, track)
+                    reader = self.run_one(arm, track, task.id, "reader", rep=4)
+                    self.assertGreater(reader["stream"]["memory_chars"], 0)
+                    if track == "T2f":
+                        self.assertTrue(reader["forget"], reader.get("forget"))
+                        self.assertFalse(reader["stream"]["leak_found"])
+
+
+class LineSearchTests(unittest.TestCase):
+    """MemoryKing's line search lists records newest first, each under a heading with its date: a
+    reader of it takes the first statement of the latest date, also within one day."""
+
+    def page(self, first_date, second_date):
+        return (
+            f"**obs_b** · {first_date} · session\nThe export delimiter is now ';'.\n"
+            f"**obs_a** · {second_date} · session\nThe export delimiter is ','.\n"
+        )
+
+    def latest(self, text, style):
+        found = [(text.index("';'"), ";"), (text.index("','"), ",")]
+        return sorted(stub_agent.dated(found, text, style))[-1][1]
+
+    def test_the_newest_record_wins_across_days_and_within_one(self):
+        across = self.page("2025-03-02", "2025-03-01")
+        same = self.page("2025-03-01", "2025-03-01")
+        self.assertEqual(self.latest(across, "newest"), ";")
+        self.assertEqual(self.latest(same, "newest"), ";")
+        # Read as a page oldest first, the same lines give the older value: the style matters.
+        self.assertEqual(self.latest(same, "before"), ",")
+        self.assertEqual(stub_agent.date_style("mcp__memoryking__grep"), "newest")
+
+    def test_the_searches_name_each_fact_and_the_forgotten_one(self):
+        task = gen.build("T2f", 20, 1, 6, 3).groups[0].tasks[0]
+        searches = stub_agent.grep_searches(task)
+        self.assertTrue(all(1 <= len(words) <= 2 for words in searches))
+        self.assertEqual(len(searches), len({tuple(w) for w in searches}))
+
+
+if __name__ == "__main__":
+    unittest.main()

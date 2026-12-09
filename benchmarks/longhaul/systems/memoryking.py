@@ -830,20 +830,18 @@ class MemoryKing:
 
     def forget(self, text_marker: str, scope: Scope) -> bool | None:
         """The documented path: an agent asks for a memory to be retired (`forget`), an admin
-        approves it, which purges the record with its dependencies."""
+        approves it, which purges the record with its dependencies. The records are found by a
+        recall and by the line search for the text, as an agent with both tools would look. Each
+        search keeps a receipt whose title and request name the text it searched for; that receipt
+        is the only place the store still holds it afterwards (`forget_residue` records it)."""
         self._start_daemon()
         cred = self._credential(scope)
+        where = {"socket": self.socket, "credential": cred, "project": scope.project}
         removed = 0
         for _ in range(8):
-            packet = hooks.recall(
-                text_marker,
-                budget=6000,
-                text=True,
-                socket=self.socket,
-                credential=cred,
-                project=scope.project,
-            )
-            text = str(packet.get("text", ""))
+            packet = hooks.recall(text_marker, budget=6000, text=True, **where)
+            lines = hooks.grep([text_marker], **where)
+            text = str(packet.get("text", "")) + "\n" + str(lines.get("text", ""))
             ids = sorted(set(re.findall(r"obs_[0-9a-f]{32}", text)))
             hits = [i for i in ids if self._contains(i, text_marker, scope, cred)]
             if not hits:
