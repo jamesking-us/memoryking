@@ -56,6 +56,7 @@ class Session:
         self.transcript = grok_home / "sessions" / folder / self.id / "updates.jsonl"
         self.transcript.parent.mkdir(parents=True, exist_ok=True)
         self.calls = 0
+        self.listed: list[str] = []
         self.names: dict[str, str] = {}
 
     def out(self, event: dict) -> None:
@@ -119,7 +120,7 @@ class Session:
     def emit(self, event: dict) -> None:
         kind = event.get("type")
         if kind == "system":
-            self.out({"type": "available_commands", "tools": [], "commands": []})
+            self.out({"type": "available_commands", "tools": self.listed, "commands": []})
         elif kind == "assistant":
             for block in event["message"]["content"]:
                 if block.get("type") == "text":
@@ -269,6 +270,8 @@ def main() -> int:
         args.queries,
     ]
     found = servers(grok_home)
+    session.listed = ["read_file", "grep", "run_terminal_cmd", "search_tool", "use_tool"]
+    session.listed += [f"{name}__{tool}" for name in found for tool in ("recall", "grep")]
     if found:
         mcp = bench / "stub-grok-mcp.json"
         mcp.write_text(json.dumps({"mcpServers": found}))

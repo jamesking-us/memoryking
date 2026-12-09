@@ -923,6 +923,81 @@ def grok_reading(
     return translated, scan, summary, notes, found
 
 
+def grok_version(env: dict[str, str]) -> str | None:
+    """`grok --version` as the session's environment finds it (first line, at most 80
+    characters), or None when no `grok` is on its PATH (the stub)."""
+    found = shutil.which("grok", path=env.get("PATH", ""))
+    if not found:
+        return None
+    try:
+        done = subprocess.run(
+            [found, "--version"], capture_output=True, text=True, env=env, timeout=60
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return (done.stdout.strip().splitlines() or [""])[0][:80] or None
+
+
+def cmd_grokcheck(args) -> dict:
+    """The rehearsal of a Grok Build stage, read from its run records (RUNNING.md, stage T13):
+    one `grok` version and one model; no stream problem and no harness note; every run graded;
+    no tool call refused; the memoryking arm's hooks ran at the start and stored the session in
+    the run's copy of the store, and it called a memory tool at least once; the log arm read its
+    saved conversations at least once. Counts only; nothing is judged on pass or fail."""
+    rows = [r for r in load_runs(Path(args.results)) if r.get("host") == "grok-build"]
+    found: list[str] = []
+    if not rows:
+        found.append("no Grok Build run in the results")
+    versions = sorted({str(r["grok"].get("version")) for r in rows})
+    models = sorted({",".join(r["grok"].get("models") or ["(not reported)"]) for r in rows})
+    if len(versions) != 1 or versions == ["None"]:
+        found.append(f"grok versions: {versions} (one, read from the real grok, is expected)")
+    if len(models) != 1:
+        found.append(f"models: {models} (one is expected)")
+    for r in rows:
+        run = r["_file"]
+        for p in r["grok"].get("problems") or []:
+            found.append(f"{run}: stream: {p}")
+        for n in r.get("harness_notes") or []:
+            found.append(f"{run}: {n}")
+        if not r["check"].get("slots"):  # a probe error (no code, code that fails) is a result
+            found.append(f"{run}: the hidden check did not grade")
+        if r["grok"].get("denied_calls"):
+            found.append(f"{run}: {r['grok']['denied_calls']} tool call(s) refused")
+        if r["arm"] == "memoryking" and not (r.get("system_usage") or {}).get("observations"):
+            found.append(f"{run}: the hooks stored nothing in the run's store")
+    by_arm = {a: [r for r in rows if r["arm"] == a] for a in ("memoryking", "log")}
+    if by_arm["memoryking"] and not any(
+        any(k.startswith("memoryking__") for k in r["grok"].get("mcp_tool_calls") or {})
+        for r in by_arm["memoryking"]
+    ):
+        found.append("no memoryking run called a memory tool")
+    if by_arm["log"] and not any(r["stream"].get("memory_reads") for r in by_arm["log"]):
+        found.append("no log run read its saved conversations")
+    return {
+        "runs": len(rows),
+        "versions": versions,
+        "models": models,
+        "per_run": [
+            {
+                "run": r["_file"],
+                "passed": r["passed"],
+                "turns": r["grok"].get("turns"),
+                "listed_mcp_tools": r["grok"].get("listed_mcp_tools"),
+                "tool_calls": r["grok"].get("tool_calls"),
+                "memory_reads": r["stream"].get("memory_reads"),
+                "hook_events": r["stream"].get("hook_events"),
+                "observations_added": (r.get("system_usage") or {}).get("observations"),
+                "input_tokens": r["stream"].get("input_tokens"),
+                "cost_usd": r["stream"].get("cost_usd"),
+                "agent_seconds": r["agent"].get("seconds"),
+            }
+            for r in rows
+        ],
+        "problems": found,
+    }
+
+
 def keep_grok_raw(target: Path, home: Path) -> None:
     """Keep the session's transcripts beside its stream (model output: never committed)."""
     for n, path in enumerate(sorted((home / ".grok" / "sessions").rglob("updates.jsonl"))):
@@ -1063,11 +1138,12 @@ def cmd_run(args) -> dict:
         baseline = tree_text(workdir)
         memory_paths = [k for k in host.files if not k.startswith("~/")]
         env = agent_env(home, host.env)
-        grok_auth = ""
+        grok_meta: dict = {}
         if grok:
             (bench / "grok_allow.txt").write_text("\n".join(grok_rules(host.allowed_tools)) + "\n")
-            extra, grok_auth = grok_env(home)
+            extra, how = grok_env(home)
             env.update(extra)
+            grok_meta = {"auth": how, "version": grok_version(env)}
         argv = fill(
             args.agent,
             {
@@ -1099,7 +1175,7 @@ def cmd_run(args) -> dict:
             stream, scan, grok_summary, grok_notes, mismatch = grok_reading(
                 task, stream, memory_paths, home, args.arm, ran
             )
-            grok_summary.update(auth=grok_auth, problems=mismatch)
+            grok_summary.update(**grok_meta, problems=mismatch)
         else:
             scan = grading.analyze(task, stream, memory_paths)
         loaded = auto_loaded_chars(args.arm, host)
@@ -2776,6 +2852,10 @@ def build_parser() -> argparse.ArgumentParser:
         help="comma-separated arm@size pairs that are not run (a product not seeded at that size)",
     )
     rl.add_argument("--host", choices=HOSTS, default="claude-code", help=HOST_HELP)
+    gc = sub.add_parser(
+        "grokcheck", help="the rehearsal checks of a Grok Build stage, from its run records"
+    )
+    gc.add_argument("--results", required=True)
     rp = sub.add_parser("report", help="tables from a results directory")
     rp.add_argument("--results", default=str(DEFAULT_RESULTS))
     rp.add_argument("--json", action="store_true")
@@ -2920,6 +3000,7 @@ def main(argv=None) -> int:
             "grepprobe": cmd_grepprobe,
             "seedcheck": cmd_seedcheck,
             "runlist": cmd_runlist,
+            "grokcheck": cmd_grokcheck,
             "kgprobe": cmd_kgprobe,
             "repetition": cmd_repetition,
         }[args.command]
@@ -2934,7 +3015,7 @@ def main(argv=None) -> int:
         print(result)
     else:
         print(json.dumps(result, indent=1, sort_keys=True))
-    if args.command in ("validate", "seedcheck") and result["problems"]:
+    if args.command in ("validate", "seedcheck", "grokcheck") and result["problems"]:
         return 1
     return 0
 

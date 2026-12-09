@@ -347,11 +347,12 @@ class ConfigurationTests(unittest.TestCase):
 
 
 def fake_program(path: Path, out: Path, stdout: str) -> None:
-    """A stand-in for `claude` or `grok` that records its command line and environment names and
-    prints `stdout`."""
+    """A stand-in for `claude` or `grok` that records its command line and environment and prints
+    `stdout`; asked for its version, it answers as grok 1.0.106 did."""
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(
         f"#!{PY}\nimport json, os, sys\n"
+        "if sys.argv[1:] == ['--version']:\n    print('grok 1.0.106'); sys.exit(0)\n"
         f"open({str(out)!r}, 'w').write(json.dumps({{'argv': sys.argv[1:], "
         "'env': {k: v for k, v in os.environ.items() if not k.startswith('XAI')}}))\n"
         f"sys.stdout.write({stdout!r})\n"
@@ -480,7 +481,11 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(["grok-4.6"], record["grok"]["models"])
         self.assertEqual(0.01268905, record["stream"]["cost_usd"])
         self.assertEqual("none", record["grok"]["auth"])
+        self.assertEqual("grok 1.0.106", record["grok"]["version"])
         self.assertEqual([], record["grok"]["problems"])
+        check = cli("grokcheck", "--results", self.base / "res-grok-build")
+        self.assertEqual(0, check.returncode, check.stdout)
+        self.assertEqual(["grok 1.0.106"], json.loads(check.stdout)["versions"])
 
     def test_the_model_and_the_permission_mode_are_chosen_by_the_environment(self):
         _, seen = self.run_driver(
@@ -620,6 +625,13 @@ class StubPathTests(unittest.TestCase):
         self.assertTrue(
             (self.base / f"res-mk/raw/T1-20-{TASK}-memoryking-gb-r1/grok-updates-0.jsonl").is_file()
         )
+        self.assertIn("memoryking__recall", record["grok"]["listed_mcp_tools"])
+        self.assertIsNone(record["grok"]["version"])  # the stub is not grok
+        check = cli("grokcheck", "--results", self.base / "res-mk")
+        self.assertEqual(1, check.returncode)
+        found = json.loads(check.stdout)["problems"]
+        self.assertEqual(1, len(found), found)  # only that no real grok answered
+        self.assertIn("grok versions", found[0])
 
     def test_the_log_arm_greps_the_saved_conversations_and_the_floor_fails(self):
         proc = self.run_one("log", "reader", "res-log")

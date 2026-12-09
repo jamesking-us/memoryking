@@ -159,6 +159,8 @@ def translate(stream: str) -> tuple[str, dict]:
         "denied_calls": 0,
         "errors": 0,
         "max_turns_reached": False,
+        "listed_tools": None,  # `available_commands`, when Grok Build prints it
+        "listed_mcp_tools": None,
     }
     end: dict | None = None
     error: dict | None = None
@@ -264,6 +266,14 @@ def translate(stream: str) -> tuple[str, dict]:
             error = error or event
         elif kind == "max_turns_reached":
             s["max_turns_reached"] = True
+        elif kind == "available_commands":
+            names = [
+                t if isinstance(t, str) else str(t.get("name", ""))
+                for t in event.get("tools") or []
+                if isinstance(t, (str, dict))
+            ]
+            s["listed_tools"] = len(names)
+            s["listed_mcp_tools"] = sorted(n for n in names if is_mcp(n))
     flush()
     final = end or error
     if final is not None:
