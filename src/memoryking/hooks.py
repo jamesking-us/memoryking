@@ -297,10 +297,12 @@ def grep(
     order: str = "newest",
     offset: int = 0,
     time_range: dict[str, int] | None = None,
+    max_records: int | None = None,
     **where: Any,
 ) -> dict[str, Any]:
     """Every line the caller may read that holds all of `words` (and one of `any_words`), as
-    Markdown by default: the store's own `grep` (`adapters/line_search.py`)."""
+    Markdown by default: the store's own `grep` (`adapters/line_search.py`). With
+    `max_records`, a search that more records hold than that reads none of them."""
     socket, token, project = connection(**where)
     context = request(socket, token, "context", {"project": project})
     args: dict[str, Any] = {
@@ -318,6 +320,8 @@ def grep(
         args["offset"] = offset
     if time_range:
         args["time_range"] = time_range
+    if max_records is not None:
+        args["max_records"] = max_records
     command = {
         "version": 1,
         "incarnation": context["incarnation"],

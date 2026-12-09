@@ -90,7 +90,7 @@ def generate() -> dict[Path, bytes]:
 
     # Request fields for measuring and for programs, which the MCP tools do not offer: their
     # schemas are kept short on purpose, so a model is never shown them.
-    not_for_mcp = {"Brief": ("dates_and_counts",)}
+    not_for_mcp = {"Brief": ("dates_and_counts",), "Grep": ("max_records",)}
     mcp_defs = copy.deepcopy(schema["$defs"])
     for def_name, fields in not_for_mcp.items():
         for field in fields:

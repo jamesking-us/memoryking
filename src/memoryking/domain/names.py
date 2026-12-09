@@ -34,6 +34,11 @@ def _pairs(tokens: list[str]) -> list[tuple[str, str]]:
     ]
 
 
+def pairs_of(text: str) -> list[tuple[str, str]]:
+    """The neighbouring words of `text` that are not function words, in order, casefolded."""
+    return _pairs(_tokens(text))
+
+
 def weigh(query: str, texts: list[str]) -> tuple[list[float], list[tuple[str, str]]]:
     """(the weight of each text, the pairs of the query that weigh anything), see the module."""
     wanted = set(_pairs(_tokens(query)))

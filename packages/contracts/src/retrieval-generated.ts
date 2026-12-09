@@ -93,6 +93,7 @@ export interface Grep {
   time_range?: Record<string, unknown>;
   order?: "newest" | "oldest";
   offset?: number;
+  max_records?: number;
   max_output_tokens: number;
   tokenizer: string;
   format?: "json" | "text";
