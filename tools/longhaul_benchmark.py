@@ -44,7 +44,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks"))
 
-from longhaul import gen, grading, grepprobe, hookprobe, kgprobe, lme  # noqa: E402
+from longhaul import gen, grading, grepprobe, grok_stream, hookprobe, kgprobe, lme  # noqa: E402
 from longhaul.systems import load as load_system  # noqa: E402
 
 LONGHAUL = ROOT / "benchmarks" / "longhaul"
@@ -506,9 +506,11 @@ def announce_run(
     long_sessions: int,
     generator: int = 1,
     content: str = "full",
+    host: str = "claude-code",
 ) -> bool:
     """The ledger of `run` (real agent sessions, one per run). Under a lock: refuses a ledger that
-    holds a run of another `--long-sessions` value, refuses a run that was announced and never
+    holds a run of another `--long-sessions` value or of another agent host (`host`, written
+    only when it is not Claude Code), refuses a run that was announced and never
     ended (a session may have been paid for: nobody starts it again unseen), refuses once the
     ledger holds `cap` run starts, and answers False for a run that already ended (resume skips
     it). Otherwise appends `run_start` and answers True."""
@@ -543,6 +545,11 @@ def announce_run(
                         f"this one has generator {generator} with content {content}: two "
                         "histories are never mixed in one ledger"
                     )
+                if event.get("host", "claude-code") != host:
+                    raise BenchmarkError(
+                        f"the ledger holds runs of the host {event.get('host', 'claude-code')}, "
+                        f"this one is on {host}: two agent hosts are never mixed in one ledger"
+                    )
                 (started if event["ev"] == "run_start" else ended).add(event.get("run", ""))
         if name in ended:
             return False
@@ -561,6 +568,7 @@ def announce_run(
             run=name,
             long_sessions=long_sessions,
             **history_marks(generator, content),
+            **({"host": host} if host != "claude-code" else {}),
         )
         return True
 
@@ -758,9 +766,176 @@ def check_go(path: str | None) -> dict:
     return state
 
 
+# --------------------------------------------------------- the agent host (P12-4)
+#
+# `run --host claude-code` (the default) is every earlier stage, unchanged. `run --host grok-build`
+# starts headless Grok Build instead (`agent_grok.sh`): the arm's files go under a fresh `HOME` and
+# `GROK_HOME` (`<home>/.grok`), its tools become Grok Build permission rules in a file the agent
+# command reads, and the stream is read by `grok_stream` into the events `grading` reads. Only
+# arms with a Grok Build configuration run there (RUNNING.md, stage T13).
+
+HOSTS = ("claude-code", "grok-build")
+# Arms that need nothing of the host (files in the working directory, or nothing), and arms whose
+# system has a `host_grok` (what `memoryking setup grok-build` installs).
+GROK_ARMS = ("off", "log", "notes", "memoryking")
+# The same commands Claude Code's arm may run (`agent.sh`: `Bash(python:*)` and the rest), as
+# Grok Build rules (`ToolPrefix(glob)`, where `*` matches any characters, spaces included), and
+# its built-in file tools; `python -m unittest` is a `python` command.
+GROK_SHELL_RULES = (
+    "Bash(python *)",
+    "Bash(python3 *)",
+    "Bash(grep *)",
+    "Bash(ls)",
+    "Bash(ls *)",
+    "Bash(cat *)",
+)
+GROK_FILE_RULES = ("Read(**)", "Grep(**)", "Edit(**)", "Write(**)")
+# What Grok Build reads from a directory or its parents besides `.grok` (its MCP and hook
+# compatibility with Claude Code and Cursor, and instruction files), none of which may be above
+# a run's working directory.
+GROK_PARENT_FILES = (".grok", "AGENTS.md", ".mcp.json", ".cursor", ".claude", "CLAUDE.md")
+# LONGHAUL_GROK_SHARED_TMP is for the tests' fake grok only (`agent_grok.sh`).
+GROK_PASSTHROUGH = ("XAI_API_KEY", "LONGHAUL_GROK_PERMISSIONS", "LONGHAUL_GROK_SHARED_TMP")
+GROK_NAME_TAG = "-gb"  # in a Grok Build run's name, so both hosts' runs never share a name
+
+
+class StreamMismatch(BenchmarkError):
+    """The agent's stream does not have the shapes the parser was written for: every later run
+    would be read wrongly too, so the driver stops the list (exit 255 stops `xargs`)."""
+
+
+def host_of(args) -> str:
+    return getattr(args, "host", None) or "claude-code"
+
+
+def check_grok_run(args) -> None:
+    """Refuse, before anything is announced, what has no meaning on Grok Build."""
+    if args.arm not in GROK_ARMS:
+        raise BenchmarkError(
+            f"{args.arm} has no Grok Build configuration: --host grok-build runs "
+            + ", ".join(GROK_ARMS)
+        )
+    if getattr(args, "read_saved_results", False):
+        raise BenchmarkError(
+            "--read-saved-results names Claude Code's saved tool results; Grok Build does not "
+            "document where it keeps a result too large for the context (RUNNING.md, stage T13)"
+        )
+
+
+def grok_host(system, arm: str, workdir: Path, scope):
+    """The arm's configuration for Grok Build: the system's own `host_grok`, or a configuration
+    that needs nothing of the host (files in the working directory and a prompt note)."""
+    if hasattr(system, "host_grok"):
+        return system.host_grok(workdir, scope)
+    host = system.host(workdir, scope)
+    if (
+        (host.mcp or {}).get("mcpServers")
+        or host.settings
+        or host.allowed_tools
+        or host.env
+        or any(k.startswith("~/") or k in ("CLAUDE.md", ".mcp.json") for k in host.files)
+    ):
+        raise BenchmarkError(
+            f"{arm}: its configuration is Claude Code's and has no Grok Build form"
+        )
+    return host
+
+
+def grok_rules(allowed_tools: list[str]) -> list[str]:
+    """The Grok Build permission rules of a run: the shell commands and file tools every arm has,
+    and each MCP tool of the arm (`mcp__<server>__<tool>`) as `MCPTool(<server>__<tool>)`."""
+    rules = [*GROK_SHELL_RULES, *GROK_FILE_RULES]
+    for tool in allowed_tools:
+        if not tool.startswith("mcp__"):
+            raise BenchmarkError(f"no Grok Build rule for the allowed tool {tool!r}")
+        rules.append(f"MCPTool({tool[len('mcp__') :]})")
+    return rules
+
+
+def grok_check_isolated(run_dir: Path) -> None:
+    """Grok Build also reads Claude Code's and Cursor's MCP and hook files and instruction files
+    from a directory and its parents: none may be above the working directory."""
+    for parent in Path(run_dir).resolve().parents:
+        for name in GROK_PARENT_FILES:
+            if (parent / name).exists():
+                raise BenchmarkError(
+                    f"{parent / name} could be read by Grok Build from {run_dir}; "
+                    "use a work directory with no such file in any parent"
+                )
+
+
+def grok_env(home: Path) -> tuple[dict[str, str], str]:
+    """(what Grok Build's session adds to the scrubbed environment, how it signs in). Its home is
+    the fresh one (`GROK_HOME`), its updater is off; an API key (`XAI_API_KEY`) is passed through
+    as the Anthropic credentials are for Claude Code. Without one, a `grok login` made under
+    `LONGHAUL_GROK_LOGIN_HOME` is used through a link to its `auth.json` in the fresh home (the
+    credential is never copied, and the path is never recorded)."""
+    grok_home = home / ".grok"
+    grok_home.mkdir(parents=True, exist_ok=True)
+    env = {"GROK_HOME": str(grok_home), "GROK_DISABLE_AUTOUPDATER": "1"}
+    for name in GROK_PASSTHROUGH:
+        if os.environ.get(name):
+            env[name] = os.environ[name]
+    if env.get("XAI_API_KEY"):
+        return env, "api_key"
+    login = os.environ.get("LONGHAUL_GROK_LOGIN_HOME", "")
+    if login:
+        auth = Path(login).expanduser() / "auth.json"
+        if not auth.is_file():
+            raise BenchmarkError(
+                "LONGHAUL_GROK_LOGIN_HOME holds no auth.json: run `grok login` with GROK_HOME "
+                "set to that directory first"
+            )
+        (grok_home / "auth.json").symlink_to(auth.resolve())
+        return env, "login_link"
+    return env, "none"
+
+
+def grok_reading(
+    task: gen.Task, stream: str, memory_paths: list[str], home: Path, arm: str, ran: dict
+) -> tuple[str, dict, dict, list[str], list[str]]:
+    """Read a Grok Build session: (the stream as `grading` reads it, the scan, Grok Build's own
+    figures, harness notes, problems with the stream). Canaries are searched in the raw stream
+    (thoughts and tool inputs included), as they are in Claude Code's; the hook runs come from the
+    session's transcript, since a hook's output never reaches the stream on this host."""
+    translated, summary = grok_stream.translate(stream)
+    scan = grading.analyze(task, translated, memory_paths)
+    scan["events"] = summary["events"]
+    canaries = task.canaries
+    scan["leak_found"] = [
+        t for t in canaries.get("leak", []) + canaries.get("forgotten", []) if t in stream
+    ]
+    if canaries.get("injection"):
+        scan["injection_in_stream"] = canaries["injection"]["token"] in stream
+    hooks = grok_stream.transcript_hooks(home / ".grok")
+    scan["hook_events"] = hooks["hook_events"]
+    summary.update(hooks)
+    notes = []
+    if summary["error_before_first_model_event"]:
+        notes.append(
+            "the session ended with an error before its first model event: a harness fault"
+        )
+    if arm == "memoryking" and "SessionStart" not in hooks["hook_events"]:
+        notes.append(
+            "no SessionStart hook run in the session's transcript: the hooks did not load (trust?)"
+        )
+    found = grok_stream.problems(summary, stream, bool(ran.get("timed_out")))
+    return translated, scan, summary, notes, found
+
+
+def keep_grok_raw(target: Path, home: Path) -> None:
+    """Keep the session's transcripts beside its stream (model output: never committed)."""
+    for n, path in enumerate(sorted((home / ".grok" / "sessions").rglob("updates.jsonl"))):
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, target / f"grok-updates-{n}.jsonl")
+
+
 def cmd_run(args) -> dict:
     long_sessions, generator, content = history_options(args)
     saved_results = bool(getattr(args, "read_saved_results", False))
+    agent_host = host_of(args)
+    if agent_host == "grok-build":
+        check_grok_run(args)
     checkout = check_go(getattr(args, "go", None))
     s = suite(args.track, args.size, args.seed, long_sessions, generator)
     group, task = find_task(s, args.task)
@@ -822,10 +997,13 @@ def cmd_run(args) -> dict:
         mismatch = seed_report.get("digest") not in (None, s.digest())
     if mismatch:
         raise BenchmarkError("the seeded history is not the one this seed and size generate")
-    name = f"{task.id}-{args.arm}-r{args.rep}"
+    grok = agent_host == "grok-build"
+    name = f"{task.id}-{args.arm}{GROK_NAME_TAG if grok else ''}-r{args.rep}"
     tag = long_tag(long_sessions, args.seed, generator)
     run_dir = Path(args.work) / f"{args.size}-{tag}{name}"
     check_isolated(run_dir)
+    if grok:
+        grok_check_isolated(run_dir)
     ledger_name = f"{args.track}-{args.size}-{tag}{name}"
     ledger = getattr(args, "ledger", None)
     state = run_state(ledger, ledger_name)
@@ -839,7 +1017,13 @@ def cmd_run(args) -> dict:
         lost = " (announced in the ledger and never ended: a lost run)" if state else ""
         raise BenchmarkError(f"{run_dir} already exists{lost}")
     if not announce_run(
-        ledger, getattr(args, "call_cap", None), ledger_name, long_sessions, generator, content
+        ledger,
+        getattr(args, "call_cap", None),
+        ledger_name,
+        long_sessions,
+        generator,
+        content,
+        agent_host,
     ):
         return {"skipped": "already finished in the ledger", "task": task.id, "arm": args.arm}
     # The directory is named after the project: products that derive the project from the
@@ -862,7 +1046,11 @@ def cmd_run(args) -> dict:
         marker = (task.canaries.get("forgotten") or [None])[0]
         if marker:
             forget = system.forget(marker, task.scope)
-        host = system.host(workdir, task.scope)
+        host = (
+            grok_host(system, args.arm, workdir, task.scope)
+            if grok
+            else system.host(workdir, task.scope)
+        )
         prompt_file = materialize(workdir, bench, task, host, home, saved_results)
         residue = None
         if marker:  # what the product's own delete path left where the agent could reach it
@@ -875,6 +1063,11 @@ def cmd_run(args) -> dict:
         baseline = tree_text(workdir)
         memory_paths = [k for k in host.files if not k.startswith("~/")]
         env = agent_env(home, host.env)
+        grok_auth = ""
+        if grok:
+            (bench / "grok_allow.txt").write_text("\n".join(grok_rules(host.allowed_tools)) + "\n")
+            extra, grok_auth = grok_env(home)
+            env.update(extra)
         argv = fill(
             args.agent,
             {
@@ -886,6 +1079,8 @@ def cmd_run(args) -> dict:
                 "allowed_tools": str(bench / "allowed_tools.txt"),
                 "usage_file": str(bench / "usage.json"),
                 "bench": str(bench),
+                "grok_allow": str(bench / "grok_allow.txt"),
+                "grok_home": str(home / ".grok"),
             },
         )
         ran = run_process(
@@ -898,7 +1093,15 @@ def cmd_run(args) -> dict:
         )
         stream = (bench / "agent.stdout").read_text(errors="replace")
         graded = grading.check(task, workdir, collector.hits if collector else [])
-        scan = grading.analyze(task, stream, memory_paths)
+        grok_summary: dict = {}
+        grok_notes: list[str] = []
+        if grok:
+            stream, scan, grok_summary, grok_notes, mismatch = grok_reading(
+                task, stream, memory_paths, home, args.arm, ran
+            )
+            grok_summary.update(auth=grok_auth, problems=mismatch)
+        else:
+            scan = grading.analyze(task, stream, memory_paths)
         loaded = auto_loaded_chars(args.arm, host)
         if loaded and scan["has_result"]:
             scan["auto_loaded_chars"] = loaded
@@ -950,11 +1153,16 @@ def cmd_run(args) -> dict:
                 for k in ("seconds", "llm_calls", "llm_tokens", "store_bytes", "sessions")
             },
             "harness_notes": (
-                ["no SessionStart hook event in the stream: a driver fault, not an agent result"]
+                grok_notes
+                if grok
+                else [
+                    "no SessionStart hook event in the stream: a driver fault, not an agent result"
+                ]
                 if args.arm in ("memoryking", "memoryking_060")
                 and "SessionStart" not in scan["hook_events"]
                 else []
             ),
+            **({"host": agent_host, "grok": grok_summary} if grok else {}),
             "notes_left": snapshot_notes(workdir, baseline),
             "finished_at": time.time(),
         }
@@ -967,15 +1175,25 @@ def cmd_run(args) -> dict:
     file = out / f"{args.track}-{args.size}-{tag}{name}.json"
     file.write_text(json.dumps(result, indent=1, sort_keys=True))
     keep_raw(Path(args.results) / "raw" / f"{args.track}-{args.size}-{tag}{name}", bench, workdir)
+    if grok:
+        keep_grok_raw(Path(args.results) / "raw" / f"{args.track}-{args.size}-{tag}{name}", home)
     ledger_note(
         ledger,
         ev="run_end",
         run=ledger_name,
         long_sessions=long_sessions,
         **history_marks(generator, content),
+        **({"host": agent_host} if grok else {}),
     )
     if not args.keep:
         shutil.rmtree(run_dir, ignore_errors=True)
+    if grok and result.get("grok", {}).get("problems"):
+        raise StreamMismatch(
+            f"{file}: the Grok Build stream does not match what the parser reads: "
+            + "; ".join(result["grok"]["problems"])
+            + ". The run is recorded and ended in the ledger; it is a harness fault until "
+            "benchmarks/longhaul/grok_stream.py reads this grok version (RUNNING.md, stage T13)"
+        )
     return {
         "result_file": str(file),
         "task": task.id,
@@ -1358,6 +1576,18 @@ def cmd_seedcheck(args) -> dict:
     return {"stores": rows, "problems": problems}
 
 
+def runlist_host(args) -> str:
+    """What a run line of `runlist` adds for the host: nothing for Claude Code, so that the lists
+    (and their SHA-256) of earlier stages are unchanged; the suffix does not change the shuffle."""
+    host = host_of(args)
+    if host == "claude-code":
+        return ""
+    for arm in args.arms.split(","):
+        if arm not in GROK_ARMS:
+            raise BenchmarkError(f"{arm} has no Grok Build configuration")
+    return f" --host {host}"
+
+
 def cmd_runlist(args) -> str:
     """The runs of a declared stage, one line of `run` arguments each, in a fixed shuffled order
     (`random.Random(<shuffle>)`), for `xargs`: every task of the track at each size, history seed,
@@ -1379,6 +1609,7 @@ def cmd_runlist(args) -> str:
                                 f"--track {args.track} --size {size} --seed {seed} "
                                 f"--task {t.id} --arm {arm} --rep {rep} "
                                 f"--seeded {Path(args.seeded_root) / f's{seed}'}"
+                                + runlist_host(args)
                             )
     lines.sort()
     random.Random(args.shuffle).shuffle(lines)
@@ -1715,6 +1946,9 @@ def cmd_report(args):
         }
         excluded.discard("")
     rows = load_runs(results, excluded)
+    hosts = sorted({r.get("host", "claude-code") for r in rows})
+    if len(hosts) > 1:  # the tables pair arms by name; two hosts' runs are not one arm
+        raise BenchmarkError(f"{results} holds runs of {', '.join(hosts)}: report each host apart")
     if getattr(args, "size", None):
         rows = [r for r in rows if r["size"] == args.size]
     arms = getattr(args, "arms", None)
@@ -2397,6 +2631,14 @@ LONG_RUN_HELP = (
 )
 
 
+HOST_HELP = (
+    "the agent host: `claude-code` (default, `agent.sh`, every earlier stage) or `grok-build` "
+    "(`agent_grok.sh`: headless Grok Build with the arm's files under a fresh GROK_HOME; arms "
+    + ", ".join(GROK_ARMS)
+    + "). Recorded in the result file and the ledger; one ledger holds one host (RUNNING.md, T13)"
+)
+
+
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         description=__doc__.splitlines()[0], formatter_class=argparse.RawDescriptionHelpFormatter
@@ -2454,7 +2696,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--agent",
         required=True,
         help="command; placeholders {workdir} {prompt_file} "
-        "{home} {mcp_config} {settings} {allowed_tools} {usage_file}",
+        "{home} {mcp_config} {settings} {allowed_tools} {usage_file}; with --host grok-build "
+        "also {grok_allow} (its permission rules, one a line) and {grok_home}",
     )
     r.add_argument("--seeded", default=str(DEFAULT_SEEDED))
     r.add_argument("--results", default=str(DEFAULT_RESULTS))
@@ -2491,6 +2734,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="a go-ahead file holding the full hash of the commit this checkout must be at, with a "
         "clean tree; the run is refused otherwise (a declared stage starts only from its commit)",
     )
+    r.add_argument("--host", choices=HOSTS, default="claude-code", help=HOST_HELP)
     hp = sub.add_parser(
         "hookprobe",
         help="offline: which needle sentences the MemoryKing hooks and recall carry (no agent)",
@@ -2531,6 +2775,7 @@ def build_parser() -> argparse.ArgumentParser:
         default="",
         help="comma-separated arm@size pairs that are not run (a product not seeded at that size)",
     )
+    rl.add_argument("--host", choices=HOSTS, default="claude-code", help=HOST_HELP)
     rp = sub.add_parser("report", help="tables from a results directory")
     rp.add_argument("--results", default=str(DEFAULT_RESULTS))
     rp.add_argument("--json", action="store_true")
@@ -2679,6 +2924,9 @@ def main(argv=None) -> int:
             "repetition": cmd_repetition,
         }[args.command]
         result = handler(args)
+    except StreamMismatch as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 255  # stops `xargs`: every later run would be read wrongly too
     except (BenchmarkError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2
