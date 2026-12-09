@@ -704,6 +704,55 @@ class MemoryKing:
         self.baseline = self.baseline or self._counts(scope)
         return HostConfig(mcp, installed["config"], {}, allowed, {}, "")
 
+    def host_grok(self, workdir: Path, scope: Scope) -> HostConfig:
+        """What `memoryking setup grok-build` installs, for a session whose `GROK_HOME` is the
+        fresh home's `.grok` (the driver sets it): the bridge as setup's marked block in
+        `config.toml` (into an empty file, the lean profile, the same bridge command and
+        credential as for Claude Code), the save hooks in `hooks/memoryking.json` (Grok Build's
+        shape: no prompt hook, a session-start hook that prints nothing) and the rule
+        `rules/memoryking.md`, each built by the code setup calls. The tools are listed to the
+        model as `memoryking__<tool>`; `allowed` keeps Claude Code's names, which the driver
+        turns into Grok Build's permission rules."""
+        self._start_daemon()
+        cred = self._credential(scope)
+        installed = host_hooks.install(
+            host="grok",
+            scope="user",
+            project=scope.project,
+            cwd=Path(workdir),
+            home=Path(workdir) / ".unused-home",
+            socket=self.socket,
+            credential=cred,
+            tools="mcp",
+            write=False,
+            prompts=self.prompts,
+        )
+        bridge = [
+            sys.executable,
+            "-m",
+            "memoryking",
+            "mcp",
+            "--socket",
+            str(self.socket),
+            "--credential",
+            str(cred),
+            "--project",
+            scope.project,
+            "--profile",
+            "lean",
+        ]
+        begin, end = setup_host.GROK_BEGIN, setup_host.GROK_END
+        config = setup_host.codex_with("", setup_host.codex_block(bridge, begin, end), begin, end)
+        files = {
+            "~/.grok/config.toml": config,
+            "~/.grok/hooks/memoryking.json": json.dumps(installed["config"], indent=2) + "\n",
+            "~/.grok/rules/memoryking.md": setup_host.grok_rule(),
+        }
+        allowed = [f"mcp__memoryking__{t}" for t in TOOLS]
+        self._scope = scope
+        self.baseline = self.baseline or self._counts(scope)
+        return HostConfig({}, {}, files, allowed, {}, "")
+
     # ------------------------------------------------------------ T5 retrieval
 
     def before_retrieval(self, scope: Scope) -> dict:

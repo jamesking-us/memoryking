@@ -422,6 +422,18 @@ class RunListTests(unittest.TestCase):
         self.assertNotIn("--size 2000 --seed 81 --task t2", "\n".join(lines))
         self.assertNotEqual(tracks[:40], sorted(tracks[:40]))  # shuffled as one list
 
+    def test_an_arm_can_be_skipped_for_a_track(self):
+        skip = "T2@2000,T2f@2000,T3@2000,T4@2000,basic_memory@2000"
+        skip += ",basic_memory@T2,basic_memory@T2f,basic_memory@T3,basic_memory@T4"
+        lines = self.runlist(
+            *["--track", "T1,T2,T2f,T3,T4", "--sizes", "200,2000", "--seeds", "81,82,83"],
+            *["--arms", self.ARMS, "--shuffle", "t12-test", "--skip", skip],
+        )
+        self.assertEqual(len(lines), 648)
+        basic = [line.split()[1:4:2] for line in lines if "--arm basic_memory " in line]
+        self.assertEqual(len(basic), 36)
+        self.assertEqual({tuple(b) for b in basic}, {("T1", "200")})
+
     def test_one_track_gives_the_list_of_stage_t11_unchanged(self):
         lines = self.runlist(
             *["--track", "T1", "--sizes", "2000", "--seeds", "71,72,73"],

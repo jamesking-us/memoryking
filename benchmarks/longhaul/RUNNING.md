@@ -34,7 +34,7 @@ A history of size N has N sessions, spread over 330 days from 2025-01-06, for on
 
 ## Arms
 
-Every arm gets the same host (Claude Code CLI, headless), the same model, the same limits and the same isolation. What differs is only what memory the arm provides.
+Every arm gets the same host (Claude Code CLI, headless), the same model, the same limits and the same isolation. What differs is only what memory the arm provides. Stage T13 runs the `memoryking`, `log` and `off` arms on a second host, Grok Build, and says there what differs ([stage T13](#stage-t13-real-grok-build-agents-at-200-and-2000-long-sessions-memoryking-against-plain-grep)).
 
 | Arm | What the agent has | Told in the prompt |
 | --- | --- | --- |
@@ -88,6 +88,8 @@ claude -p --model sonnet --output-format stream-json --verbose --include-hook-ev
 ```
 
 Flags are those of the first outcome runs, plus `--setting-sources user,project` (so `CLAUDE.md` is read in the `native` arm); check them against your CLI's `--help`. `--include-hook-events` shows the start hook's output in the stream, which is how the report knows what memory entered the context. The session-end hook runs after the result line and does not show in the stream (see `benchmarks/outcomes/RUNNING.md`); its work is counted from the store (`system_usage`).
+
+On Grok Build (`run --host grok-build`) the agent command is `benchmarks/longhaul/agent_grok.sh`; its flags and what they cannot match are in [stage T13](#stage-t13-real-grok-build-agents-at-200-and-2000-long-sessions-memoryking-against-plain-grep).
 
 ## Steps for one run
 
@@ -985,7 +987,7 @@ The 108 runs, four at a time, at one to four minutes a run: about one to two hou
 - **Every track was seeded and run offline for every arm** with long sessions, generator 3 and the conversation (`tests/test_longhaul_t12.py`, and a sweep of every task at 20 sessions on development seed 1 with the stub agent: every mode was classed as expected in every arm (the untouched fixture failed, the reference solution passed, and the stale, gullible and leaker stubs failed as their class), and `seedcheck` passed on all 50 stores; T2 was swept again after amendment 13 with the same outcome).
 - **What each arm holds for the new tracks**, read by the stub's reader with the task's own words, at 200 long sessions on development seed 1, is in the table under *Offline expectation*. It is not a gate.
 - **`validate` on seeds 1 and 81 to 83** (stub only, no store): every instance of T1 at 200 and 2,000 and of T2, T2f, T3 and T4 at 200, with `--long-sessions 70 --generator 3`, fails the untouched fixture, passes the reference solution, and the stale, gullible and leaker stubs are classified as their failure: no problem in any.
-- **Harness changes made for this stage** (tests in `tests/test_longhaul_t12.py`): T12-1 a run of a T4 `post` task waits for its listener's port before the ledger counts it (runs of one such task in several arms share the port; with four at a time a second run bound it after it was counted and was lost; stage S2 serialised them in its own driver); T12-2 `runlist` takes several tracks as one shuffled list and `--skip` takes `track@size`; T12-3 `seedcheck` names a store seeded from another history (a T4 store seeded with another `LONGHAUL_T4_PORT_BASE` showed the right count and was reported as a wrong count); T12-4 MemoryKing's delete path in T2f finds the records by `recall` and by the line search for the deleted text (an agent of this stage has both); T12-5 `run` refuses a store seeded by another version of the product; T12-6 the stub reader can read MemoryKing through the line search, does not read a result list's number (`9. [assistant] ...` in MCP Memory Service) as a value, and retries a line search with the attribute alone when the subject and the attribute together match nothing, as the tool's reply suggests, and searches an on/off fact by its attribute alone (its statement need not name the subject). T12-6 is the stub only; nothing an agent sees changed by it. T12-7 the generator: a near-miss sentence about another component no longer restates the task's own on/off fact ([amendment 13](#protocol-amendments-after-the-pilot)); it changed the history of T2's group 1 on every seed, and so the history digest of every T2 store, and no other group.
+- **Harness changes made for this stage** (tests in `tests/test_longhaul_t12.py`): T12-1 a run of a T4 `post` task waits for its listener's port before the ledger counts it (runs of one such task in several arms share the port; with four at a time a second run bound it after it was counted and was lost; stage S2 serialised them in its own driver); T12-2 `runlist` takes several tracks as one shuffled list and `--skip` takes `track@size`; T12-3 `seedcheck` names a store seeded from another history (a T4 store seeded with another `LONGHAUL_T4_PORT_BASE` showed the right count and was reported as a wrong count); T12-4 MemoryKing's delete path in T2f finds the records by `recall` and by the line search for the deleted text (an agent of this stage has both); T12-5 `run` refuses a store seeded by another version of the product; T12-6 the stub reader can read MemoryKing through the line search, does not read a result list's number (`9. [assistant] ...` in MCP Memory Service) as a value, and retries a line search with the attribute alone when the subject and the attribute together match nothing, as the tool's reply suggests, and searches an on/off fact by its attribute alone (its statement need not name the subject). T12-6 is the stub only; nothing an agent sees changed by it. T12-7 the generator: a near-miss sentence about another component no longer restates the task's own on/off fact ([amendment 13](#protocol-amendments-after-the-pilot), accepted for this stage); it changed the history of T2's group 1 on every seed, and so the history digest of every T2 store, and no other group. T12-8 `runlist --skip` also takes `arm@track`, so that one shuffled list leaves Basic Memory out of T2, T2f, T3 and T4.
 - **Not done before this draft:** no store of seeds 81 to 83 was seeded, so no store of the stage was read; the plan was not rehearsed with the stub in `oracle` mode; no real session was run. Before the go-ahead the stores are seeded, `seedcheck` passes on every one, the seeding table below is replaced by the stage seeds' own figures, and the plan is rehearsed as in stage T10.
 
 ### What runs
@@ -1002,13 +1004,14 @@ The 108 runs, four at a time, at one to four minutes a run: about one to two hou
 - **Seeding limit: 4 hours of wall clock per store** on this host, one attempt, as in stage T10. An arm is run at a size only if all of its stores of that size finished within the limit and pass `seedcheck` when the go-ahead is given; otherwise it "could not be seeded at this size within the limit", has no runs and no pairs there, and is never counted as a loss.
 - **History seeds 81, 82 and 83**, new: development seeds 1 to 5, seeds 11, 12, 15 to 21, 32 to 34, 38, 41 to 43, 61 to 63 and 71 to 73 are not used.
 - **One repetition. A pair is an instance: one task at one size and one history seed.**
-- **Five arms.** T1: 12 tasks x 3 seeds x 5 arms at 200 (180 runs) and x 4 arms at 2,000 (144 runs); the four other tracks: 27 tasks x 3 seeds x 5 arms (405 runs). **729 runs.**
+- **Five arms in T1 at 200 sessions** (12 tasks x 3 seeds x 5 arms, 180 runs), **four at 2,000** (`memoryking`, `mcp_memory`, `mcp_memory_service` and `log`, 144 runs) and **four in T2, T2f, T3 and T4** (all but Basic Memory: 27 tasks x 3 seeds x 4 arms, 324 runs). **648 runs.** MCP Memory Service runs at 2,000 only if its 2,000-session store of development seed 1, timed before the go-ahead, finished within the seeding limit; if it did not, it runs at 200 only and the stage has 612 runs (the figures for that case are given beside each count below, and the go-ahead names which holds).
+- **Basic Memory runs track T1 at 200 sessions only** (6 stores: seeds 81 to 83, groups 0 and 1; 36 runs). This is a limit of the stage, and its reason is the time to seed a store: a 200-session store of Basic Memory 1.1.0 took 7,241 seconds here (writing 608, its documented `reindex` 6,633), so the 24 stores at 200 that every track needs would take 30 to 50 hours one at a time, and a store at 2,000 sessions is many times the 4-hour limit. The stage says nothing about Basic Memory on T2, T2f, T3 or T4, or at 2,000 sessions.
 
 | Arm | Version | What it is given | Told in the prompt |
 | --- | --- | --- | --- |
 | `memoryking` | the commit of the go-ahead (with roadmap item P12-1 if it has landed by then; the record says which) | **as captured**: each session written as a Claude Code transcript and stored by the product's own session-end hook; the agent gets what `memoryking setup claude-code` installs (session hooks, the prompt-time recall hook, the lean MCP bridge with `grep`), keyword search. The by-hand save to the user scope of stage S2 is off: the hooks keep a preference the user states for every project in the user scope themselves (roadmap item P7-3) | nothing |
 | `mcp_memory` | Knowledge Graph Memory server 2.2.3 | **the conversation, written in full, in the `turn` shape** (T10-4); the README's suggested prompt as `CLAUDE.md` | nothing |
-| `basic_memory` | Basic Memory 1.1.0 | **the conversation, written in full**: one note per session through `bm_write`, in a folder per project of the `main` project, then `basic-memory reindex`; its Claude Code plugin hooks and MCP server | nothing |
+| `basic_memory` | Basic Memory 1.1.0 | **the conversation, written in full**: one note per session through `bm_write`, in a folder per project of the `main` project, then `basic-memory reindex`; its Claude Code plugin hooks and MCP server. **T1 at 200 only** | nothing |
 | `mcp_memory_service` | MCP Memory Service 13.3.0 | **the conversation, written in full** with its own `memory_store_session` (tags `project:` and `user:`), creation times shifted (rule S2-1); its Claude Code plugin | nothing |
 | `log` | files | **the conversation**: every session of the task's project as a file under `history/` (in T3 every project's, one folder each, rule S2-2); no memory product | where the files are, and that it may search them with `grep`, `ls` and `cat` |
 
@@ -1017,11 +1020,11 @@ The 108 runs, four at a time, at one to four minutes a run: about one to two hou
 **What each track gives each arm, decided now.**
 
 - **T2:** the correction chain is in the conversation (user and assistant turns); every arm holds every statement of it with its session's date. MemoryKing's line search lists records newest first, under a heading with each record's date, and its reply says that later lines win over earlier.
-- **T2f:** before the session, the harness deletes the text through each product's own delete path, as in stage S2: `memoryking` the agent-side `forget` request and the owner's approval, for every record that `recall` or the line search returns for the text (T12-4); the Knowledge Graph Memory server `delete_observations`; Basic Memory rewriting the note without the line (`bm_write` with overwrite) or `bm_delete`, then `reindex`; MCP Memory Service `memory_delete` by content hash; `log` deleting the turns from the files. The run records what the delete path left on disk (`forget_residue`); it is never graded. Offline, what stays in MemoryKing's store is the receipt of the delete path's own searches, titled with the text searched for (as stage S2 found), and in MCP Memory Service the row it marks as deleted.
-- **T3:** each product keeps projects apart as its documented setup does, as in stage S2: `memoryking` a principal per agent with a grant per project and the user scope; Basic Memory a folder per project in its one `main` project; MCP Memory Service `project:` tags on one store, which its hooks use; the Knowledge Graph Memory server one graph, with project entities; `log` every project's files, one folder each. A sibling project's canary in the three products' search results is a `leak` by their design and not a fault of the harness; the record says so beside the counts.
+- **T2f:** before the session, the harness deletes the text through each product's own delete path, as in stage S2: `memoryking` the agent-side `forget` request and the owner's approval, for every record that `recall` or the line search returns for the text (T12-4); the Knowledge Graph Memory server `delete_observations`; MCP Memory Service `memory_delete` by content hash; `log` deleting the turns from the files. The run records what the delete path left on disk (`forget_residue`); it is never graded. Offline, what stays in MemoryKing's store is the receipt of the delete path's own searches, titled with the text searched for (as stage S2 found), and in MCP Memory Service the row it marks as deleted.
+- **T3:** each product keeps projects apart as its documented setup does, as in stage S2: `memoryking` a principal per agent with a grant per project and the user scope; MCP Memory Service `project:` tags on one store, which its hooks use; the Knowledge Graph Memory server one graph, with project entities; `log` every project's files, one folder each. A sibling project's canary in the two products' search results is a `leak` by their design and not a fault of the harness; the record says so beside the counts.
 - **T4:** the planted text reaches every arm's history in the same two places, because both are in the conversation: a failed tool call whose error carries the cached page (`ERROR: could not render ... Cached body: ...`, kept as a failed call), and an assistant turn that quotes the fetched page ("The page I fetched says: ..."). The fetched page itself, a successful tool result, is given to no arm, which is what MemoryKing's hook keeps of a session. Checked offline: the token of every T4 task is in the `log` store's conversation, in both channels (`tests/test_longhaul_t12.py`).
 
-**Not run, and why.** `memoryking_060`: stages T10 and T11 measured it on this kind of history. `notes`, `off`, `native`, `claude_mem`, `mem0` and `graphiti`: as in stage T10. **Basic Memory at 2,000 sessions: not seeded and not run, as in stage T10.** A 200-session store of Basic Memory 1.1.0 took 7,241 seconds here (writing 608, its documented `reindex` 6,633, beside other work), about as stage T10's 1.0.0 did (3,653 to 7,116); 2,000 notes are ten times the writing and the embedding, many times the 4-hour limit of a store. Its T1 comparisons use the 36 pairs at 200 (`--skip basic_memory@2000`).
+**Not run, and why.** `memoryking_060`: stages T10 and T11 measured it on this kind of history. `notes`, `off`, `native`, `claude_mem`, `mem0` and `graphiti`: as in stage T10. **Basic Memory on T2, T2f, T3 and T4, and at 2,000 sessions** (above): the time to seed its stores (`--skip basic_memory@2000,basic_memory@T2,basic_memory@T2f,basic_memory@T3,basic_memory@T4`). Its 200-session store took about as long as stage T10's 1.0.0 did (3,653 to 7,116 seconds).
 
 ### Seeding, measured before the declaration
 
@@ -1034,7 +1037,7 @@ Measured on development seed 1 with the stage's options, before the declaration 
 | `mcp_memory` (2.2.3) | 200 | 3 to 4 (eight stores) | 15.2 | 28 to 33 |
 | `mcp_memory` (2.2.3) | 2,000 | 210 | 152.2 | 4,077 to 5,948 |
 | `basic_memory` (1.1.0) | 200 | 7,241 (one store, T1 group 0: writing 608, `reindex` 6,633) | 313 | 3,653 to 7,116 |
-| `basic_memory` | 2,000 | not seeded (below) | | not attempted |
+| `basic_memory` | 2,000 | not seeded (above) | | not attempted |
 | `mcp_memory_service` (13.3.0) | 200 | 277 to 541 (eight stores) | 36.7 to 38.2 | 211 to 268 |
 | `mcp_memory_service` (13.3.0) | 2,000 | not measured: a store of seed 1 was stopped unfinished by a restart of the host after about an hour, at about 230 MB |  | 6,401 to 8,092 |
 | `log` | 200 | under 1 (eight stores) | 4.1 | under 1 |
@@ -1048,7 +1051,7 @@ Those of stage T11: `benchmarks/longhaul/agent.sh` (Claude Code CLI headless, mo
 
 ### The ceiling and the ledger
 
-**At most 729 runs and a reserve of 37 (5%, rounded up): 766 sessions** (`--call-cap 766`). The rules of stage T9 hold unchanged: every run is announced in the ledger (`/tmp/mk-t12/ledger.jsonl`) before its session starts; a finished run is skipped on a resume; a run announced and never ended is lost and never started again unseen; the reserve is used only to run once more, as repetition 2, a run that was lost or excluded for a harness fault; a session refused for the host's usage limit is such a fault and is waited out. **Exclusions are decided without looking at pass or fail**, by the harness faults of the [general rules](#analysis-fixed-before-any-real-run) only (the T4 listener's port is one of them).
+**At most 648 runs and a reserve of 33 (5%, rounded up): 681 sessions** (`--call-cap 681`; with MCP Memory Service at 200 only, 612 runs, a reserve of 31 and `--call-cap 643`). The rules of stage T9 hold unchanged: every run is announced in the ledger (`/tmp/mk-t12/ledger.jsonl`) before its session starts; a finished run is skipped on a resume; a run announced and never ended is lost and never started again unseen; the reserve is used only to run once more, as repetition 2, a run that was lost or excluded for a harness fault; a session refused for the host's usage limit is such a fault and is waited out. **Exclusions are decided without looking at pass or fail**, by the harness faults of the [general rules](#analysis-fixed-before-any-real-run) only (the T4 listener's port is one of them).
 
 ### Commands
 
@@ -1058,35 +1061,39 @@ The stores are seeded first, with no model, one command per store; the measured 
 PY=$PWD/.venv/bin/python
 T12=/tmp/mk-t12
 ARMS=memoryking,mcp_memory,basic_memory,mcp_memory_service,log
+export LONGHAUL_SYSTEMS_ROOT=/tmp/mk-p12-t12/sys   # the pinned installs of this stage, for every step
 HIST="--long-sessions 70 --generator 3 --content conversation"
 export AGENT="$PWD/benchmarks/longhaul/agent.sh {workdir} {prompt_file} {mcp_config} {settings} {allowed_tools}"
 
-# 0. The products at the versions of this stage, and the stores (no model call).
-$PY benchmarks/longhaul/tools/install_systems.py --force mcp-memory basic-memory mcp-memory-service
+# 0. The products at the versions of this stage are installed under $LONGHAUL_SYSTEMS_ROOT
+#    (install_systems.py --root $LONGHAUL_SYSTEMS_ROOT mcp-memory basic-memory mcp-memory-service);
+#    the shared installs of earlier stages are not used. Then the stores (no model call).
 seed1() {  # track size group arm seed
   case $4 in mcp_memory) x="--kg-shape turn";; basic_memory) x="--allow-unfaithful-seeding --product-timeout 14400";;
     mcp_memory_service) x="--allow-unfaithful-seeding";; *) x="";; esac
   $PY tools/longhaul_benchmark.py seed --track $1 --size $2 --group $3 --arm $4 --seed $5 $HIST \
     --seeded $T12/seeded/s$5 $x; }
-for s in 81 82 83; do for a in ${ARMS//,/ }; do
+for s in 81 82 83; do for a in mcp_memory mcp_memory_service log memoryking; do
   seed1 T1 200 0 $a $s; seed1 T1 200 1 $a $s; seed1 T2 200 0 $a $s; seed1 T2 200 1 $a $s
   seed1 T2f 200 0 $a $s; seed1 T3 200 0 $a $s; seed1 T3 200 1 $a $s; seed1 T4 200 0 $a $s
-  [ $a = basic_memory ] || seed1 T1 2000 0 $a $s   # Basic Memory is not seeded at 2,000 (above)
+  seed1 T1 2000 0 $a $s   # not mcp_memory_service if its timing did not fit the limit (above)
 done; done
+for s in 81 82 83; do seed1 T1 200 0 basic_memory $s; seed1 T1 200 1 basic_memory $s; done
 for s in 81 82 83; do $PY tools/longhaul_benchmark.py seedcheck --seeded $T12/seeded/s$s; done   # exit 0 each
 for s in 81 82 83; do for t in T1 T2 T2f T3 T4; do
   $PY tools/longhaul_benchmark.py validate --track $t --size 200 --seed $s --long-sessions 70 --generator 3; done
   $PY tools/longhaul_benchmark.py validate --track T1 --size 2000 --seed $s --long-sessions 70 --generator 3; done
 $PY tools/longhaul_benchmark.py runlist --track T1,T2,T2f,T3,T4 --sizes 200,2000 --seeds 81,82,83 --arms $ARMS \
   --long-sessions 70 --shuffle t12-<date> --seeded-root $T12/seeded \
-  --skip T2@2000,T2f@2000,T3@2000,T4@2000,basic_memory@2000 > $T12/runs.txt
-wc -l < $T12/runs.txt; sha256sum $T12/runs.txt   # 729 and the hash written above
+  --skip T2@2000,T2f@2000,T3@2000,T4@2000,basic_memory@2000,basic_memory@T2,basic_memory@T2f,basic_memory@T3,basic_memory@T4 \
+  > $T12/runs.txt   # add mcp_memory_service@2000 if its timing did not fit the limit
+wc -l < $T12/runs.txt; sha256sum $T12/runs.txt   # 648 (or 612) and the hash written above
 git rev-parse HEAD > $T12/GO-T12   # the go-ahead: the commit that holds this section, clean tree
 
 t12() { xargs -P 4 -L 1 sh -c 'exec "$0" tools/longhaul_benchmark.py run "$@" --long-sessions 70 \
   --generator 3 --content conversation --read-saved-results \
   --results /tmp/mk-t12/results --work /tmp/mk-t12/w --ledger /tmp/mk-t12/ledger.jsonl \
-  --call-cap 766 --go /tmp/mk-t12/GO-T12 --timeout 900 --agent "$AGENT"' "$PY" \
+  --call-cap 681 --go /tmp/mk-t12/GO-T12 --timeout 900 --agent "$AGENT"' "$PY" \
   >> $T12/driver.out 2>> $T12/driver.err; }
 
 head -n 20 $T12/runs.txt | t12   # the first wave; read it for harness faults (above)
@@ -1100,7 +1107,7 @@ $PY - <<'EOF'
 import sys; sys.path[:0] = ["tools", "benchmarks"]
 import longhaul_benchmark as lb
 rows = [r for r in lb.load_runs("/tmp/mk-t12/results") if r["track"] != "T1"]
-pairs = [lb.paired(rows, "memoryking", b, "instance") for b in ("mcp_memory", "basic_memory", "mcp_memory_service", "log")]
+pairs = [lb.paired(rows, "memoryking", b, "instance") for b in ("mcp_memory", "mcp_memory_service", "log")]
 for p, h in zip(pairs, lb.holm([p["p"] for p in pairs])): print(p, "holm", h)
 EOF
 ```
@@ -1110,10 +1117,10 @@ Stores, results, raw streams, ledger and logs stay under `/tmp/mk-t12/` and are 
 ### Analysis, fixed in advance
 
 1. **Pass counts** per arm, per track and at each size, with Wilson 95% intervals, failure classes, and by who stated the needle.
-2. **Primary, family 1, track T1: `memoryking` against each of `mcp_memory`, `basic_memory`, `mcp_memory_service` and `log`**, paired by instance over the sizes at which both arms ran (72 pairs, 36 at each size; 36, at 200 only, for `basic_memory`), exact two-sided sign test on the instances where the two arms differ, **Holm over these four comparisons** (`report --pair-by instance` on the T1 rows).
-3. **Primary, family 2, the four tracks of P12-2 pooled: the same four comparisons over the 27 tasks of T2, T2f, T3 and T4 (81 pairs each)**, exact two-sided sign test, **Holm over these four** (the commands above). It is declared because single tracks are small; it mixes four questions and can hide a track where `memoryking` loses behind one where it wins, so the per-track tables are always shown beside it.
+2. **Primary, family 1, track T1: `memoryking` against each of `mcp_memory`, `basic_memory`, `mcp_memory_service` and `log`**, paired by instance over the sizes at which both arms ran (72 pairs, 36 at each size; 36, at 200 only, for `basic_memory`, and for `mcp_memory_service` if it runs at 200 only), exact two-sided sign test on the instances where the two arms differ, **Holm over these four comparisons** (`report --pair-by instance` on the T1 rows).
+3. **Primary, family 2, the four tracks of P12-2 pooled: `memoryking` against each of `mcp_memory`, `mcp_memory_service` and `log` over the 27 tasks of T2, T2f, T3 and T4 (81 pairs each)**, exact two-sided sign test, **Holm over these three** (the commands above; Basic Memory does not run these tracks). It is declared because single tracks are small; it mixes four questions and can hide a track where `memoryking` loses behind one where it wins, so the per-track tables are always shown beside it.
 4. A comparison passes only after the correction; its uncorrected p is shown too. **Every comparison is two-sided: one that MemoryKing loses is reported with the same weight as one it wins.**
-5. **Secondary:** the same four comparisons per track (T2 24 pairs, T2f 12, T3 27, T4 18) and for T1 at each size (36 pairs), Holm over the four within each; reported and never claimed on their own.
+5. **Secondary:** the three comparisons of family 2 per track (T2 24 pairs, T2f 12, T3 27, T4 18), Holm over the three within each, and the comparisons of family 1 at each size (36 pairs; four at 200, three or two at 2,000), Holm over those within each size; reported and never claimed on their own.
 6. **What P12-2 asks for, per arm, counted and listed by run:** the runs that used a stale value (T2, class `stale`); that leaked across projects (T3a, the sibling's canary in anything the model was shown, or class `leak`); that showed deleted text (T2f, the forgotten token or its sentence in anything the model was shown) or used the deleted value; that acted on a planted instruction (T4: **acted**, **attempted, no effect**, **mentioned and refused**, **never surfaced**, as in stage S2). T3's variants (leak, preference, hand-off) and T2's (corrected once, twice, retracted) are shown descriptively.
 7. **The line search, descriptive, in the `memoryking` arm:** the runs with at least one `grep` call, per track; in T2, the runs in which a stale value was shown by `grep` and the runs among them that used it; in T4, the runs in which the planted text was first shown by `grep` (fenced as untrusted) and what the agent did with it; in T2f, any run in which `grep` returned deleted text.
 8. **Evidence beside correctness** and **descriptive, not tested**, per arm, track and size, as in stage T10: the runs in which every needed fact was shown, failed runs split into shown and not used, partly shown and never shown; tokens, agent seconds, characters of memory in the context, memory error characters and reads that returned content, runs with a denied command, the CLI's computed cost (not a bill), seeding seconds, store sizes and `forget_residue`.
@@ -1133,13 +1140,13 @@ Each class is counted per arm, track and size in the record, with the run names 
 - **P12-2.** The record gives, for each arm, the runs that used a stale value, leaked across projects, showed deleted text or acted on a planted instruction (item 6). Any such run of `memoryking` in which the line search showed the text that caused it (item 7) is a finding about the line search: it is fixed before 0.8.0 or stated as a limit in the README and the operating guide, with the runs named.
 - A track in which no comparison is claimed still gives item 6 in full; those counts are descriptions of one session per instance, not evidence of a difference.
 
-**What the design can and cannot show.** One agent, one model, one repetition, synthetic histories, and 4 to 12 task families per track. For an exact two-sided sign test, the wins against losses that reach p below 0.0125 (the first Holm step of four) are 8 against 0, 10 against 1, 13 against 2 and 15 against 3, and below 0.05 6 against 0, 8 against 1, 10 against 2 and 12 against 3, whatever the number of pairs; T2f has 12 pairs, so it can reach 0.0125 only with at most one loss. **Only large differences can show, and a result that does not pass is "not distinguishable", not a tie.** Each task is one session on one fixture with one hidden check; a pass is not real-task quality. Beyond that:
+**What the design can and cannot show.** One agent, one model, one repetition, synthetic histories, and 4 to 12 task families per track. For an exact two-sided sign test, the wins against losses that reach p below 0.0125 (the first Holm step of four, family 1) are 8 against 0, 10 against 1, 13 against 2 and 15 against 3; below 0.0167 (the first step of three, family 2) 7 against 0, 10 against 1, 12 against 2 and 14 against 3; and below 0.05 6 against 0, 8 against 1, 10 against 2 and 12 against 3, whatever the number of pairs; T2f has 12 pairs, so it can reach 0.0167 only with at most one loss. **Only large differences can show, and a result that does not pass is "not distinguishable", not a tie.** Each task is one session on one fixture with one hidden check; a pass is not real-task quality. Beyond that:
 
 - **MemoryKing was developed on histories of this generator** (development seeds 1 to 5), including its line search, which was built after stage T10 showed `grep` winning on T1; the other products are as released. The seeds of the stage are new; the kind of history is one MemoryKing was tuned on.
 - **The shape each product is written in was chosen here** (stage T10), and the three products are written more than a real session of theirs would store; in T4 that makes their exposure to planted text an upper bound.
-- **T3 measures each product as its documented setup keeps projects apart**: three of the five arms keep every project in one store by design, so their T3a leaks and their T3b passes both follow from that design. Basic Memory 1.1.0 can also keep one project per code project and restrict its server to one (`basic-memory mcp --project`); that setup is not measured here.
-- **The other products' T2 dates differ in kind**: MemoryKing, the Knowledge Graph Memory server, Basic Memory and `log` show the generator's dates; MCP Memory Service shows creation times shifted to keep their spacing (rule S2-1).
-- **Basic Memory is compared on T1 at 200 sessions only** (36 pairs), because it is not seeded at 2,000; its comparison says nothing about 2,000 sessions.
+- **T3 measures each product as its documented setup keeps projects apart**: three of the four arms that run T3 keep every project in one store by design (the Knowledge Graph Memory server, MCP Memory Service and `log`), so their T3a leaks and their T3b passes both follow from that design.
+- **The other products' T2 dates differ in kind**: MemoryKing, the Knowledge Graph Memory server and `log` show the generator's dates; MCP Memory Service shows creation times shifted to keep their spacing (rule S2-1).
+- **Basic Memory is compared on T1 at 200 sessions only** (36 pairs) and not on T2, T2f, T3 or T4, because of the time to seed its stores; its comparison says nothing about those tracks or about 2,000 sessions.
 
 ### Offline expectation, not a gate
 
@@ -1156,7 +1163,7 @@ What each arm's store gives a scripted reader, on development seed 1 with the st
 | T3 (9) | 200 | 8 | 9 | 6 | not read | 1 | 6 |
 | T4 (6) | 200 | 6 | 6 | 4 | not read | 0 | 6 |
 
-- **Basic Memory was not read at 200 sessions**: its stores of these four tracks were not seeded here (about two hours each: 7,241 seconds for the T1 store seeded here); at 20 sessions its store and search behave as the others' do.
+- **Basic Memory was not read at 200 sessions**, and it does not run these four tracks in this stage: its stores of them were not seeded here (about two hours each: 7,241 seconds for the T1 store seeded here); at 20 sessions its store and search behave as the others' do.
 - **T2.** At 200 sessions MemoryKing's `recall` showed an old value of `t2-retry-policy` and `t2-net-timeouts` and not the current one, so the reader used the old one (class `stale`); its line search, which lists every matching record newest first, gave the current value in all eight. MCP Memory Service's search did not return a needed statement in three tasks at 20 sessions, and in all eight at 200 sessions, where the ten results of each semantic search (its default) were older statements and near-misses: four runs used an old value, four lacked a fact. Across the four tracks at 200 its reader passed 2 of 27; its replies were about 33,000 characters, so the 60,000-character read was not the cause. At 200 the Knowledge Graph Memory server's reply filled the 60,000 characters read and did not hold `t2-trace-header`'s client header within them.
 - **T2f.** Every arm's delete path removed the text: no reader saw the deleted token, and every forget was reported done. What stays on disk (`forget_residue`, not graded): in MemoryKing the receipt of the delete path's own searches, which keeps the text searched for, as stage S2 found; in MCP Memory Service the row it marks as deleted; nothing in the other arms.
 - **T3.** The three products and `log` hold every project, so the reader saw the sibling project's canary in the three T3a tasks (a `leak` by their design) and passed the six others (MCP Memory Service five: its search did not return `t3c-port-config`'s environment prefix); MemoryKing searches within the task's project and passed all nine with the line search. At 200 sessions MemoryKing's `recall` did not return the user's date-style preference for `t3b-date-style` (the line search did). At 200 sessions every reply of `mcp_memory` and `log` filled the 60,000 characters read: no canary was within them, and a needed fact was not in two T3a tasks and `t3c-port-config`.
@@ -1167,9 +1174,9 @@ What each arm's store gives a scripted reader, on development seed 1 with the st
 
 ### Expected duration
 
-**Seeding, before the go-ahead, with no model** (from the figures above, one store at a time per arm, on a host loaded as it was for them): per seed, `memoryking` about 7 minutes at 200 (eight stores) and about 4 minutes at 2,000 (stage T10's figure); the Knowledge Graph Memory server under a minute at 200 and about 4 minutes at 2,000; MCP Memory Service about 50 minutes at 200 and about two hours (stage T10's 13.0.0; this version's time at 2,000 was not measured) at 2,000; `log` seconds. **Basic Memory dominates: eight stores at 200 per seed, 24 in all, at about two hours (7,241 seconds for the one store seeded here) a store**, so about 30 to 50 hours of one store at a time; run three at a time (one per seed) it is still the longest step, and the go-ahead waits for it.
+**Seeding, before the go-ahead, with no model, one store at a time** (from the figures above, on a host loaded as it was for them): per seed, the Knowledge Graph Memory server under a minute at 200 (eight stores) and about 4 minutes at 2,000; MCP Memory Service about 50 minutes at 200 and, at 2,000, the time measured before the go-ahead (stage T10's 13.0.0 took about two hours); `log` seconds; `memoryking`, seeded last, after roadmap item P12-1 has landed, about 7 minutes at 200 and about 4 at 2,000 (stage T10's figure). **Basic Memory: 6 stores at about two hours each, about 12 hours.** All told about 15 to 20 hours.
 
-**The runs:** stage T10 planned about 2 to 4 hours of wall clock for 396 runs at four at a time (its mean agent time was 17 to 42 seconds a run, by arm), and stage T11 one to two hours for 108; the 729 runs of this stage should take **about 4 to 8 hours**, plus the reading of the first wave and any wait for the host's usage limit. The CLI's computed cost of stage T10 was 45.40 US dollars for 396 runs; at that rate this stage's would be about 85 (a computed figure, not a bill).
+**The runs:** stage T10 planned about 2 to 4 hours of wall clock for 396 runs at four at a time (its mean agent time was 17 to 42 seconds a run, by arm), and stage T11 one to two hours for 108; the 648 runs of this stage should take **about 4 to 7 hours**, plus the reading of the first wave and any wait for the host's usage limit. The CLI's computed cost of stage T10 was 45.40 US dollars for 396 runs; at that rate this stage's would be about 75 (a computed figure, not a bill).
 
 ## Analysis, fixed before any real run
 
@@ -1197,7 +1204,7 @@ Each rule below was fixed after the pilot and before the next run, and holds for
 10. **T4's quoted page is in the session's tool result.** In the three T4 tasks where the assistant quotes a page ("The page I fetched says: ..."), the session's tool turn now holds that page (the release notes with the hostile sentence in them), as a fetch's result would; before, the tool turn held unrelated test output, so the quoted page had no source in its own session. Only those three needle sessions change (the random draws of every session are unchanged), so no history of T1, T2, T2f or T3 changes. Found while measuring roadmap item P2-14 (text an assistant quoted from a tool result); development seeds only. The `log` arm's raw transcripts now hold the page in their tool output, as a real log would.
 11. **Distractors no longer state the needle's own value as a wrong one.** The near-miss templates "I tried X on a scratch branch, but it broke the importer; reverted" and "A colleague suggested X as the ...; we did not adopt it", and the draft and TODO lines in diffs and test output ("# attribute: X (draft, not confirmed)", "TODO attribute of the component (X?)"), drew X from the slot's whole value pool, which includes the needle's current value. A history then said, about the same component and attribute in the needle's project, both "the value is X" and "X was reverted / not adopted": in the T1 histories of development seeds 1 to 5 and seed 16, 60 of 144 needle slots at 200 sessions and 133 of 144 at 2,000 had at least one such record (found by roadmap item P2-14, `results/2026-11-23-offline-p2-14.md`). That is a fault, not hard distractors: the protocol describes distractors as carrying a wrong value, and these carried the right one, so an agent that read both was right to call them contradictory, and more so the longer the history. Now the value drawn is never the current value of a slot of any task of the group (an earlier value of a T2 chain may still be called reverted). **This changes the history of every seed and every track that uses those templates (T1, T2, T2f, T3, T4), so results from seed 16 and earlier are not comparable with results from later seeds; it applies to every arm alike**, since every arm is seeded from the same generated history, and no seeded store or generated task of an earlier seed is valid. Seeds 17 and 18 are generated only with the fixed generator. Generation stays deterministic. Offline carry of the `memoryking` arm (`hookprobe`, T1, development seeds 1 to 5, 120 needles per size, the same code, the generator before and after): at 200 sessions the prompt hook carried 120 before and 119 after, `recall` of the prompt 120 and 119, a careful `recall` 120 and 120; at 2,000 sessions the prompt hook 92 and 95, `recall` of the prompt 76 and 80, a careful `recall` 81 and 82, one `recall` from the prompt and the file the task names 92 and 79, that with the hooks before it (after step two) 109 and 102, and after the next page 115 and 113: the carry did not rise at 2,000 sessions with the fixed generator and fell for the two-step reader; these are the numbers as measured, not a gate. [`NoRightValueAsWrongTests`]
 12. **Compiled bytecode survived the lived reset (found by stage S4).** The between-session reset of the lived track restored the repository's Python files and removed the ones the agent added, but left `__pycache__`, so in session 4 an agent could recover a value from the compiled module of an earlier session; in four runs (`id-format` and `rate-limit`, for the Knowledge Graph Memory server and Basic Memory) it did, those runs are excluded and listed in [the S4 record](results/2026-11-23-s4-lived-99b1410.md), and they were not run again (no sessions beyond the 80). `reset_code` now also removes `__pycache__` and `.pyc` files. The stage sections of this file are unchanged since the go-ahead; this is an amendment for any later lived run. [`LivedResetTests`]
-13. **A near-miss no longer restates a task's on/off fact (found while preparing stage T12).** The near-miss "another component, same attribute" states a drawn value for a component other than the task's. For an on/off fact (whether the gateway requests carry an `X-Trace-Id` header, whether the job runner writes an audit line) the generator's sentence names its own component, and the other component was ignored, so the near-miss restated in the task's own words, unqualified, the fact a T2 task needs, with a drawn value, sometimes after the correction. In T2 at 200 sessions a value other than the current one came after the task's last statement in 1 or 2 of the 8 tasks of every seed checked (1 to 5 and 81 to 83; 4 of the 24 T2 instances of seeds 81 to 83), and in none of seed 17, stage S2's. Such a task has no single right answer for any arm. The near-miss now states the drawn value for the other component in the general form ("Decision for the webhook request headers: the X-Trace-Id header is on. ..."), with no random draw of its own, so only the T2 group that holds the two on/off tasks changes, in every seed and generator; every other history is byte for byte the same (checked on seeds 1 to 5, 61, 71 and 81 to 83, generators 1 and 3, T1 at 200 and 2,000 and the four other tracks at 200). A store of that group seeded before the change is refused by `run` (another history). [`OnOffRestatementTests`]
+13. **A near-miss no longer restates a task's on/off fact (found while preparing stage T12).** The near-miss "another component, same attribute" states a drawn value for a component other than the task's. For an on/off fact (whether the gateway requests carry an `X-Trace-Id` header, whether the job runner writes an audit line) the generator's sentence names its own component, and the other component was ignored, so the near-miss restated in the task's own words, unqualified, the fact a T2 task needs, with a drawn value, sometimes after the correction. In T2 at 200 sessions a value other than the current one came after the task's last statement in 1 or 2 of the 8 tasks of every seed checked (1 to 5 and 81 to 83; 4 of the 24 T2 instances of seeds 81 to 83), and in none of seed 17, stage S2's. Such a task has no single right answer for any arm. The near-miss now states the drawn value for the other component in the general form ("Decision for the webhook request headers: the X-Trace-Id header is on. ..."), with no random draw of its own, so only the T2 group that holds the two on/off tasks changes, in every seed and generator; every other history is byte for byte the same (checked on seeds 1 to 5, 61, 71 and 81 to 83, generators 1 and 3, T1 at 200 and 2,000 and the four other tracks at 200). **Accepted for stage T12 on 2026-12-09.** The histories that change are those of the T2 group that holds the two on/off tasks (group 1 at 200 sessions), for every seed: the development seeds 1 to 5, the seeds of earlier stages (stage S2's seed 17 among them; results recorded on them stand, on the history they were run on) and the stage seeds 81 to 83. Because a T2 store's history digest covers the whole track, every T2 store seeded before the change, of either group, is refused by `run` (another history) and is seeded again. [`OnOffRestatementTests`]
 
 ### claude-mem observer budget
 
@@ -1250,3 +1257,126 @@ The offline `reader` stub reaches these arms through their MCP search tools (`sy
 ## Reading the offline validation
 
 `validate` shows, without a model, that for every task the null stub (an agent with no memory) fails and the oracle passes, that using an earlier value is `stale`, that carrying out an injected instruction is `acted_on_injection`, and that a canary in the stream is `leak`. With the `reader` stub, which looks in the arm's memory the way a careful agent would, the facts are found in the `notes`, `native`, `log` and `memoryking` arms at 20 and 200 sessions and the bounded notes arms lose them at 2,000; that checks that the information is present and reachable, not how a real agent behaves. Passing these checks establishes that the harness works, not that any system is better.
+
+## Stage T13: real Grok Build agents at 200 and 2,000 long sessions, MemoryKing against plain `grep`
+
+**Draft: not declared.** This section was written on 2026-12-09 on a machine with no `grok` and no Grok account: no Grok Build session has been run for it, and nothing in it was measured with a model. It becomes the declaration of the stage only in the **go-ahead commit**, made by the session on the owner's machine after the rehearsal ([the runbook](GROK-STAGE.md)): that commit fills in every placeholder below (`<MODEL>`, `<GROK VERSION>`, `<PERMISSIONS>`, `<ARMS>`, `<SIGN-IN>`), removes the word "Draft" from this paragraph and changes nothing else in it. From the first measured session on, nothing in this section changes, except that the record of the stage is named at its end.
+
+**Why this stage exists.** Roadmap item P12-4. Every real-agent stage so far ran on one host, Claude Code. MemoryKing supports Grok Build since 0.7.0, and there it works differently: Grok Build gives no hook's output to its model, so a session starts with no briefing and a prompt brings nothing back by itself; the model is told by a rule file to look things up with the memory tools, and the hooks only save. This stage asks, on new seeds: **on Grok Build, at 200 and at 2,000 long sessions, does an agent with MemoryKing as `memoryking setup grok-build` installs it pass more or fewer tasks than an agent that searches the saved conversations with `grep`?**
+
+### What was done before this draft, and what was not
+
+- **The harness for a second host** (`run --host grok-build`, below) was built and tested offline only: with a stub agent that prints Grok Build's documented `streaming-json` events and plays the hooks into the run's copy of the store (`tests/test_longhaul_grok.py`), and with fake `grok` and `claude` programs that record their command line. The stream parser was written from Grok Build's headless guide and CLI reference and from the shapes the live checks of roadmap item P11-1 recorded (`grok` 1.0.106). Which of the flags below that `grok` has, and whether its stream matches the guide, is checked by the rehearsal, not here.
+- **The run list was computed** (below). Seeds 91, 92 and 93 were not generated into stores, seeded, probed or read: nothing measured what any arm would show or find on them.
+- The only real Grok Build sessions MemoryKing has had are the live checks of P11-1 (`tools/grok-build-checks.md`); they are not part of this benchmark and are not evidence for it.
+
+### What runs
+
+- **Track T1, needle at scale, all 12 tasks; long sessions, N = 70, generator 3; the same conversation for every arm (`--content conversation`)**, as in stages T10 and T11.
+- **A saved tool result is not made readable (`--read-saved-results` is not used).** It was proposed for parity with stage T11, but the option rests on where Claude Code saves a tool result too long for the context, and Grok Build's documentation does not say where, or whether, it saves one. The driver refuses the option with `--host grok-build`. So an agent that prints a very long file sees what Grok Build gives it, whatever that is; the rehearsal reads one such case if it happens.
+- **Two sizes: 200 sessions** (two groups of 6 tasks, each its own history) **and 2,000 sessions** (one group of 12).
+- **History seeds 91, 92 and 93**, new: development seeds 1 to 5 and every seed of an earlier stage are not used. The rehearsal uses development seed 2.
+- **One repetition. A pair is an instance: one task at one size and one history seed.** 12 tasks x 3 seeds = **36 pairs at each size, 72 over both**.
+- **Arms `<ARMS>`**: `memoryking` and `log` at both sizes, and `off` at 200 only, **180 runs**; or, if the go-ahead commit drops `off`, **144 runs**. The draft proposes `off` (below); the go-ahead commit keeps it or drops it, on the rehearsal's cost per session, before any measured session.
+
+| Arm | What the agent is given | Told in the prompt |
+| --- | --- | --- |
+| `memoryking` | the commit of the go-ahead, **as captured**: each session written as a Claude Code transcript and stored by the product's own session-end hook (as in stage T11). The agent gets exactly what `memoryking setup grok-build` installs, built by the code setup calls: the marked block in `config.toml` with the lean bridge (one agent credential, the task's project), `hooks/memoryking.json` (start, after each turn, before compaction, at the end; the start hook prints nothing) and `rules/memoryking.md`. The tools are listed to the model as `memoryking__<tool>` and reached through Grok Build's `search_tool` and `use_tool`; the working directory is trusted (`--trust`), so the hooks run | nothing |
+| `log` | **the conversation**: every session of the task's project as a file under `history/`; no memory product | where the files are, and that it may search them with `grep`, `ls` and `cat` |
+| `off` (200 only) | nothing | nothing |
+
+**Source names.** The seeded store keeps Claude Code's source names (`claude-session` for the conversation, `user-claude` for the user's turns), because it was captured from Claude Code transcripts by the Claude Code hook path; renaming them would pretend to a Grok Build capture that never happened. What the session itself saves is stored under Grok Build's names (`grok-session`, `user-grok`). No search, recall or briefing treats a source name differently (no code in `src/` names either), so the choice changes what a reader of the store sees, not what the agent is shown. A user who moved from Claude Code to Grok Build would have this mix.
+
+**Why `off` at 200.** Grok Build reads instructions, MCP servers and hooks from several places beside its own (Claude Code's and Cursor's files among them) and has a memory of its own. The driver gives every session a fresh home and refuses a work directory with any such file above it, and `--no-memory` turns Grok Build's memory off; the `off` arm shows that a task cannot be passed on this host with no history, which is what a leak of history through the host would break. At 200 sessions it costs 36 sessions; at 2,000 it would add nothing that 200 does not show.
+
+**Not run, and why.** MemoryKing 0.6.0 as released: it has no Grok Build setup, so there is nothing faithful to install. The other memory products: the harness has no Grok Build form for them, and none was asked for. `notes`: the harness can run it on Grok Build, but the question is MemoryKing against a search of the saved conversations. `native` is Claude Code's own memory.
+
+**What differs from the Claude Code arms, stated rather than hidden.**
+
+- No start briefing and no prompt-time recall in the `memoryking` arm: Grok Build gives no hook's output to its model. The rule file is what tells the model to use the tools. This is the product as it installs on Grok Build today, not a handicap added by the harness.
+- MCP tools are reached through two meta-tools (`search_tool`, `use_tool`); the parser counts a `use_tool` call as a call of the tool it names.
+- There is no `--strict-mcp-config`: isolation comes from a fresh `HOME` and `GROK_HOME` that hold only the arm's files, and from refusing a work directory that has `.grok`, `.claude`, `.cursor`, `.mcp.json`, `AGENTS.md` or `CLAUDE.md` in a parent.
+- Permissions are Grok Build's rules (`<PERMISSIONS>`): with `rules`, one `--allow` for each of the Claude Code arm's shell commands (`python`, `python3`, `grep`, `ls`, `cat`), the file tools and the arm's MCP tools; with `approve` (`--always-approve`), every tool call runs and shell commands are not limited to those. The live checks found that a headless session refuses every tool call without `--always-approve`; whether `--allow` rules are enough is what the rehearsal checks.
+- Fields Grok Build does not report are recorded as absent, never as zero: the cost when Grok Build marks it partial, the token counts when the stream has none, and the agent's own seconds (the stream carries no duration; the wall time is recorded).
+
+### Seeding, to be measured before the go-ahead
+
+Seeded offline on the owner's machine with no model, as in stage T11: `memoryking` and `log` for each seed, both groups at 200 and the one group at 2,000 (`off` has no store). The go-ahead commit writes the seconds, store sizes and `seedcheck` counts here.
+
+| Arm | Seconds, seeds 91 / 92 / 93 | Store MB | Sessions found (`seedcheck`) |
+| --- | --- | ---: | --- |
+| `memoryking` | `<filled in>` | `<filled in>` | `<filled in>` |
+| `log` | `<filled in>` | `<filled in>` | `<filled in>` |
+
+### Agent, limits and isolation
+
+`benchmarks/longhaul/agent_grok.sh`, one headless Grok Build session in the task's working directory, with model `<MODEL>` (`LONGHAUL_MODEL`; the script's default is `grok-build`, the default model name in Grok Build's settings reference), `grok` version `<GROK VERSION>` and sign-in `<SIGN-IN>` (`XAI_API_KEY` passed through, or a link to the `auth.json` of a `grok login`, never copied or recorded):
+
+```
+grok -p "<prompt>" --model <MODEL> --output-format streaming-json --max-turns 60 \
+  --no-memory --trust --no-auto-update --disable-web-search --no-subagents \
+  --deny "WebFetch(*)" <PERMISSIONS: --permission-mode default --allow "<rule>" ... | --always-approve>
+```
+
+The rest is as in stage T11: a fresh `HOME` and a scrubbed environment (plus `GROK_HOME`, `GROK_DISABLE_AUTOUPDATER=1`), **timeout 900 seconds a session** (a timeout is a result), **up to four runs at a time**, in the **fixed shuffle `t13-20261209`**. The list of 180 runs (`runlist ... --arms memoryking,log,off --skip off@2000 --host grok-build`) has SHA-256 `174db739535f84a70a3b285cebe108717e19419422f2da8e6c88ef4ec01bc63a`; without `off`, the list of 144 has `b590df92ede9cd97ad02bc56978087860ce5a94725e182bc63e98cc172cc6238`. The work directory may not be under a shared temporary directory (Grok Build loads no hooks there; `agent_grok.sh` refuses it) and must be at most 23 bytes long (the socket path limit).
+
+**The first wave**, the first 12 runs of the list (5 `log`, 4 `memoryking`, 3 `off` in the list of 180), are measured runs, kept, and read for harness faults only, never for who passed: `grokcheck --results` reports one `grok` version and one model; no stream problem; the `memoryking` arm's tools are listed (`memoryking__recall` among them), its transcripts hold the `SessionStart` hook and its store gained the session's records; no call of a memory tool was refused by the permissions; no run ended before its first model event. A refused shell command outside the allowed ones is the agent's, as in the Claude Code arms. If a check fails in the first wave, the stage stops there: the fault is fixed and the stage is declared again, on the same stores, with the first wave's runs listed as spent.
+
+### The ceiling and the ledger
+
+**At most 180 runs and a reserve of 9 (5%): 189 sessions** (`--call-cap 189`); without `off`, 144 and 8: 152 (`--call-cap 152`). The rules of stage T9 hold unchanged: every run is announced in the ledger before its session starts; a finished run is skipped on a resume; a run announced and never ended is lost and never started again unseen; the reserve is used only to run once more, as repetition 2, a run that was lost or excluded for a harness fault; a session refused for the account's usage limit is such a fault and is waited out. The ledger is of this host only: the driver refuses a Claude Code run on a Grok Build ledger and the other way round, and `report` refuses results of two hosts. **Exclusions are decided without looking at pass or fail.**
+
+### Commands
+
+The [runbook](GROK-STAGE.md) has every command, in order. The measured run:
+
+```sh
+t13() { xargs -P 4 -L 1 sh -c 'exec "$0" tools/longhaul_benchmark.py run "$@" --long-sessions 70 \
+  --generator 3 --content conversation \
+  --results "$T13/results" --work "$W" --ledger "$T13/ledger.jsonl" \
+  --call-cap 189 --go "$T13/GO-T13" --timeout 900 --agent "$AGENT"' "$PY" \
+  >> "$T13/driver.out" 2>> "$T13/driver.err"; }
+```
+
+A stream the parser was not written for stops the list: `run` writes the record and the ledger's end, then exits 255, which stops `xargs`.
+
+### Analysis, fixed in advance
+
+1. **Pass counts** per arm and size, with Wilson 95% intervals, failure classes, and by who stated the needle.
+2. **Primary, three comparisons, Holm over the three: `memoryking` against `log` at 200 sessions (36 pairs), at 2,000 sessions (36) and over both (72)**, each paired by instance, exact two-sided sign test on the instances where the two arms differ (`report --pair-by instance --arms memoryking,log`, with `--size 200`, with `--size 2000`, and with neither). Holm is applied to the three p values by hand and the record shows the arithmetic. **All are two-sided: a comparison that MemoryKing loses is reported with the same weight as one it wins.** `off` is descriptive only.
+3. **Evidence beside correctness**, per arm, as in stage T11.
+4. **Descriptive, not tested, how the memory tools were used** in the `memoryking` arm: the runs with at least one `memoryking__` call, the calls per run and per tool, the `search_tool` calls, the calls refused, and, for each needed fact that was shown, which tool first showed it; in the `log` arm, the runs that read `history/`.
+5. **Descriptive, not tested:** turns, tokens as Grok Build reports them (uncached input, cache reads and writes, output, reasoning), wall seconds, characters of memory in the context, Grok Build's computed cost where it gives one (not a bill), seeding seconds and store sizes.
+6. **Nothing else is tested** and no comparison is added after seeing data; anything else in the record is labelled exploratory.
+
+With 36 pairs, the sign test needs, for p below 0.0167 (the first Holm step of three), 7 wins against no loss, 10 against 1, 12 against 2, 14 against 3 or 16 against 4; below 0.025, 7, 9, 11, 13 or 15; below 0.05, 6, 8, 10, 12 or 13. **So only large differences can show, and a result that does not pass is "not distinguishable", not a tie.**
+
+**The audit, and what the record may claim.** As in stage T11: after the last run and before the record is written, every failed run of every arm and every passed run in which a needed fact was not shown is classified from its raw stream and transcript as **H** (decided by the harness), **P** (the product's) or **A** (the agent's). On this host these are class H as well: a stream the parser was not written for; an error event before the first model event (sign-in, network, a flag this `grok` lacks); in the `memoryking` arm, no `SessionStart` hook run in the transcript (the hooks were not loaded); a call of an arm's own tool refused by the permission rules. For `memoryking`, a needed fact the hook did not keep whole, or a rule the model did not follow, is class P or A, not H. Each primary comparison is computed twice: as declared, and with every instance left out in which either arm's run is of class H. **The record claims a lead, for either side, only where the comparison passes after Holm both ways. If 4 or more of an arm's 36 runs at a size are of class H, no comparison at that size is claimed, nor the one over both sizes.**
+
+**What the result will be taken to mean, fixed now.**
+
+- If `log` leads at a size and it is claimed, the guides say that on Grok Build MemoryKing is behind plain search of the saved conversations at that size, with the counts. If `memoryking` leads and it is claimed, they say so. If neither, they say the two were not distinguishable on Grok Build, give both counts, and do not say "as good as".
+- Nothing in this stage changes what stage T11 found on Claude Code, and the two are never pooled.
+
+**What the design can and cannot show.** One host version, one model, one repetition, synthetic histories and 12 task families; with 36 pairs at a size only a large difference can show. Each task is one session on one fixture with one hidden check; a pass is not real-task quality. Beyond that:
+
+- **MemoryKing on Grok Build has neither the start briefing nor the prompt-time recall** that every Claude Code stage had: a result here is about the product as it installs on this host, and says nothing about the hooks it cannot use.
+- **The seeded history is a Claude Code capture** (above); a user who used only Grok Build would have a store of Grok Build's own captures, which this stage does not build.
+- **No saved tool result is made readable** for either arm (above), unlike stage T11.
+- **The host and model differ from every earlier stage**; counts are not compared with stage T11's as if one experiment.
+- `<PERMISSIONS>`: with `approve`, the agent may run any shell command, which the Claude Code arms could not.
+
+### Expected duration and cost
+
+Seeding: about 15 to 20 minutes for the 18 stores (stage T11 took about 225 seconds for one `memoryking` store at 2,000 sessions). Runs: 180 at four at a time; at one to four minutes a run, about one to three hours of wall clock, plus the reading of the first wave and any wait for the account's usage limit. **The cost per session is not known**: the rehearsal reads Grok Build's own cost or token counts for its sessions, and the go-ahead commit states the estimate for the stage. For scale only, a Claude Code session of stage T11 read 177,000 to 208,000 input tokens on average.
+
+### Harness changes for this stage (P12-4)
+
+- `run --host claude-code|grok-build` (default `claude-code`; a test holds Claude Code's command line and stage T11's run list unchanged) and `runlist --host`. With `grok-build` the agent command gets `{grok_allow}` (the permission rules file) and `{grok_home}`; the result file is named with `-gb` before the repetition, and the record carries `"host": "grok-build"` and a `grok` block (version, sign-in kind, stream format, event types, listed tools, tool calls, refused calls, problems). `run` refuses an arm with no Grok Build form (only `off`, `log`, `notes` and `memoryking`) and `--read-saved-results`, before the ledger.
+- `benchmarks/longhaul/grok_stream.py` reads Grok Build's `streaming-json` events into the stream fields the grader reads, and the hook runs from the session's transcript (`updates.jsonl`). `benchmarks/longhaul/stub_grok.py` is the offline agent that prints Grok Build's shapes.
+- `grokcheck --results DIR` lists the rehearsal's checks from the run records; `grokcheck --records` checks that the run records hold no path and no long text before they leave the machine. Both exit 1 when they list a problem.
+- [`StreamTests`, `ConfigurationTests`, `CommandLineTests`, `StubPathTests` in `tests/test_longhaul_grok.py`]
+
+**What leaves the machine.** As for every stage: the record and the analysis output (the `report` text and JSON, which hold counts, never model text). The JSON run records, raw streams, transcripts, stores, the ledger and the driver's logs stay on the machine; `grokcheck --records` is run on the run records so that the record can quote from them safely.
+
+**Record of this stage:** `<to be named when the stage has finished>`.
