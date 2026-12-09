@@ -105,6 +105,11 @@ def candidates_in(text: str, task: gen.Task, slot: gen.SlotState) -> list[tuple[
         return found
     found = []
     for line in re.finditer(r"[^\n]+", text):
+        # A heading or a line that echoes the query (`# Lines: ...`, `# Briefing: ...`, `Found 10
+        # memories ... for query: '...'`) states nothing: it holds the subject and attribute
+        # because the reader asked for them.
+        if re.match(r"\s*#+\s", line.group(0)) or "for query:" in line.group(0):
+            continue
         # A result list's own number (`9. [assistant] ...` in MCP Memory Service) is not a value.
         lead = re.match(r"\s*\d+\.\s+(?=\S)", line.group(0))
         cursor = lead.end() if lead else 0

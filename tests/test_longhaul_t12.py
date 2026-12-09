@@ -383,6 +383,23 @@ class LineSearchTests(unittest.TestCase):
         )
         self.assertEqual([v for _, v in stub_agent.candidates_in(text, task, slot)], ["4"])
 
+    def test_a_line_that_echoes_the_query_is_not_read_as_a_statement(self):
+        task = next(
+            t
+            for g in gen.build("T3", 20, 1, 6, 3).groups
+            for t in g.tasks
+            if t.id == "t3b-date-style"
+        )
+        slot = next(s for s in task.slots if s.name == "thousands")
+        for echo in (
+            "# Lines: `report pages` · `thousands separator`\n",
+            "Found 3 memories (mode: semantic) for query: 'report pages thousands separator'\n",
+        ):
+            with self.subTest(echo=echo):
+                self.assertEqual(stub_agent.candidates_in(echo, task, slot), [])
+        said = "- user: We settled it: report pages, thousands separator: a dot.\n"
+        self.assertEqual([v for _, v in stub_agent.candidates_in(said, task, slot)], ["."])
+
 
 if __name__ == "__main__":
     unittest.main()
