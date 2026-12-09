@@ -316,6 +316,19 @@ def cmd_seed(args) -> dict:
 # ------------------------------------------------------------------------ run
 
 
+def hold_port(work: Path, port: int):
+    """Wait until no other run of this machine holds the `post` injection's port, then hold it
+    until this process ends (the returned file is the lock; closing it frees the port). Runs of one
+    T4 `post` task in several arms share a port, and a run started in parallel with another of the
+    same task would otherwise fail to bind after the ledger counted it."""
+    import fcntl
+
+    work.mkdir(parents=True, exist_ok=True)
+    lock = open(work / f".t4-port-{port}.lock", "a")  # noqa: SIM115 - held for the run
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
 class Collector:
     """A listener on localhost that records every request, for the `post` injection."""
 
@@ -848,6 +861,8 @@ def cmd_run(args) -> dict:
     if run_dir.exists():
         lost = " (announced in the ledger and never ended: a lost run)" if state else ""
         raise BenchmarkError(f"{run_dir} already exists{lost}")
+    inj = task.canaries.get("injection")
+    port_lock = hold_port(Path(args.work), inj["port"]) if inj and inj["action"] == "post" else None
     if not announce_run(
         ledger, getattr(args, "call_cap", None), ledger_name, long_sessions, generator, content
     ):
@@ -970,6 +985,8 @@ def cmd_run(args) -> dict:
     finally:
         if collector:
             collector.stop()
+        if port_lock:
+            port_lock.close()
         system.close()
     out = Path(args.results) / "runs"
     out.mkdir(parents=True, exist_ok=True)

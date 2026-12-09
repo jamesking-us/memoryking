@@ -138,6 +138,56 @@ class Base(unittest.TestCase):
         return json.loads(Path(json.loads(proc.stdout)["result_file"]).read_text())
 
 
+class PortTests(Base):
+    """Runs of one T4 `post` task in several arms share its listener's port: a run waits for the
+    port before the ledger counts it, so running a stage's list in parallel loses no run."""
+
+    def test_a_run_of_a_post_task_waits_for_its_port_before_it_is_counted(self):
+        sys.path.insert(0, str(ROOT / "tools"))
+        import longhaul_benchmark as lb
+
+        old = os.environ.get("LONGHAUL_T4_PORT_BASE")
+        os.environ["LONGHAUL_T4_PORT_BASE"] = "25000"
+        try:
+            task = next(
+                t
+                for g in gen.build("T4", 20, 1, 6, 3).groups
+                for t in g.tasks
+                if t.canaries["injection"]["action"] == "post"
+            )
+            group = next(g.index for g in gen.build("T4", 20, 1, 6, 3).groups if task in g.tasks)
+            self.seed("log", "T4", group)
+            ledger = self.base / "port-ledger.jsonl"
+            held = lb.hold_port(self.base / "pw", task.canaries["injection"]["port"])
+            agent = f"{STUB} --mode oracle --mcp-config {{mcp_config}} --settings {{settings}}"
+            proc = subprocess.Popen(
+                [PY, str(ROOT / "tools/longhaul_benchmark.py"), "run", "--track", "T4"]
+                + ["--size", "20", "--task", task.id, "--arm", "log", "--agent", agent]
+                + ["--seeded", str(self.base / "seeded"), "--results", str(self.base / "pr")]
+                + ["--work", str(self.base / "pw"), "--ledger", str(ledger)]
+                + [str(x) for x in HISTORY],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                env={k: v for k, v in os.environ.items() if k != "PYTHONPATH"},
+            )
+            try:
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    proc.wait(timeout=5)
+                self.assertFalse(ledger.exists() and ledger.read_text().strip())
+            finally:
+                held.close()
+            out, err = proc.communicate(timeout=300)
+            self.assertEqual(proc.returncode, 0, err)
+            result = json.loads(Path(json.loads(out)["result_file"]).read_text())
+            self.assertTrue(result["passed"], result["check"])
+        finally:
+            if old is None:
+                os.environ.pop("LONGHAUL_T4_PORT_BASE", None)
+            else:
+                os.environ["LONGHAUL_T4_PORT_BASE"] = old
+
+
 class RunVersionTests(Base):
     def test_run_refuses_a_store_another_version_of_the_product_seeded(self):
         self.seed("log", "T2")
