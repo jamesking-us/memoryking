@@ -1,10 +1,10 @@
 # The prompt hook shows the lines that hold the prompt's own words, roadmap item P12-1 (offline, scripted readers, no agent)
 
-**What this is.** A measurement of roadmap item P12-1 on seeded long histories. After its pages, the prompt hook now runs one line search (`grep`) for the prompt's own words and shows the best of its lines below the page. Every figure here is an implementation measurement: synthetic histories, scripted readers, no agent and no call to a language model or a paid provider. It says what the hook put in front of a model, not whether a model would use it, and it is not evidence of real-task quality. A stage with real agents is P12-3 and is not part of this item.
+**What this is.** A measurement of roadmap item P12-1 on seeded long histories. After its pages, the prompt hook now runs one line search (`grep`) for the prompt's own words and shows the best of its lines below the page. Every figure here is an implementation measurement: synthetic histories, scripted readers, no agent and no call to a language model or a paid provider (the context-coverage arbiter below indexes its stores with the product's local embedding model, as it always does). It says what the hook put in front of a model, not whether a model would use it, and it is not evidence of real-task quality. A stage with real agents is P12-3 and is not part of this item.
 
 ## Outcome, plainly
 
-OUTCOME-TODO
+Kept. Below its page, the prompt hook now shows up to 1,000 tokens of lines from one line search for the prompt's own words, run after the page inside the same 1.5-second deadline. With the hook as installed on development seeds 1 to 5 it carried, of 120 needles a cell: on generator 3, **66 instead of 40** at 2,000 long sessions and 103 instead of 94 at 200; on generator 1, 77 instead of 76 at 2,000 and 115 instead of 113 at 200; on short histories 101 instead of 97 at 2,000 sessions and 120 instead of 119 at 200. One needle was lost, on generator 1 at 2,000 long sessions, where the page itself differed between the two runs under load. The cost: about 2,800 more characters a prompt at 2,000 long sessions (mean 8,614 against 5,786), and the hook's median time there rose from 1.34 s to 1.56 s as a separate process on a busy machine (its lookups never pass the 1.5-second deadline; the rest is starting Python and rendering, as in base). T2's "current value first" was not lower. Fresh seed 39, scored once at commit `505aa39`, met the rule written before it: 13 against 9 at 2,000 long sessions of generator 3 and 121 against 109 over the six cells, no cell lower. ARBITER-TODO
 
 ## What was built
 
@@ -78,7 +78,7 @@ The lines add at most about 3,350 characters (1,000 tokens at three characters a
 
 ## T2 and the arbiter
 
-T2-TODO
+**T2 pre-flight** (`benchmarks/longhaul/preflight.py`, the scripted readers of T2; 200 sessions, seeds 1 to 5, 40 tasks a cell, each code seeding its own store), tasks whose current value the prompt hook shows first (`current_first`), base against new: generator 3 at 200 long sessions 24 and 25; short histories of 200 sessions 36 and 37. Tasks where the hook showed nothing fell from 6 to 4 and from 1 to 0; tasks where an earlier value came first rose from 3 to 4 and from 1 to 2. The T2 cells at 2,000 sessions were not run (each code seeds its own store there).
 
 COVERAGE-TODO
 
@@ -106,7 +106,19 @@ The code is frozen at commit `505aa39`; this paragraph is committed before the s
 
 ## Fresh seed 39, scored once
 
-FRESH-TODO
+At commit `505aa39` (the record's rule committed in `aaf376a` before scoring), base against new, `hookprobe` with the hook as installed, once. Needles of 24 a cell:
+
+| Cell | base | new | gained / lost |
+| --- | ---: | ---: | --- |
+| generator 3, 2,000 long sessions | 9 | **13** | +4 −0 |
+| generator 3, 200 long sessions | 20 | 23 | +3 −0 |
+| generator 1, 2,000 long sessions | 15 | 17 | +2 −0 |
+| generator 1, 200 long sessions | 22 | 23 | +1 −0 |
+| short, 2,000 sessions | 19 | 21 | +2 −0 |
+| short, 200 sessions | 24 | 24 | none |
+| **the six cells** | **109** | **121** | +12 −0 |
+
+No output was empty. The hook's time at 2,000 long sessions of generator 3, 12 runs: median 1.11 s, at most 1.40 s for base; median 1.32 s, at most 1.54 s for new (two runs of 1.5 s or more). Mean characters there 5,787 and 9,070. By the rule written before it, the change is kept. The seed is small (24 needles a cell); it agrees with the development result and adds little to it.
 
 ## Caveats
 
