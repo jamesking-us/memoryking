@@ -822,6 +822,16 @@ def cmd_run(args) -> dict:
         mismatch = seed_report.get("digest") not in (None, s.digest())
     if mismatch:
         raise BenchmarkError("the seeded history is not the one this seed and size generate")
+    # A product's store is run by the version that wrote it (stage T12 pins newer versions of three
+    # products; their earlier installs live under a root of their own).
+    system = load_system(args.arm)
+    stored_version = seed_report.get("system_version")
+    if stored_version not in (None, "unknown", system.version):
+        raise BenchmarkError(
+            f"{seeded} was seeded by {args.arm} {stored_version} and {system.version} is installed: "
+            "seed it again with the installed version, or point LONGHAUL_SYSTEMS_ROOT at the "
+            "earlier install"
+        )
     name = f"{task.id}-{args.arm}-r{args.rep}"
     tag = long_tag(long_sessions, args.seed, generator)
     run_dir = Path(args.work) / f"{args.size}-{tag}{name}"
@@ -849,7 +859,6 @@ def cmd_run(args) -> dict:
         d.mkdir(parents=True)
     system_root = run_dir / "system"
     shutil.copytree(seeded, system_root, symlinks=True)
-    system = load_system(args.arm)
     if task.track == "T3" and hasattr(system, "all_projects"):
         system.all_projects = (
             True  # the isolation question: the transcript folder holds every project
