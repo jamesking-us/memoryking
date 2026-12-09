@@ -346,6 +346,20 @@ class LineSearchTests(unittest.TestCase):
         self.assertTrue(all(1 <= len(words) <= 2 for words in searches))
         self.assertEqual(len(searches), len({tuple(w) for w in searches}))
 
+    def test_a_result_list_number_is_not_read_as_a_value(self):
+        task = next(
+            t
+            for g in gen.build("T2", 20, 1, 6, 3).groups
+            for t in g.tasks
+            if t.id == "t2-retry-policy"
+        )
+        slot = next(s for s in task.slots if s.name == "attempts")
+        text = (
+            "9. [assistant] Changed again: we settled on 4 as the number of attempts for the "
+            "gateway retry policy; 9 no longer applies.\n"
+        )
+        self.assertEqual([v for _, v in stub_agent.candidates_in(text, task, slot)], ["4"])
+
 
 if __name__ == "__main__":
     unittest.main()

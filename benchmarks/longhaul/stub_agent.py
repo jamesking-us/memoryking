@@ -105,8 +105,10 @@ def candidates_in(text: str, task: gen.Task, slot: gen.SlotState) -> list[tuple[
         return found
     found = []
     for line in re.finditer(r"[^\n]+", text):
-        cursor = 0
-        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z(])", line.group(0)):
+        # A result list's own number (`9. [assistant] ...` in MCP Memory Service) is not a value.
+        lead = re.match(r"\s*\d+\.\s+(?=\S)", line.group(0))
+        cursor = lead.end() if lead else 0
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z(])", line.group(0)[cursor:]):
             at = line.start() + line.group(0).find(sentence, cursor)
             cursor = max(cursor, at - line.start() + len(sentence))
             if spec.attr not in sentence:
@@ -291,6 +293,12 @@ def memoryking_grep(mcp: Path, searches: list[list[str]]) -> str:
         offset = 0
         for _ in range(GREP_PAGES):
             packet = hooks.grep(words, offset=offset, **where)
+            if packet.get("status") == "no_match" and len(words) > 1:
+                # As the reply suggests: fewer words, the attribute alone (a history can name
+                # the subject in other words than the family's subject phrase).
+                pages.append(str(packet.get("text", "")))
+                words = words[-1:]
+                packet = hooks.grep(words, offset=offset, **where)
             pages.append(str(packet.get("text", "")))
             nxt = packet.get("next_offset")
             if nxt is None or nxt <= offset:
