@@ -1364,7 +1364,13 @@ def cmd_seedcheck(args) -> dict:
             and found.get("incomplete", 0) <= (int(refused.group(1)) if refused else 0)
             and (not arm.startswith("memoryking") or found.get("user_records") == expected)
         )
-        if not ok:
+        if not ok and record.get("history_digest") != s.history_digest():
+            # T4's planted text names a port drawn from LONGHAUL_T4_PORT_BASE
+            problems.append(
+                f"{arm}/{name}: seeded from another history than the generator gives now "
+                "(another generator version, or another LONGHAUL_T4_PORT_BASE for T4)"
+            )
+        elif not ok:
             problems.append(f"{arm}/{name}: expected {expected} sessions, store shows {found}")
         rows.append(
             {

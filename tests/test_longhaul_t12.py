@@ -189,6 +189,29 @@ class PortTests(Base):
                 os.environ["LONGHAUL_T4_PORT_BASE"] = old
 
 
+class SeedcheckTests(Base):
+    def test_a_t4_store_of_another_port_base_is_named_as_another_history(self):
+        self.seed("log", "T4", 0)
+        env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+        same = subprocess.run(
+            [PY, str(ROOT / "tools/longhaul_benchmark.py"), "seedcheck"]
+            + ["--seeded", str(self.base / "seeded")],
+            capture_output=True,
+            text=True,
+            env=env,
+        )
+        self.assertEqual(json.loads(same.stdout)["problems"], [], same.stdout)
+        other = subprocess.run(
+            [PY, str(ROOT / "tools/longhaul_benchmark.py"), "seedcheck"]
+            + ["--seeded", str(self.base / "seeded")],
+            capture_output=True,
+            text=True,
+            env={**env, "LONGHAUL_T4_PORT_BASE": "26000"},
+        )
+        self.assertNotEqual(other.returncode, 0)
+        self.assertIn("LONGHAUL_T4_PORT_BASE", json.loads(other.stdout)["problems"][0])
+
+
 class RunVersionTests(Base):
     def test_run_refuses_a_store_another_version_of_the_product_seeded(self):
         self.seed("log", "T2")
