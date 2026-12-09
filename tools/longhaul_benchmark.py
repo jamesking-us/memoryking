@@ -938,12 +938,36 @@ def grok_version(env: dict[str, str]) -> str | None:
     return (done.stdout.strip().splitlines() or [""])[0][:80] or None
 
 
+RECORD_PATH = re.compile(r"(?<![\w.])(?:~?/)[\w.-]+/")
+RECORD_TEXT_LIMIT = 200
+
+
+def record_leaks(value, where: str = "") -> list[str]:
+    """Where a run record holds a path or a text longer than `RECORD_TEXT_LIMIT` characters: a
+    record that is to leave the machine (stage T13) must hold counts, names and digests only."""
+    if isinstance(value, dict):
+        return [
+            x for k, v in value.items() if k != "_file" for x in record_leaks(v, f"{where}.{k}")
+        ]
+    if isinstance(value, list):
+        return [x for i, v in enumerate(value) for x in record_leaks(v, f"{where}[{i}]")]
+    if isinstance(value, str) and (len(value) > RECORD_TEXT_LIMIT or RECORD_PATH.search(value)):
+        return [where.lstrip(".")]
+    return []
+
+
 def cmd_grokcheck(args) -> dict:
     """The rehearsal of a Grok Build stage, read from its run records (RUNNING.md, stage T13):
     one `grok` version and one model; no stream problem and no harness note; every run graded;
     no tool call refused; the memoryking arm's hooks ran at the start and stored the session in
     the run's copy of the store, and it called a memory tool at least once; the log arm read its
-    saved conversations at least once. Counts only; nothing is judged on pass or fail."""
+    saved conversations at least once. Counts only; nothing is judged on pass or fail. With
+    `--records`, only whether each record holds no path and no long text, so that it may leave
+    the machine."""
+    if getattr(args, "records", False):
+        records = load_runs(Path(args.results))
+        leaks = [f"{r['_file']}: {w}" for r in records for w in record_leaks(r)]
+        return {"runs": len(records), "problems": leaks}
     rows = [r for r in load_runs(Path(args.results)) if r.get("host") == "grok-build"]
     found: list[str] = []
     if not rows:
@@ -2856,6 +2880,12 @@ def build_parser() -> argparse.ArgumentParser:
         "grokcheck", help="the rehearsal checks of a Grok Build stage, from its run records"
     )
     gc.add_argument("--results", required=True)
+    gc.add_argument(
+        "--records",
+        action="store_true",
+        help="only check that every run record holds no path and no long text (before the "
+        "records leave the machine)",
+    )
     rp = sub.add_parser("report", help="tables from a results directory")
     rp.add_argument("--results", default=str(DEFAULT_RESULTS))
     rp.add_argument("--json", action="store_true")

@@ -9,6 +9,7 @@ printing Grok-shaped output and playing the session's hooks into the run's copy 
 
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
@@ -313,6 +314,16 @@ class ConfigurationTests(unittest.TestCase):
             self.assertIn(f"Bash({command}:*)", shell)
             self.assertTrue(any(r.startswith(f"Bash({command}") for r in lb.GROK_SHELL_RULES))
 
+    def test_a_record_with_a_path_or_a_long_text_may_not_leave_the_machine(self):
+        record = {
+            "_file": "/kept/out.json",
+            "task": "t1-export-delimiter",
+            "check": {"probe_error": "Traceback: /k13/w/run/ws/app/x.py", "slots": []},
+            "notes": ["a" * (lb.RECORD_TEXT_LIMIT + 1), "a/b is a value, not a path"],
+            "home": "~/.grok/x",
+        }
+        self.assertEqual(["check.probe_error", "notes[0]", "home"], lb.record_leaks(record))
+
     def test_files_grok_build_reads_above_the_working_directory_are_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
             (Path(tmp) / "AGENTS.md").write_text("instructions")
@@ -560,6 +571,31 @@ class CommandLineTests(unittest.TestCase):
         claude, grok = cli(*small).stdout.splitlines(), cli(*small, "--host", "grok-build").stdout
         self.assertEqual([c + " --host grok-build" for c in claude], grok.splitlines())
 
+    def test_the_draft_of_stage_t13_states_its_run_lists_and_ceilings(self):
+        """RUNNING.md and the runbook name the run lists by their hash; the hash is of this list."""
+        text = (ROOT / "benchmarks/longhaul/RUNNING.md").read_text()
+        stage = text.split("## Stage T13:", 1)[1].split("\n## ", 1)[0]
+        runbook = (ROOT / "benchmarks/longhaul/GROK-STAGE.md").read_text()
+        base = [
+            "runlist",
+            *["--track", "T1", "--sizes", "200,2000", "--seeds", "91,92,93"],
+            *["--long-sessions", 70, "--shuffle", "t13-20261209"],
+            *["--seeded-root", "/tmp/mk-t13/seeded", "--host", "grok-build"],
+        ]
+        for arms, skip, count, cap in (
+            ("memoryking,log,off", ["--skip", "off@2000"], 180, 189),
+            ("memoryking,log", [], 144, 152),
+        ):
+            out = cli(*base, "--arms", arms, *skip).stdout
+            digest = hashlib.sha256(out.encode()).hexdigest()
+            self.assertEqual(count, len(out.splitlines()))
+            self.assertEqual(count + math.ceil(count * 0.05), cap)
+            for doc in (stage, runbook):
+                self.assertIn(digest, doc)
+                self.assertIn(f"--call-cap {cap}", doc)
+            self.assertIn(f"**{count} runs**", stage)
+        self.assertIn("Draft: not declared", stage)
+
 
 class StubPathTests(unittest.TestCase):
     """seed, then `run --host grok-build` with the Grok-shaped stub, the hidden check, `report`."""
@@ -632,6 +668,8 @@ class StubPathTests(unittest.TestCase):
         found = json.loads(check.stdout)["problems"]
         self.assertEqual(1, len(found), found)  # only that no real grok answered
         self.assertIn("grok versions", found[0])
+        records = cli("grokcheck", "--results", self.base / "res-mk", "--records")
+        self.assertEqual(0, records.returncode, records.stdout)  # counts, names and digests only
 
     def test_the_log_arm_greps_the_saved_conversations_and_the_floor_fails(self):
         proc = self.run_one("log", "reader", "res-log")
