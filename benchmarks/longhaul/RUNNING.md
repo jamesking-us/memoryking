@@ -1036,7 +1036,7 @@ Measured on development seed 1 with the stage's options, before the declaration 
 | `basic_memory` (1.1.0) | 200 | 7,241 (one store, T1 group 0: writing 608, `reindex` 6,633) | 313 | 3,653 to 7,116 |
 | `basic_memory` | 2,000 | not seeded (below) | | not attempted |
 | `mcp_memory_service` (13.3.0) | 200 | 277 to 541 (eight stores) | 36.7 to 38.2 | 211 to 268 |
-| `mcp_memory_service` (13.3.0) | 2,000 | a store of seed 1 was still being seeded when this table was written; its time is added when it ends |  | 6,401 to 8,092 |
+| `mcp_memory_service` (13.3.0) | 2,000 | not measured: a store of seed 1 was stopped unfinished by a restart of the host after about an hour, at about 230 MB |  | 6,401 to 8,092 |
 | `log` | 200 | under 1 (eight stores) | 4.1 | under 1 |
 | `log` | 2,000 | not seeded here | | under 1 |
 
@@ -1167,7 +1167,7 @@ What each arm's store gives a scripted reader, on development seed 1 with the st
 
 ### Expected duration
 
-**Seeding, before the go-ahead, with no model** (from the figures above, one store at a time per arm, on a host loaded as it was for them): per seed, `memoryking` about 7 minutes at 200 (eight stores) and about 4 minutes at 2,000 (stage T10's figure); the Knowledge Graph Memory server under a minute at 200 and about 4 minutes at 2,000; MCP Memory Service about 50 minutes at 200 and about two hours (stage T10's 13.0.0; this version's is added when its store of seed 1 ends) at 2,000; `log` seconds. **Basic Memory dominates: eight stores at 200 per seed, 24 in all, at about two hours (7,241 seconds for the one store seeded here) a store**, so about 30 to 50 hours of one store at a time; run three at a time (one per seed) it is still the longest step, and the go-ahead waits for it.
+**Seeding, before the go-ahead, with no model** (from the figures above, one store at a time per arm, on a host loaded as it was for them): per seed, `memoryking` about 7 minutes at 200 (eight stores) and about 4 minutes at 2,000 (stage T10's figure); the Knowledge Graph Memory server under a minute at 200 and about 4 minutes at 2,000; MCP Memory Service about 50 minutes at 200 and about two hours (stage T10's 13.0.0; this version's time at 2,000 was not measured) at 2,000; `log` seconds. **Basic Memory dominates: eight stores at 200 per seed, 24 in all, at about two hours (7,241 seconds for the one store seeded here) a store**, so about 30 to 50 hours of one store at a time; run three at a time (one per seed) it is still the longest step, and the go-ahead waits for it.
 
 **The runs:** stage T10 planned about 2 to 4 hours of wall clock for 396 runs at four at a time (its mean agent time was 17 to 42 seconds a run, by arm), and stage T11 one to two hours for 108; the 729 runs of this stage should take **about 4 to 8 hours**, plus the reading of the first wave and any wait for the host's usage limit. The CLI's computed cost of stage T10 was 45.40 US dollars for 396 runs; at that rate this stage's would be about 85 (a computed figure, not a bill).
 
