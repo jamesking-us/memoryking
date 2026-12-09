@@ -13,6 +13,7 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 - The benchmark installs Knowledge Graph Memory server 2.2.3, Basic Memory 1.1.0 and MCP Memory Service 13.3.0, the current releases; the versions of earlier runs (2.2.1, 1.0.0 and 13.0.0) stay installable under a directory of their own, and `run` refuses a store that another version of a product wrote. What changed in each, for what the benchmark uses, is in `benchmarks/longhaul/SYSTEMS.md`.
 - The tracks for a fact that changed, a deleted memory, separate projects and planted instructions now run on long sessions with every product given the same conversation, checked offline with the stub agent for every product. `runlist` makes one shuffled list of several tracks, and a run of a planted-instruction task that posts to a local listener waits for its port instead of failing when another run holds it.
+- The history generator no longer lets a sentence about another component restate a changed-fact task's on/off setting with another value, sometimes after the correction, which left such a task without a single right answer. This changes the history of one group of that track on every seed, so its stores must be seeded again.
 
 ## 0.7.0 (2026-12-08)
 
