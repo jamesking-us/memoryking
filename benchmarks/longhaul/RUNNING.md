@@ -1173,6 +1173,6 @@ Seeding: about 15 to 20 minutes for the 18 stores (stage T11 took about 225 seco
 - `grokcheck --results DIR` lists the rehearsal's checks from the run records; `grokcheck --records` checks that the run records hold no path and no long text before they leave the machine. Both exit 1 when they list a problem.
 - [`StreamTests`, `ConfigurationTests`, `CommandLineTests`, `StubPathTests` in `tests/test_longhaul_grok.py`]
 
-**What leaves the machine.** For this stage only, and unlike the [general rule](#what-is-recorded-for-each-run-and-what-is-never-committed): the JSON run records (counts, names and digests; `grokcheck --records` exits 0 on them), the record and the analysis output. Raw streams, transcripts, stores, the ledger and the driver's logs stay on the machine.
+**What leaves the machine.** As for every stage: the record and the analysis output (the `report` text and JSON, which hold counts, never model text). The JSON run records, raw streams, transcripts, stores, the ledger and the driver's logs stay on the machine; `grokcheck --records` is run on the run records so that the record can quote from them safely.
 
 **Record of this stage:** `<to be named when the stage has finished>`.

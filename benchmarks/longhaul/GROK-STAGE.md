@@ -8,7 +8,7 @@ Follow the steps in order. Stop and report when a step says so; do not work arou
 
 Stays on the machine, never committed: the seeded stores, the raw streams and transcripts (`<results>/raw/`), the ledgers, the driver's logs, the kept run directories, and anything with a path of this machine in it.
 
-Comes back, on the branch `grok/t13`: the go-ahead commit (step 4), the record of the stage (`benchmarks/longhaul/results/<date>-t13-grok-<commit>.md`), the analysis output (`report` text and `--json`), and the JSON run records, after `grokcheck --records` has passed on them (they hold counts, names and digests, no model text). The branch is pushed and a pull request to `main` is opened for review; nothing is merged by this session.
+Comes back, on the branch `grok/t13`: the go-ahead commit (step 4), the record of the stage (`benchmarks/longhaul/results/<date>-t13-grok-<commit>.md`), and the analysis output (`report` text and `--json`, counts only). The JSON run records stay on the machine with the rest, as for every stage. The branch is pushed and a pull request to `main` is opened for review; nothing is merged by this session.
 
 ## 0. Prerequisites
 
@@ -134,10 +134,11 @@ git add benchmarks/longhaul/RUNNING.md
 git commit -m "Long-history benchmark: declare stage T13 (grok <version>, model <model>)"
 git rev-parse HEAD > "$T13/GO-T13"
 .venv/bin/python tools/local_ci.py --revision "$(cat "$T13/GO-T13")" --output tmp/local-job-t13 --postgres-bin <postgresql bin>
+git diff --stat origin/main "$(cat "$T13/GO-T13")"  # only benchmarks/longhaul/RUNNING.md
 git status --short                                  # empty: `run --go` refuses a tree with changes
 ```
 
-The clean-checkout job must pass before step 5. If it fails, stop and report.
+The clean-checkout job must pass before step 5. If it fails, stop and report. If this machine has no PostgreSQL 16 binaries, the job cannot run here: instead check that the go-ahead commit differs from the `main` it was branched from only in `benchmarks/longhaul/RUNNING.md` (the `git diff --stat` line above; that `main` commit passed the job before it was merged), run `$PY tools/check_docs.py` and `$PY -m unittest discover -s tests -p 'test_longhaul_*.py'`, and say in the record which check was used.
 
 ## 5. The measured run
 
@@ -189,7 +190,7 @@ Check and copy what comes back, then push:
 ```sh
 $PY tools/longhaul_benchmark.py grokcheck --results "$T13/results" --records    # exit 0: no path, no long text
 D=benchmarks/longhaul/results/<date>-t13-grok-<commit>
-mkdir -p "$D/runs" && cp "$T13"/results/runs/*.json "$D/runs/" && cp "$T13"/report-*.txt "$T13"/report-*.json "$D/"
+mkdir -p "$D" && cp "$T13"/report-*.txt "$T13"/report-*.json "$D/"
 grep -rn -e "$HOME" -e "$W" -e "$T13" "$D" "$D.md"                                  # prints nothing
 git add "$D" "$D.md"
 git commit -m "Long-history benchmark: the record of stage T13"
