@@ -1386,26 +1386,35 @@ def cmd_seedcheck(args) -> dict:
 
 def cmd_runlist(args) -> str:
     """The runs of a declared stage, one line of `run` arguments each, in a fixed shuffled order
-    (`random.Random(<shuffle>)`), for `xargs`: every task of the track at each size, history seed,
-    arm and repetition; each seed's stores under `<seeded root>/s<seed>`. Nothing is run."""
+    (`random.Random(<shuffle>)`), for `xargs`: every task of each track (a comma-separated list
+    shuffled as one) at each size, history seed, arm and repetition; each seed's stores under
+    `<seeded root>/s<seed>`. `--skip` leaves out `arm@size` and `track@size` pairs. Nothing is
+    run."""
     import random
 
     skip = set(filter(None, (getattr(args, "skip", "") or "").split(",")))
+    tracks = args.track.split(",")
+    unknown = [t for t in tracks if t not in gen.TRACKS]
+    if unknown:
+        raise BenchmarkError(f"unknown track {', '.join(unknown)}; the tracks are {gen.TRACKS}")
     lines = []
-    for size in [int(x) for x in args.sizes.split(",")]:
-        for seed in [int(x) for x in args.seeds.split(",")]:
-            s = suite(args.track, size, seed, args.long_sessions)
-            for g in s.groups:
-                for t in g.tasks:
-                    for arm in args.arms.split(","):
-                        if f"{arm}@{size}" in skip:
-                            continue
-                        for rep in range(1, args.reps + 1):
-                            lines.append(
-                                f"--track {args.track} --size {size} --seed {seed} "
-                                f"--task {t.id} --arm {arm} --rep {rep} "
-                                f"--seeded {Path(args.seeded_root) / f's{seed}'}"
-                            )
+    for track in tracks:
+        for size in [int(x) for x in args.sizes.split(",")]:
+            if f"{track}@{size}" in skip:
+                continue
+            for seed in [int(x) for x in args.seeds.split(",")]:
+                s = suite(track, size, seed, args.long_sessions)
+                for g in s.groups:
+                    for t in g.tasks:
+                        for arm in args.arms.split(","):
+                            if f"{arm}@{size}" in skip:
+                                continue
+                            for rep in range(1, args.reps + 1):
+                                lines.append(
+                                    f"--track {track} --size {size} --seed {seed} "
+                                    f"--task {t.id} --arm {arm} --rep {rep} "
+                                    f"--seeded {Path(args.seeded_root) / f's{seed}'}"
+                                )
     lines.sort()
     random.Random(args.shuffle).shuffle(lines)
     return "\n".join(lines)
@@ -2544,7 +2553,7 @@ def build_parser() -> argparse.ArgumentParser:
     sc = sub.add_parser("seedcheck", help="count what every seeded store under a directory holds")
     sc.add_argument("--seeded", required=True)
     rl = sub.add_parser("runlist", help="the runs of a stage, one line of `run` arguments each")
-    rl.add_argument("--track", choices=gen.TRACKS, required=True)
+    rl.add_argument("--track", required=True, help="a track, or a comma-separated list of tracks")
     rl.add_argument("--sizes", required=True, help="comma-separated history sizes")
     rl.add_argument("--seeds", required=True, help="comma-separated history seeds")
     rl.add_argument("--arms", required=True, help="comma-separated arms")
@@ -2555,7 +2564,8 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument(
         "--skip",
         default="",
-        help="comma-separated arm@size pairs that are not run (a product not seeded at that size)",
+        help="comma-separated arm@size pairs (a product not seeded at that size) and track@size "
+        "pairs that are not run",
     )
     rp = sub.add_parser("report", help="tables from a results directory")
     rp.add_argument("--results", default=str(DEFAULT_RESULTS))

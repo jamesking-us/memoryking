@@ -5,6 +5,7 @@ sessions, generator 3 and the conversation content. No model call and no network
 an installed third-party product skips without it.
 """
 
+import hashlib
 import importlib.util
 import json
 import os
@@ -277,6 +278,43 @@ class TrackTests(Base):
                     if track == "T2f":
                         self.assertTrue(reader["forget"], reader.get("forget"))
                         self.assertFalse(reader["stream"]["leak_found"])
+
+
+class RunListTests(unittest.TestCase):
+    ARMS = "memoryking,mcp_memory,basic_memory,mcp_memory_service,log"
+
+    def runlist(self, *extra):
+        proc = cli("runlist", "--long-sessions", 70, "--seeded-root", "/tmp/x/seeded", *extra)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return proc.stdout.splitlines()
+
+    def test_several_tracks_make_one_shuffled_list_and_a_track_can_be_skipped_at_a_size(self):
+        lines = self.runlist(
+            *["--track", "T1,T2,T2f,T3,T4", "--sizes", "200,2000", "--seeds", "81,82,83"],
+            *["--arms", self.ARMS, "--shuffle", "t12-test"],
+            *["--skip", "T2@2000,T2f@2000,T3@2000,T4@2000,basic_memory@2000"],
+        )
+        tracks = [line.split()[1] for line in lines]
+        counts = {t: tracks.count(t) for t in set(tracks)}
+        self.assertEqual(counts, {"T1": 324, "T2": 120, "T2f": 60, "T3": 135, "T4": 90})
+        self.assertNotIn("--size 2000 --seed 81 --task t2", "\n".join(lines))
+        self.assertNotEqual(tracks[:40], sorted(tracks[:40]))  # shuffled as one list
+
+    def test_one_track_gives_the_list_of_stage_t11_unchanged(self):
+        lines = self.runlist(
+            *["--track", "T1", "--sizes", "2000", "--seeds", "71,72,73"],
+            *["--arms", "memoryking,memoryking_060,log", "--shuffle", "t11-20261208"],
+        )
+        lines = [line.replace("/tmp/x/seeded", "/tmp/mk-t11/seeded") for line in lines]
+        digest = hashlib.sha256("\n".join(lines).encode() + b"\n").hexdigest()
+        self.assertEqual(digest, "276185782da6ac4528bd0433af6458b50bcc9fa83bddb6d97e4f1d7e35e7b0bf")
+
+    def test_an_unknown_track_is_refused(self):
+        proc = cli(
+            *["runlist", "--track", "T1,T9", "--sizes", "200", "--seeds", "1", "--arms", "log"],
+            *["--shuffle", "x", "--seeded-root", "/tmp/x"],
+        )
+        self.assertNotEqual(proc.returncode, 0)
 
 
 class LineSearchTests(unittest.TestCase):
