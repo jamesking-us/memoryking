@@ -354,7 +354,7 @@ class LineWordsTests(unittest.TestCase):
 
     def test_a_pair_the_records_hold_in_one_repeated_sentence_alone_is_not_the_topic(self):
         # Every session closes with the same sentence, and the prompt happens to share two of
-        # its words; a pair the records hold only in that one sentence is not their subject.
+        # its words; the subject is what the records say different things about.
         ask = "Touch nothing else: implement write_orders in the orders export with the header."
         close = " Finished for now: small cleanup in orders/export.py, nothing else touched."
         texts = [f"The orders export step {n} ran." + close for n in range(6)]
@@ -364,7 +364,7 @@ class LineWordsTests(unittest.TestCase):
         self.assertEqual(topic, "orders export")  # not `nothing else`, which all ten hold
         self.assertIn("header", rare)
         # When the only pair most of them hold is that sentence's, a single word is the topic,
-        # by the same rule (`touch`, `nothing` and `else` are in that sentence alone).
+        # chosen the same way (`touch`, `nothing` and `else` are in that sentence alone).
         fewer = [f"The orders export step {n} ran." + close for n in range(4)]
         fewer += texts[6:] + ["Lunch is at one." + close, "Tea is at four." + close]
         self.assertIn(host_hooks.line_words(ask, fewer)[0], {"orders", "order", "export"})
