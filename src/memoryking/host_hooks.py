@@ -1085,9 +1085,11 @@ def line_words(query: str, texts: list[str]) -> tuple[str, list[str], list[str]]
     """What the prompt hook's line search asks for, judged against `texts`, the records the
     briefing returned for the prompt (a sample of what the store holds about its subject):
 
-    - the topic: the pair of neighbouring prompt words (not function words) that the most of
-      them hold side by side, at least `PROMPT_LINES_TOPIC` of them, else the single word the
-      most of them hold; `orders export` rather than `ledger`;
+    - the topic: of the pairs of neighbouring prompt words (not function words) that at least
+      `PROMPT_LINES_TOPIC` of them hold side by side, the one they hold in the most different
+      sentences, then in the most records; else the single word chosen the same way; `orders
+      export` rather than `ledger`. A pair they hold in one sentence alone, repeated (`nothing
+      else touched` closing every session), is that sentence and not a subject: never a topic;
     - the particular words: prompt words that at least one of them holds and fewer than
       `PROMPT_LINES_RARE` of them, rarest first, at most `PROMPT_LINES_WORDS`; `header`, `decimal`;
     - the words a line is judged by: every prompt word that at least one of them holds.
@@ -1112,15 +1114,25 @@ def line_words(query: str, texts: list[str]) -> tuple[str, list[str], list[str]]
             f"{a} {b}" for a, b in name_pairs(query) if len(a) >= 3 and len(b) >= 3
         )
     }
-    topics = sorted(
-        [(n, len(p), p) for p, n in pairs.items() if n >= enough]
-        or [(n, len(w), w) for w, n in held.items() if n >= enough],
-        reverse=True,
-    )
+    said = {_normal(s) for t in texts for _, s in _sentences(t)}
+
+    def ranked(counts: dict[str, int]) -> list[tuple[int, int, int, str]]:
+        """(different sentences, records, length, term) of each term held often enough, held in
+        more than one different sentence, best first."""
+        out = []
+        for term, n in counts.items():
+            if n >= enough:
+                rule = line_pattern(term)
+                kinds = sum(1 for s in said if rule.search(s))
+                if kinds > 1:
+                    out.append((kinds, n, len(term), term))
+        return sorted(out, reverse=True)
+
+    topics = ranked(pairs) or ranked(held)
     rare = sorted((n, w) for w, n in held.items() if 1 <= n < PROMPT_LINES_RARE * len(folded))
     if not topics or not rare:
         return None
-    topic = topics[0][2]
+    topic = topics[0][3]
     return topic, [w for _, w in rare[:PROMPT_LINES_WORDS]], [w for w, n in held.items() if n]
 
 

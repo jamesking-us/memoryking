@@ -190,8 +190,11 @@ def probe_group(
     *,
     keep_text: bool = False,
     prompt_args: str = "",
+    scope_line: str = SCOPE_LINE,
 ) -> list[dict]:
-    """One row per task of the group, measured on a copy of the seeded store."""
+    """One row per task of the group, measured on a copy of the seeded store. `scope_line` is
+    the sentence put in front of the task prompt, as `run` does (`run --read-saved-results` puts
+    a longer one)."""
     from longhaul.systems import load as load_system
     from memoryking import hooks as mk_hooks
 
@@ -210,7 +213,7 @@ def probe_group(
             host = system.host(workdir, task.scope)
             commands = hook_commands(host.settings)
             needles = needle_sentences(task, sessions)
-            prompt = SCOPE_LINE + "\n\n" + task.prompt
+            prompt = scope_line + "\n\n" + task.prompt
             base = {"session_id": "probe", "cwd": str(workdir), "prompt_id": "p"}
             texts: dict[str, str] = {}
             seconds: dict[str, float] = {}
