@@ -1908,7 +1908,9 @@ def capture_new(
 
     A run that ends a stretch (any kind but `turn`) also collects the user's turns since the last
     record of them (`Capture.users`, up to `Capture.users_to`), which may start before this run
-    when after-turn runs stored the conversation in between."""
+    when after-turn runs stored the conversation in between. A run that stops before the end
+    (`incomplete`) collects none: the run that finishes the stretch collects them all, so how far
+    a run got in its time, which depends on how busy the machine is, does not split them."""
     raw = event.get("transcript")
     if not raw:
         return None
@@ -2003,7 +2005,11 @@ def capture_new(
             if time.monotonic() >= deadline:
                 run.incomplete = True
                 break
-        if kind != "turn" and not run.stateless:
+        if kind != "turn" and not run.stateless and run.incomplete:
+            # The rest is stored by the next run (on a local store, the worker a session end
+            # hands it to), which records the user's turns of the whole stretch at once.
+            run.users = []
+        elif kind != "turn" and not run.stateless:
             users_from = cursor.users if cursor.users is not None else run.from_offset
             if users_from < run.from_offset:
                 _said_since(path, users_from, run.to_offset, run)
