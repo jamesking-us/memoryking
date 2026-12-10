@@ -108,7 +108,7 @@ memoryking setup claude-code --remove
 
 ## How it measures up
 
-We tested MemoryKing head to head against three other memory products at their current versions, and against simply handing the agent the saved conversations to search with `grep`. Each got the same tasks with a real coding agent (Claude Code), on histories in which every earlier session is long, as real ones are, and every product was given the same conversation. **MemoryKing passed more tasks than each of the three other products, and the tests confirm every one of those leads.** Against `grep` over the saved conversations it passed more tasks on corrected facts, deleted memories, separate projects and planted instructions, a lead the test confirms that comes from keeping projects apart; on finding one fact the two could not be told apart.
+We tested MemoryKing head to head against three other memory products at their current versions, and against simply handing the agent the saved conversations to search with `grep`. Each got the same tasks with a real coding agent (Claude Code), on histories in which every earlier session is long, as real ones are, and every product was given the same conversation. **MemoryKing passed more tasks than each of the three other products, and the tests confirm every one of those leads.** Against `grep` over the saved conversations it passed more of the tasks on corrected facts, deleted memories, separate projects and planted instructions taken together (65 against 53), a lead the test confirms; it comes from keeping projects apart, and on the other three kinds the two were level. On finding one fact the two could not be told apart.
 
 | What we tested | MemoryKing | Runner-up | Who the runner-up was |
 | --- | ---: | ---: | --- |
