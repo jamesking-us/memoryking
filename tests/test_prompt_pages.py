@@ -363,6 +363,11 @@ class LineWordsTests(unittest.TestCase):
         topic, rare, _ = host_hooks.line_words(ask, texts)
         self.assertEqual(topic, "orders export")  # not `nothing else`, which all ten hold
         self.assertIn("header", rare)
+        # The closing sentence names whichever file was touched: a few sentences, not one.
+        varied = [
+            t.replace("orders/export.py", f"orders/part{n % 3}.py") for n, t in enumerate(texts)
+        ]
+        self.assertEqual(host_hooks.line_words(ask, varied)[0], "orders export")
         # When the only pair most of them hold is that sentence's, a single word is the topic,
         # chosen the same way (`touch`, `nothing` and `else` are in that sentence alone).
         fewer = [f"The orders export step {n} ran." + close for n in range(4)]
