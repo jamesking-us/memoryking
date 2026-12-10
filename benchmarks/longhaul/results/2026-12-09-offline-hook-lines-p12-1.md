@@ -4,7 +4,7 @@
 
 ## Outcome, plainly
 
-Kept. Below its page, the prompt hook now shows up to 1,000 tokens of lines from one line search for the prompt's own words, run after the page inside the same 1.5-second deadline. With the hook as installed on development seeds 1 to 5 it carried, of 120 needles a cell: on generator 3, **66 instead of 40** at 2,000 long sessions and 103 instead of 94 at 200; on generator 1, 77 instead of 76 at 2,000 and 115 instead of 113 at 200; on short histories 101 instead of 97 at 2,000 sessions and 120 instead of 119 at 200. One needle was lost, on generator 1 at 2,000 long sessions, where the page itself differed between the two runs under load. The cost: about 2,800 more characters a prompt at 2,000 long sessions (mean 8,614 against 5,786), and the hook's median time there rose from 1.34 s to 1.56 s as a separate process on a busy machine (its lookups never pass the 1.5-second deadline; the rest is starting Python and rendering, as in base). T2's "current value first" was not lower. Fresh seed 39, scored once at commit `505aa39`, met the rule written before it: 13 against 9 at 2,000 long sessions of generator 3 and 121 against 109 over the six cells, no cell lower. The LongMemEval context-coverage arbiter was not lower (every needed turn shown for 24.4 % of questions against 22.2 %).
+Kept. Below its page, the prompt hook now shows up to 1,000 tokens of lines from one line search for the prompt's own words, run after the page inside the same 1.5-second deadline. With the hook as installed on development seeds 1 to 5 it carried, of 120 needles a cell: on generator 3, **66 instead of 40** at 2,000 long sessions and 103 instead of 94 at 200; on generator 1, 77 instead of 76 at 2,000 and 115 instead of 113 at 200; on short histories 101 instead of 97 at 2,000 sessions and 120 instead of 119 at 200. One needle was lost, on generator 1 at 2,000 long sessions, where the page itself differed between the two runs under load. The cost: about 2,800 more characters a prompt at 2,000 long sessions (mean 8,614 against 5,786), and the hook's median time there rose from 1.34 s to 1.56 s as a separate process on a busy machine (its lookups never pass the 1.5-second deadline; the rest is starting Python and rendering, as in base). Timed again back to back under the same load (one-minute load 3 to 4.5), the medians were 1.58 s new against 1.56 s base as a separate process, and 1.39 s against 1.21 s in process. T2's "current value first" was not lower. Fresh seed 39, scored once at commit `505aa39`, met the rule written before it: 13 against 9 at 2,000 long sessions of generator 3 and 121 against 109 over the six cells, no cell lower. The LongMemEval context-coverage arbiter was not lower (every needed turn shown for 24.4 % of questions against 22.2 %).
 
 ## What was built
 
@@ -56,6 +56,19 @@ No output was empty. The page is the same code in both; every gain is a line bel
 The generator-1 cell at 2,000 long sessions was measured while the machine was busiest, and both codes are slow there.
 
 The line search waits for the deadline when it is slow, so at 2,000 long sessions of generator 3 the hook now usually takes most of its 1.5 seconds: its median rose by about 0.2 s. The lookups never run past 1.5 s (the deadline is counted from their start); what a run shows beyond it is starting Python (about 0.2 s) and turning the replies into text. The same overrun is in base, whose second page waits for the deadline too. In process, alternating with the lines off on one store copy (generator 3, 2,000 long sessions, 60 runs each): median 1.06 s and at most 1.39 s with the lines off, median 1.32 s and at most 1.67 s with them; a smaller fetch (20,000 or 10,000 tokens instead of 40,000) did not make it faster.
+
+The table above was not taken under one load: the base and new runs of a cell were hours apart, and the one-minute load average of the four-core machine then ranged from about 7 to 18 (read from `/proc/loadavg`, not logged run by run). So the decisive cell was timed again, back to back under the same load (a one-minute load of about 3 to 4.5). Generator 3, 2,000 long sessions, seeds 1 and 2 seeded afresh, `hookprobe` in the order base, new, new, base for each seed, the load read before and after every run:
+
+| Run (seeds 1 and 2, 24 runs each) | one-minute load, before to after | median | p95 | max | runs of 1.5 s or more | needles carried, of 48 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| base, first | 3.54 to 4.48; 4.05 to 3.83 | 1.58 | 1.78 | 1.82 | 17 | 15 |
+| new, first | 4.48 to 3.69; 3.83 to 4.03 | 1.60 | 1.74 | 1.75 | 19 | 24 |
+| new, second | 3.69 to 3.41; 4.03 to 3.54 | 1.56 | 1.74 | 1.80 | 15 | 24 |
+| base, second | 3.41 to 4.05; 3.54 to 3.17 | 1.43 | 1.79 | 1.82 | 11 | 15 |
+| base, both (48 runs) | 3.17 to 4.48 | 1.56 | 1.79 | 1.82 | 28 | 30 of 96 |
+| new, both (48 runs) | 3.17 to 4.48 | 1.58 | 1.74 | 1.80 | 34 | 48 of 96 |
+
+Under the same load the medians differ by about 0.03 s, and the two base runs differ from each other by more (1.58 and 1.43 s). Right after, in process on the same two stores, the lines off and on alternating task by task (24 runs each, load 3.18 to 3.92, mean 3.5): median 1.21 s, p95 1.50 s and at most 1.51 s with the lines off; median 1.39 s, p95 1.61 s and at most 1.61 s with them; 15 against 27 needles carried. In process the lines cost about 0.2 s at the median; as a separate process the cost is lost in the noise of starting Python under load. The lookups are joined at the deadline; the time past 1.5 s is rendering and, for `hookprobe`, process start.
 
 ## Characters injected
 
