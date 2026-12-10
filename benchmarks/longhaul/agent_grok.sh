@@ -22,11 +22,16 @@
 #       Claude Code arm has none), no subagents (their turns would not count against the limit)
 #   --deny "WebFetch(*)"    no fetching (the Claude Code arm cannot fetch either)
 #   permissions, by LONGHAUL_GROK_PERMISSIONS:
-#     rules (default)  --permission-mode default and one --allow per line of ALLOW_FILE: the
-#         shell commands of the Claude Code arm (python, grep, ls, cat), the file tools, and the
-#         arm's MCP tools; a call no rule allows is refused, since nobody can answer a prompt
-#     approve          --always-approve: every tool call runs (the live checks used this); shell
-#         commands are then not limited to those four. The stage declares which one it uses.
+#     approve (default)  --always-approve: every tool call runs, in every arm alike; shell
+#         commands are then not limited to those of the Claude Code arm, so the driver records
+#         the tool inputs that reach outside the run (the reach audit, grok_stream.py). Stage T13
+#         declares this mode: in a headless session a refused call ends the whole session (on
+#         Claude Code the model sees the refusal and carries on), so under rules the commands a
+#         model happens to try would decide a run, and differently by arm.
+#     rules            --permission-mode default and one --allow per line of ALLOW_FILE: the
+#         shell commands of the Claude Code arm (python, grep, ls, cat), the file tools, and
+#         every tool the arm's MCP bridge lists; a call no rule allows is refused, which ends
+#         the session.
 # Hooks: Grok Build gives no hook's output to its model, so there is no start briefing and no
 # prompt-time recall; the hooks only save. Session persistence stays on: the hooks read the
 # session's transcript, and the fresh home is removed after the run.
@@ -70,7 +75,7 @@ while [ "$dir" != "/" ] && [ -n "$dir" ]; do
   fi
 done
 cd "$workdir"
-mode=${LONGHAUL_GROK_PERMISSIONS:-rules}
+mode=${LONGHAUL_GROK_PERMISSIONS:-approve}
 set --
 case $mode in
   rules)

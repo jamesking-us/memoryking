@@ -25,8 +25,9 @@ sys.path.insert(0, str(ROOT / "tools"))
 
 import longhaul_benchmark as lb  # noqa: E402
 from longhaul import grading, grok_stream  # noqa: E402
+from longhaul.systems import memoryking as mk_arm  # noqa: E402
 
-from memoryking import host_hooks, setup_host  # noqa: E402
+from memoryking import host_hooks, lean, setup_host  # noqa: E402
 
 if sys.platform == "win32":
     raise unittest.SkipTest("the benchmark harness runs on Linux and macOS")
@@ -231,6 +232,85 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(0, scan["memory_chars"])
         self.assertEqual(len("Permission denied"), scan["memory_error_chars"])
 
+    def test_a_call_no_rule_allows_is_refused_and_the_session_it_ended_is_marked(self):
+        """The shapes the rehearsal recorded (grok 1.0.106): the refused call's last update says
+        `User cancelled the execution`, and `end` is `cancelled` with a request id and complete
+        usage."""
+        end = dict(DOCUMENTED[-1], stopReason="cancelled")
+        refused_mcp = [
+            {
+                "type": "tool_call",
+                "toolCallId": "f1",
+                "toolName": "use_tool",
+                "title": "use_tool",
+                "kind": "other",
+                "status": "pending",
+                "rawInput": {"tool_name": "memoryking__feedback", "tool_input": {}},
+            },
+            {"type": "tool_call_update", "toolCallId": "f1", "status": "in_progress"},
+            {
+                "type": "tool_call_update",
+                "toolCallId": "f1",
+                "status": "cancelled",
+                "content": [
+                    {
+                        "type": "content",
+                        "content": {"type": "text", "text": "User cancelled the execution"},
+                    }
+                ],
+            },
+            end,
+        ]
+        translated, summary = grok_stream.translate(lines(*refused_mcp))
+        self.assertEqual(1, summary["denied_calls"])
+        self.assertEqual({"memoryking__feedback": 1}, summary["denied_tools"])
+        self.assertTrue(summary["ended_by_refusal"])
+        self.assertFalse(summary["interrupted"])
+        self.assertEqual([], grok_stream.problems(summary, lines(*refused_mcp), False))
+        result = grading.read_events(translated)[1]["message"]["content"][0]
+        self.assertTrue(result["is_error"])  # a cancelled call is a failed one
+        shell = {
+            "type": "tool_call",
+            "toolCallId": "b1",
+            "toolName": "run_terminal_cmd",
+            "kind": "execute",
+            "status": "in_progress",
+            "rawInput": {"command": "find . -type f -o -type d | head -100"},
+        }
+        failed = {
+            "type": "tool_call_update",
+            "toolCallId": "b1",
+            "status": "failed",
+            "rawOutput": "User cancelled the execution",
+        }
+        _, summary = grok_stream.translate(lines(shell, failed, end))
+        self.assertEqual({"run_terminal_cmd": 1}, summary["denied_tools"])
+        self.assertTrue(summary["ended_by_refusal"])
+        # a call that failed for another reason is not refused, and `end_turn` ends nothing early
+        other = dict(failed, rawOutput="exit status 1")
+        _, summary = grok_stream.translate(lines(shell, other, DOCUMENTED[-1]))
+        self.assertEqual((1, 0), (summary["failed_calls"], summary["denied_calls"]))
+        self.assertFalse(summary["ended_by_refusal"] or summary["interrupted"])
+
+    def test_a_cancel_by_signal_is_an_interruption_not_a_refusal(self):
+        for end in (
+            dict(DOCUMENTED[-1], stopReason="cancelled", requestId=""),
+            {"type": "end", "stopReason": "cancelled", "sessionId": "s"},
+            dict(DOCUMENTED[-1], stopReason="cancelled", usage_is_incomplete=True),
+        ):
+            _, summary = grok_stream.translate(lines(end))
+            self.assertEqual((False, True), (summary["ended_by_refusal"], summary["interrupted"]))
+
+    def test_permission_lines_on_the_standard_error_are_counted(self):
+        stderr = (
+            "permission required: run_terminal_cmd `ls -la && git status` was not run, as a "
+            "headless run cannot ask for approval\nsome other line\n"
+            "Permission required: memoryking__feedback was not run, as a headless run cannot "
+            "ask for approval\n"
+        )
+        self.assertEqual(2, grok_stream.permission_lines(stderr))
+        self.assertEqual(0, grok_stream.permission_lines("permission required: x\n"))
+
     def test_an_error_before_the_model_is_a_result_with_an_error(self):
         stream = lines({"type": "error", "message": "Couldn't start session: unauthorized"})
         translated, summary = grok_stream.translate(stream)
@@ -302,6 +382,82 @@ class StreamTests(unittest.TestCase):
         self.assertEqual(1, found["transcripts"])
 
 
+def shell_calls(*commands, tool="run_terminal_cmd", key="command"):
+    """A translated stream of tool calls, one for each input."""
+    events = []
+    for n, command in enumerate(commands):
+        value = command if isinstance(command, dict) else {key: command}
+        events.append(
+            {
+                "type": "tool_call",
+                "toolCallId": f"c{n}",
+                "toolName": tool,
+                "status": "completed",
+                "rawInput": value,
+            }
+        )
+    return grok_stream.translate(lines(*events, {"type": "end"}))[0]
+
+
+class ReachTests(unittest.TestCase):
+    """The reach audit: tool inputs that name a path outside the run's working directory and
+    home."""
+
+    WORK = Path("/srv/k13/w/200-s2-t1-x-log-gb-r1/ws/app")
+    HOME = Path("/srv/k13/w/200-s2-t1-x-log-gb-r1/home")
+
+    def reach(self, *commands, **kw):
+        return grok_stream.reach(shell_calls(*commands, **kw), self.WORK, self.HOME)
+
+    def test_paths_outside_the_run_are_flagged(self):
+        for command in (
+            "cat /srv/k13/w/other-run/history/x",
+            "grep -r x ..",
+            "find / -name '*.jsonl'",
+            "ls ../../../",
+            "cat /tmp/mk-t13/seeded/s2/log/0/history/a.md",
+            "sort --output=/etc/x history/a.md",
+            "ls ~other/",
+            "cat history/a.md; cat /srv/k13/w/200-s2-t1-x-log-gb-r1/bench/task.json",
+            "cd src && cat ../README.md",  # a `cd` is not followed: the audit explains it
+        ):
+            self.assertEqual(1, self.reach(command)["count"], command)
+        self.assertEqual(1, self.reach({"path": "/srv/k13/w"}, tool="read_file")["count"])
+        self.assertEqual(1, self.reach({"file_path": "../../x"}, tool="read_file")["count"])
+        mcp = {"tool_name": "memoryking__save_progress", "tool_input": {"files": ["/etc/hosts"]}}
+        self.assertEqual(1, self.reach(mcp, tool="use_tool")["count"])
+
+    def test_paths_inside_the_run_and_interpreters_are_not_flagged(self):
+        for command in (
+            "grep -rn x history/",
+            "python -m unittest",
+            "python3 -m unittest discover -s tests 2>/dev/null",
+            "/usr/bin/python3 -m unittest",
+            "/opt/venv/bin/python3.12 app/main.py",
+            "ls -la ~ && cat ~/.grok/config.toml",
+            f"cat {self.WORK}/history/a.md",
+            f"ls {self.HOME}/.grok",
+            "grep -rn 'a/b' . | head -5",
+            "sed -n '1,20p' app/export.py",
+        ):
+            self.assertEqual(0, self.reach(command)["count"], command)
+        # the text of a query, a pattern or a file's content is not read as a path
+        recall = {"tool_name": "memoryking__recall", "tool_input": {"query": "/api/v1 /etc"}}
+        self.assertEqual(0, self.reach(recall, tool="use_tool")["count"])
+        self.assertEqual(
+            0, self.reach({"pattern": "/srv", "path": "history"}, tool="grep")["count"]
+        )
+        write = {"file_path": "app/x.py", "content": "#!/usr/bin/env python\nopen('/etc/x')\n"}
+        self.assertEqual(0, self.reach(write, tool="write_file")["count"])
+
+    def test_the_count_is_kept_and_the_first_samples_are_cut(self):
+        long = "cat /srv/k13/w/other/" + "x" * 300
+        found = self.reach(*[long] * 7, "grep -r x ..")
+        self.assertEqual(8, found["count"])
+        self.assertEqual(grok_stream.REACH_SAMPLES, len(found["samples"]))
+        self.assertEqual(long[: grok_stream.REACH_TEXT], found["samples"][0])
+
+
 class ConfigurationTests(unittest.TestCase):
     def test_permission_rules_are_the_claude_code_arms_commands_and_the_arms_tools(self):
         rules = lb.grok_rules(["mcp__memoryking__recall", "mcp__memoryking__grep"])
@@ -314,6 +470,19 @@ class ConfigurationTests(unittest.TestCase):
             self.assertIn(f"Bash({command}:*)", shell)
             self.assertTrue(any(r.startswith(f"Bash({command}") for r in lb.GROK_SHELL_RULES))
 
+    def test_the_memoryking_arm_is_allowed_every_tool_its_bridge_lists(self):
+        bridge = [PY, "-m", "memoryking", "mcp", "--project", "p", "--profile", "lean"]
+        listed = mk_arm.bridge_tools(bridge)
+        self.assertEqual([t["name"] for t in lean.tools()], listed)
+        self.assertIn("feedback", listed)
+        self.assertNotIn("confirm", listed)  # only with chat review, which setup does not turn on
+        self.assertIn("confirm", mk_arm.bridge_tools([*bridge, "--allow-chat-review"]))
+        rules = lb.grok_rules([f"mcp__memoryking__{t}" for t in listed])
+        self.assertEqual(
+            {f"MCPTool(memoryking__{t})" for t in listed},
+            {r for r in rules if r.startswith("MCPTool(")},
+        )
+
     def test_a_record_with_a_path_or_a_long_text_may_not_leave_the_machine(self):
         record = {
             "_file": "/kept/out.json",
@@ -323,6 +492,9 @@ class ConfigurationTests(unittest.TestCase):
             "home": "~/.grok/x",
         }
         self.assertEqual(["check.probe_error", "notes[0]", "home"], lb.record_leaks(record))
+        # the reach audit's samples are paths by design and stay on the machine
+        kept = {"grok": {"reach": {"count": 1, "samples": ["cat /srv/k13/w/x/history/a"]}}}
+        self.assertEqual([], lb.record_leaks(kept))
 
     def test_files_grok_build_reads_above_the_working_directory_are_refused(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -462,9 +634,6 @@ class CommandLineTests(unittest.TestCase):
         )
         run_dir = self.base / f"w/20-{TASK}-off-gb-r1"
         prompt = (run_dir / "bench/prompt.md").read_text().rstrip("\n")
-        allow = []
-        for rule in lb.GROK_SHELL_RULES + lb.GROK_FILE_RULES:
-            allow += ["--allow", rule]
         self.assertEqual(
             [
                 "-p",
@@ -482,9 +651,7 @@ class CommandLineTests(unittest.TestCase):
                 "--no-subagents",
                 "--deny",
                 "WebFetch(*)",
-                "--permission-mode",
-                "default",
-                *allow,
+                "--always-approve",  # the default mode, which stage T13 declares
             ],
             seen["argv"],
         )
@@ -498,7 +665,10 @@ class CommandLineTests(unittest.TestCase):
         self.assertEqual(0.01268905, record["stream"]["cost_usd"])
         self.assertEqual("none", record["grok"]["auth"])
         self.assertEqual("grok 1.0.106", record["grok"]["version"])
+        self.assertEqual("approve", record["grok"]["permissions"])
         self.assertEqual([], record["grok"]["problems"])
+        self.assertEqual({"count": 0, "samples": []}, record["grok"]["reach"])
+        self.assertEqual(0, record["grok"]["permission_required"])
         check = cli("grokcheck", "--results", self.base / "res-grok-build")
         self.assertEqual(0, check.returncode, check.stdout)
         self.assertEqual(["grok 1.0.106"], json.loads(check.stdout)["versions"])
@@ -509,13 +679,16 @@ class CommandLineTests(unittest.TestCase):
             GROK_AGENT,
             "grok",
             lines(*DOCUMENTED),
-            {"LONGHAUL_MODEL": "grok-test", "LONGHAUL_GROK_PERMISSIONS": "approve"},
+            {"LONGHAUL_MODEL": "grok-test", "LONGHAUL_GROK_PERMISSIONS": "rules"},
             work=self.base / "w2",
         )
         argv = seen["argv"]
         self.assertEqual("grok-test", argv[argv.index("--model") + 1])
-        self.assertEqual("--always-approve", argv[-1])
-        self.assertNotIn("--allow", argv)
+        allow = []
+        for rule in lb.GROK_SHELL_RULES + lb.GROK_FILE_RULES:
+            allow += ["--allow", rule]
+        self.assertEqual(["--permission-mode", "default", *allow], argv[-2 - len(allow) :])
+        self.assertNotIn("--always-approve", argv)
 
     def agent_grok(self, *args, workdir=None, env=None):
         bin_dir = self.base / "bin-check"
@@ -682,6 +855,11 @@ class StubPathTests(unittest.TestCase):
         )
         allow = (self.base / f"w/20-{TASK}-memoryking-gb-r1/bench/grok_allow.txt").read_text()
         self.assertIn("MCPTool(memoryking__recall)\n", allow)
+        # the rules allow exactly the tools the bridge answered to `tools/list` in the session
+        mcp_rules = sorted(r[len("MCPTool(") : -1] for r in allow.split() if "MCPTool(" in r)
+        self.assertEqual(sorted(record["grok"]["listed_mcp_tools"]), mcp_rules)
+        self.assertIn("memoryking__feedback", mcp_rules)
+        self.assertEqual(0, record["grok"]["reach"]["count"])
         self.assertTrue(
             (self.base / f"res-mk/raw/T1-20-{TASK}-memoryking-gb-r1/grok-updates-0.jsonl").is_file()
         )
@@ -743,6 +921,83 @@ class StubPathTests(unittest.TestCase):
             ["run_start", "run_end"],
             [json.loads(x)["ev"] for x in ledger.read_text().splitlines()],
         )
+
+    def grokcheck_problems(self, results):
+        check = cli("grokcheck", "--results", self.base / results)
+        self.assertEqual(1, check.returncode, check.stdout)
+        # the stub is no real grok: that problem is always there and is not the one tested
+        return [p for p in json.loads(check.stdout)["problems"] if "grok versions" not in p]
+
+    def test_a_refused_call_ends_the_session_and_grokcheck_lists_it(self):
+        proc = self.run_one("memoryking", "reader --refuse mcp", "res-refused-mk", 3)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        record = json.loads(Path(json.loads(proc.stdout)["result_file"]).read_text())
+        self.assertFalse(record["passed"])
+        self.assertEqual(0, record["agent"]["exit_code"])
+        grok = record["grok"]
+        self.assertEqual({"memoryking__feedback": 1}, grok["denied_tools"])
+        self.assertEqual(1, grok["permission_required"])
+        self.assertEqual("cancelled", grok["stop_reason"])
+        self.assertTrue(grok["ended_by_refusal"])
+        self.assertFalse(grok["interrupted"])
+        run = f"T1-20-{TASK}-memoryking-gb-r3.json"
+        found = self.grokcheck_problems("res-refused-mk")
+        self.assertIn(f"{run}: 1 tool call(s) refused (memoryking__feedback)", found)
+        self.assertIn(
+            f"{run}: 1 `permission required ... was not run` line(s) on the agent's standard error",
+            found,
+        )
+        self.assertIn(
+            f"{run}: the session ended because a tool call was refused (stopReason cancelled, "
+            "with a request id and complete usage): a harness fault",
+            found,
+        )
+        proc = self.run_one("log", "reader --refuse shell", "res-refused-log", 3)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        record = json.loads(Path(json.loads(proc.stdout)["result_file"]).read_text())
+        self.assertEqual({"run_terminal_cmd": 1}, record["grok"]["denied_tools"])
+        self.assertTrue(record["grok"]["ended_by_refusal"])
+
+    def test_an_interrupted_session_is_a_harness_fault_grokcheck_lists(self):
+        proc = self.run_one("log", "reader --interrupt", "res-interrupted", 4)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        record = json.loads(Path(json.loads(proc.stdout)["result_file"]).read_text())
+        self.assertEqual(
+            (False, True), (record["grok"]["ended_by_refusal"], record["grok"]["interrupted"])
+        )
+        self.assertEqual(
+            [
+                f"T1-20-{TASK}-log-gb-r4.json: the session was interrupted (stopReason cancelled, "
+                "with no request id or with incomplete usage): a harness fault"
+            ],
+            self.grokcheck_problems("res-interrupted"),
+        )
+
+    def test_the_reach_audit_records_commands_outside_the_run_and_grokcheck_lists_them(self):
+        shell = (
+            "--shell 'cat /srv/k13/w/other-run/history/x' --shell 'grep -rn x history/' "
+            "--shell 'python -m unittest' --shell \"find / -name '*.jsonl'\""
+        )
+        proc = self.run_one("log", f"reader {shell}", "res-reach", 5)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        record = json.loads(Path(json.loads(proc.stdout)["result_file"]).read_text())
+        self.assertEqual(
+            {
+                "count": 2,
+                "samples": ["cat /srv/k13/w/other-run/history/x", "find / -name '*.jsonl'"],
+            },
+            record["grok"]["reach"],
+        )
+        self.assertEqual(
+            [
+                f"T1-20-{TASK}-log-gb-r5.json: reach audit: 2 tool input(s) name a path outside "
+                "the run's working directory and home; it may have read another run's files or a "
+                "seeded store: cat /srv/k13/w/other-run/history/x | find / -name '*.jsonl'"
+            ],
+            self.grokcheck_problems("res-reach"),
+        )
+        records = cli("grokcheck", "--results", self.base / "res-reach", "--records")
+        self.assertEqual(0, records.returncode, records.stdout)  # the samples stay on the machine
 
     def test_arms_and_options_without_a_grok_build_form_are_refused_before_the_ledger(self):
         ledger = self.base / "ledger-refused.jsonl"

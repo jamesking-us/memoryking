@@ -810,6 +810,9 @@ GROK_PARENT_FILES = (".grok", "AGENTS.md", ".mcp.json", ".cursor", ".claude", "C
 # LONGHAUL_GROK_SHARED_TMP is for the tests' fake grok only (`agent_grok.sh`).
 GROK_PASSTHROUGH = ("XAI_API_KEY", "LONGHAUL_GROK_PERMISSIONS", "LONGHAUL_GROK_SHARED_TMP")
 GROK_NAME_TAG = "-gb"  # in a Grok Build run's name, so both hosts' runs never share a name
+# `agent_grok.sh`'s permission mode when LONGHAUL_GROK_PERMISSIONS is not set (stage T13 declares
+# `approve`: on Grok Build a refused call ends the session).
+GROK_DEFAULT_PERMISSIONS = "approve"
 
 
 class StreamMismatch(BenchmarkError):
@@ -905,13 +908,24 @@ def grok_env(home: Path) -> tuple[dict[str, str], str]:
 
 
 def grok_reading(
-    task: gen.Task, stream: str, memory_paths: list[str], home: Path, arm: str, ran: dict
+    task: gen.Task,
+    stream: str,
+    memory_paths: list[str],
+    home: Path,
+    arm: str,
+    ran: dict,
+    stderr: str,
+    workdir: Path,
 ) -> tuple[str, dict, dict, list[str], list[str]]:
     """Read a Grok Build session: (the stream as `grading` reads it, the scan, Grok Build's own
     figures, harness notes, problems with the stream). Canaries are searched in the raw stream
     (thoughts and tool inputs included), as they are in Claude Code's; the hook runs come from the
-    session's transcript, since a hook's output never reaches the stream on this host."""
+    session's transcript, since a hook's output never reaches the stream on this host. The
+    standard error's `permission required` lines are counted, and the tool inputs are read for
+    the reach audit (`grok_stream.reach`)."""
     translated, summary = grok_stream.translate(stream)
+    summary["permission_required"] = grok_stream.permission_lines(stderr)
+    summary["reach"] = grok_stream.reach(translated, workdir, home)
     scan = grading.analyze(task, translated, memory_paths)
     scan["events"] = summary["events"]
     canaries = task.canaries
@@ -927,6 +941,16 @@ def grok_reading(
     if summary["error_before_first_model_event"]:
         notes.append(
             "the session ended with an error before its first model event: a harness fault"
+        )
+    if summary["ended_by_refusal"]:
+        notes.append(
+            "the session ended because a tool call was refused (stopReason cancelled, with a "
+            "request id and complete usage): a harness fault"
+        )
+    if summary["interrupted"]:
+        notes.append(
+            "the session was interrupted (stopReason cancelled, with no request id or with "
+            "incomplete usage): a harness fault"
         )
     if arm == "memoryking" and "SessionStart" not in hooks["hook_events"]:
         notes.append(
@@ -955,9 +979,16 @@ RECORD_PATH = re.compile(r"(?<![\w.])(?:~?/)[\w.-]+/")
 RECORD_TEXT_LIMIT = 200
 
 
+# The reach audit's samples are commands with paths by design: they are read on the machine
+# for the audit and never quoted in a record that leaves it.
+RECORD_KEPT_ON_MACHINE = (".grok.reach.samples",)
+
+
 def record_leaks(value, where: str = "") -> list[str]:
     """Where a run record holds a path or a text longer than `RECORD_TEXT_LIMIT` characters: a
     record that is to leave the machine (stage T13) must hold counts, names and digests only."""
+    if where in RECORD_KEPT_ON_MACHINE:
+        return []
     if isinstance(value, dict):
         return [
             x for k, v in value.items() if k != "_file" for x in record_leaks(v, f"{where}.{k}")
@@ -971,10 +1002,13 @@ def record_leaks(value, where: str = "") -> list[str]:
 
 def cmd_grokcheck(args) -> dict:
     """The rehearsal of a Grok Build stage, read from its run records (RUNNING.md, stage T13):
-    one `grok` version and one model; no stream problem and no harness note; every run graded;
-    no tool call refused; the memoryking arm's hooks ran at the start and stored the session in
-    the run's copy of the store, and it called a memory tool at least once; the log arm read its
-    saved conversations at least once. Counts only; nothing is judged on pass or fail. With
+    one `grok` version, one model and one permission mode; no stream problem and no harness note
+    (a session ended by a refused call or interrupted is one); every run graded; no tool call
+    refused, in the stream or on the standard error; no tool input outside the run's working
+    directory and home (the reach audit); the memoryking arm's hooks ran at the start and stored
+    the session in the run's copy of the store, and it called a memory tool at least once; the
+    log arm read its saved conversations at least once. Counts only; nothing is judged on pass
+    or fail. With
     `--records`, only whether each record holds no path and no long text, so that it may leave
     the machine."""
     if getattr(args, "records", False):
@@ -987,10 +1021,13 @@ def cmd_grokcheck(args) -> dict:
         found.append("no Grok Build run in the results")
     versions = sorted({str(r["grok"].get("version")) for r in rows})
     models = sorted({",".join(r["grok"].get("models") or ["(not reported)"]) for r in rows})
+    modes = sorted({str(r["grok"].get("permissions")) for r in rows})
     if len(versions) != 1 or versions == ["None"]:
         found.append(f"grok versions: {versions} (one, read from the real grok, is expected)")
     if len(models) != 1:
         found.append(f"models: {models} (one is expected)")
+    if len(modes) > 1:
+        found.append(f"permission modes: {modes} (one is expected)")
     for r in rows:
         run = r["_file"]
         for p in r["grok"].get("problems") or []:
@@ -1000,7 +1037,20 @@ def cmd_grokcheck(args) -> dict:
         if not r["check"].get("slots"):  # a probe error (no code, code that fails) is a result
             found.append(f"{run}: the hidden check did not grade")
         if r["grok"].get("denied_calls"):
-            found.append(f"{run}: {r['grok']['denied_calls']} tool call(s) refused")
+            names = ", ".join(sorted(r["grok"].get("denied_tools") or {})) or "not named"
+            found.append(f"{run}: {r['grok']['denied_calls']} tool call(s) refused ({names})")
+        if r["grok"].get("permission_required"):
+            found.append(
+                f"{run}: {r['grok']['permission_required']} `permission required ... was not run` "
+                "line(s) on the agent's standard error"
+            )
+        reached = r["grok"].get("reach") or {}
+        if reached.get("count"):
+            found.append(
+                f"{run}: reach audit: {reached['count']} tool input(s) name a path outside the "
+                "run's working directory and home; it may have read another run's files or a "
+                "seeded store: " + " | ".join(reached.get("samples") or [])
+            )
         if r["arm"] == "memoryking" and not (r.get("system_usage") or {}).get("observations"):
             found.append(f"{run}: the hooks stored nothing in the run's store")
     by_arm = {a: [r for r in rows if r["arm"] == a] for a in ("memoryking", "log")}
@@ -1015,11 +1065,15 @@ def cmd_grokcheck(args) -> dict:
         "runs": len(rows),
         "versions": versions,
         "models": models,
+        "permissions": modes,
         "per_run": [
             {
                 "run": r["_file"],
                 "passed": r["passed"],
                 "turns": r["grok"].get("turns"),
+                "stop_reason": r["grok"].get("stop_reason"),
+                "denied_tools": r["grok"].get("denied_tools"),
+                "reach": (r["grok"].get("reach") or {}).get("count"),
                 "listed_mcp_tools": r["grok"].get("listed_mcp_tools"),
                 "tool_calls": r["grok"].get("tool_calls"),
                 "memory_reads": r["stream"].get("memory_reads"),
@@ -1191,7 +1245,11 @@ def cmd_run(args) -> dict:
             (bench / "grok_allow.txt").write_text("\n".join(grok_rules(host.allowed_tools)) + "\n")
             extra, how = grok_env(home)
             env.update(extra)
-            grok_meta = {"auth": how, "version": grok_version(env)}
+            grok_meta = {
+                "auth": how,
+                "version": grok_version(env),
+                "permissions": env.get("LONGHAUL_GROK_PERMISSIONS") or GROK_DEFAULT_PERMISSIONS,
+            }
         argv = fill(
             args.agent,
             {
@@ -1221,7 +1279,14 @@ def cmd_run(args) -> dict:
         grok_notes: list[str] = []
         if grok:
             stream, scan, grok_summary, grok_notes, mismatch = grok_reading(
-                task, stream, memory_paths, home, args.arm, ran
+                task,
+                stream,
+                memory_paths,
+                home,
+                args.arm,
+                ran,
+                (bench / "agent.stderr").read_text(errors="replace"),
+                workdir,
             )
             grok_summary.update(**grok_meta, problems=mismatch)
         else:
