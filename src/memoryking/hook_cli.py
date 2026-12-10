@@ -149,6 +149,12 @@ def add_hook_arguments(hk: argparse.ArgumentParser) -> None:
         "fetched pages), fenced and labelled; default off (or MEMORYKING_HOOK_THIRD_PARTY=1)",
     )
     hk.add_argument(
+        "--lines-budget",
+        type=int,
+        help="prompt hook: tokens for the lines below the page that hold the prompt's own "
+        "words (one line search; default 1000, 0 leaves them out, as MEMORYKING_HOOK_LINES=off)",
+    )
+    hk.add_argument(
         "--no-user-preferences",
         action="store_true",
         help="pre-compact and session-end: do not add a standing personal preference the user "
@@ -340,6 +346,7 @@ def run(args: argparse.Namespace) -> int:
                     ("floor", args.floor),
                     ("deadline", remaining if args.per_folder else args.deadline),
                     ("third_party", args.third_party),
+                    ("lines", args.lines_budget),
                 )
                 if value is not None
             }
