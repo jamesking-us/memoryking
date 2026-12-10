@@ -63,6 +63,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from memoryking import __version__, hooks, host_hooks, reviewing, setup_host
+from memoryking.adapters import mcp_common
 from memoryking.adapters.local_ipc import Server, request
 from memoryking.adapters.local_store import LocalStore
 from memoryking.domain.local import LocalError
@@ -70,7 +71,18 @@ from memoryking.domain.local import LocalError
 from .. import gen
 from .base import HostConfig, Scope, SeedReport, Session
 
+# The memory tools the Claude Code arm may call (`--allowed-tools`), as every earlier stage ran it.
 TOOLS = ("remember", "recall", "grep", "save_progress", "resume", "hand_off", "fetch")
+
+
+def bridge_tools(command: list[str]) -> list[str]:
+    """The tools the MCP bridge started by `command` lists: the catalog the bridge serves
+    (`mcp_common.catalog`, what its `tools/list` answers) for the command's `--profile` (lean
+    unless named) and `--allow-chat-review` (`confirm` only with it)."""
+    profile = command[command.index("--profile") + 1] if "--profile" in command else "lean"
+    return [t["name"] for t in mcp_common.catalog(profile, "--allow-chat-review" in command)]
+
+
 SOCKET_LIMIT = 100
 
 
@@ -711,7 +723,8 @@ class MemoryKing:
         credential as for Claude Code), the save hooks in `hooks/memoryking.json` (Grok Build's
         shape: no prompt hook, a session-start hook that prints nothing) and the rule
         `rules/memoryking.md`, each built by the code setup calls. The tools are listed to the
-        model as `memoryking__<tool>`; `allowed` keeps Claude Code's names, which the driver
+        model as `memoryking__<tool>`; `allowed` is every tool the bridge lists (a call no rule
+        allows ends a headless Grok Build session), in Claude Code's names, which the driver
         turns into Grok Build's permission rules."""
         self._start_daemon()
         cred = self._credential(scope)
@@ -748,7 +761,7 @@ class MemoryKing:
             "~/.grok/hooks/memoryking.json": json.dumps(installed["config"], indent=2) + "\n",
             "~/.grok/rules/memoryking.md": setup_host.grok_rule(),
         }
-        allowed = [f"mcp__memoryking__{t}" for t in TOOLS]
+        allowed = [f"mcp__memoryking__{t}" for t in bridge_tools(bridge)]
         self._scope = scope
         self.baseline = self.baseline or self._counts(scope)
         return HostConfig({}, {}, files, allowed, {}, "")

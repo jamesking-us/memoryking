@@ -21,6 +21,14 @@ and reads what the session printed. The shapes below are from Grok Build's own d
   (`{"tool_name": "memoryking__recall", "tool_input": {...}}`), as live sessions of `grok` 1.0.106
   recorded it in `updates.jsonl` (`tests/test_grok_build.py`); tools are named
   `<server>__<tool>`.
+* A tool call that no permission rule allows is refused, and on Grok Build the refusal ends
+  the whole session (a rehearsal of `grok` 1.0.106 recorded it): the call's last
+  `tool_call_update` says `User cancelled the execution` (status `failed` or `cancelled`), the
+  standard error has a line `permission required: <call> was not run, as a headless run cannot
+  ask for approval`, and `end` comes with `stopReason` `cancelled`, a `requestId` and complete
+  usage, and exit code 0. A cancel by signal is documented differently: an empty `requestId`
+  and `usage_is_incomplete`. `translate` records the first as `ended_by_refusal` and the second
+  as `interrupted`; both are harness faults.
 * The session's transcript, `$GROK_HOME/sessions/<folder>/<session id>/updates.jsonl`, holds
   Grok Build's `_x.ai/session/update` lines with each `hook_execution` (the event and each hook's
   run), as the live checks recorded it. A hook's output never reaches the model on this host.
@@ -36,6 +44,7 @@ shapes is listed in `problems`, and the driver stops loudly on it.
 from __future__ import annotations
 
 import json
+import os
 import re
 from collections import Counter
 from pathlib import Path
@@ -74,8 +83,12 @@ BUILTIN = {
 }
 BY_KIND = {"execute": "Bash", "read": "Read", "search": "Grep", "edit": "Edit", "fetch": "WebFetch"}
 META_TOOLS = ("search_tool", "use_tool")
-FINISHED = ("completed", "failed")
+FINISHED = ("completed", "failed", "cancelled")
+FAILED = ("failed", "cancelled")
 DENIED = re.compile(r"permission|denied|not allowed|refus|blocked|rejected", re.IGNORECASE)
+# What the last update of a call that no rule allowed says, and what the standard error says.
+REFUSED_TEXT = "User cancelled the execution"
+PERMISSION_LINE = re.compile(r"permission required: .* was not run", re.IGNORECASE)
 
 
 def _content_text(content) -> str:
@@ -113,6 +126,11 @@ def _raw_output_text(raw) -> str:
         if parts:
             return "\n".join(parts)
     return json.dumps(raw)
+
+
+def _call_text(event: dict) -> str:
+    """The text a tool call's event carries: its `content`, else its `rawOutput`."""
+    return _content_text(event.get("content")) or _raw_output_text(event.get("rawOutput"))
 
 
 def _grok_name(event: dict) -> str:
@@ -157,6 +175,7 @@ def translate(stream: str) -> tuple[str, dict]:
         "updates_for_unknown_calls": 0,
         "failed_calls": 0,
         "denied_calls": 0,
+        "denied_tools": {},
         "errors": 0,
         "max_turns_reached": False,
         "listed_tools": None,  # `available_commands`, when Grok Build prints it
@@ -165,6 +184,8 @@ def translate(stream: str) -> tuple[str, dict]:
     end: dict | None = None
     error: dict | None = None
     first_model_event = None
+    last: dict[str, tuple[object, str]] = {}  # each call's last status and text
+    denied: dict[str, str] = {}  # refused calls: id to the tool's name
 
     def flush() -> None:
         if pending:
@@ -181,12 +202,12 @@ def translate(stream: str) -> tuple[str, dict]:
             return
         call["done"] = True
         status = event.get("status")
-        text = _content_text(event.get("content")) or _raw_output_text(event.get("rawOutput"))
-        failed = status == "failed"
+        text = _call_text(event)
+        failed = status in FAILED
         if failed:
             s["failed_calls"] += 1
             if DENIED.search(text):
-                s["denied_calls"] += 1
+                denied[call["id"]] = call["name"]
         out.append(
             {
                 "type": "user",
@@ -245,7 +266,8 @@ def translate(stream: str) -> tuple[str, dict]:
                 "input": given if isinstance(given, dict) else {"value": given},
             }
             out.append({"type": "assistant", "message": {"content": [use]}})
-            calls[ident] = {"id": ident, "done": False, "use": use}
+            calls[ident] = {"id": ident, "done": False, "use": use, "name": name or "?"}
+            last[ident] = (event.get("status"), _call_text(event))
             if event.get("status") in FINISHED:
                 finish(calls[ident], event)
         elif kind == "tool_call_update":
@@ -256,6 +278,7 @@ def translate(stream: str) -> tuple[str, dict]:
                 continue
             if isinstance(event.get("rawInput"), dict) and not call["use"]["input"]:
                 call["use"]["input"] = event["rawInput"]
+            last[ident] = (event.get("status"), _call_text(event))
             if event.get("status") in FINISHED:
                 flush()
                 finish(call, event)
@@ -275,6 +298,11 @@ def translate(stream: str) -> tuple[str, dict]:
             s["listed_tools"] = len(names)
             s["listed_mcp_tools"] = sorted(n for n in names if is_mcp(n))
     flush()
+    for ident, (status, text) in last.items():
+        if status in FAILED and REFUSED_TEXT.lower() in text.lower():
+            denied[ident] = calls[ident]["name"]
+    s["denied_calls"] = len(denied)
+    s["denied_tools"] = dict(sorted(Counter(denied.values()).items()))
     final = end or error
     if final is not None:
         result: dict = {
@@ -291,6 +319,11 @@ def translate(stream: str) -> tuple[str, dict]:
             result["num_turns"] = final["num_turns"]
         out.append(result)
     models = (end or {}).get("modelUsage")
+    # A refusal ends the session with a request id and complete usage; a signal does not.
+    cancelled = (end or {}).get("stopReason") == "cancelled"
+    by_signal = cancelled and (
+        not (end or {}).get("requestId") or bool((end or {}).get("usage_is_incomplete"))
+    )
     usage = (end or {}).get("usage") if isinstance((end or {}).get("usage"), dict) else {}
     s.update(
         {
@@ -316,6 +349,8 @@ def translate(stream: str) -> tuple[str, dict]:
             "reasoning_tokens": usage.get("reasoning_tokens") if usage else None,
             "cost_is_partial": bool((end or {}).get("cost_is_partial")),
             "usage_is_incomplete": bool((end or {}).get("usage_is_incomplete")),
+            "ended_by_refusal": cancelled and not by_signal,
+            "interrupted": by_signal,
         }
     )
     return "\n".join(json.dumps(e) for e in out) + ("\n" if out else ""), s
@@ -393,3 +428,83 @@ def transcript_hooks(grok_home: Path) -> dict:
         "hook_runs": {e: dict(sorted(c.items())) for e, c in sorted(runs.items())},
         "hook_events": [HOOK_EVENTS.get(e, e) for e in sorted(runs) if any(runs[e].values())],
     }
+
+
+def permission_lines(stderr: str) -> int:
+    """How many `permission required: <call> was not run` lines the agent's standard error holds
+    (a call no rule allowed). A count only: the line names the call, which may hold a path."""
+    return sum(1 for line in stderr.splitlines() if PERMISSION_LINE.search(line))
+
+
+# The reach audit. With `--always-approve` the shell is not limited to the Claude Code arm's
+# commands, so each run records the tool inputs that name a place outside its own working
+# directory and home, where another run's files or a seeded store could be read.
+#
+# The rule: the words of a shell command (an argument named `command` or `cmd`), and every
+# argument, of any tool, whose name contains `path`, `file`, `dir`, `cwd`, `root` or `folder`,
+# are read as paths from the working directory (`~` is the run's home). A word is flagged when
+# that path is outside both the working directory and the run's home: an absolute path
+# elsewhere, or a relative one that climbs above the working directory with `..`. `/dev/null`
+# and a `python` or `python3` interpreter (a path whose last part is `python`, `python3` or
+# `python3.N`) are not flagged. A `cd` inside a command is not followed, and a pattern that only
+# looks like an absolute path (`grep /api x`) is flagged too; the audit explains such a case.
+SHELL_KEYS = ("command", "cmd")
+PATH_KEY = re.compile(r"path|file|dir|cwd|root|folder", re.IGNORECASE)
+WORD = re.compile(r"[^\s'\"`;|&<>=,]+")
+INTERPRETER = re.compile(r"python(3(\.\d+)?)?")
+REACH_SAMPLES = 5
+REACH_TEXT = 200
+
+
+def _inputs(value, key: str = ""):
+    """(argument text, whether it is a shell command) for each argument the rule reads."""
+    if isinstance(value, dict):
+        for k, v in value.items():
+            yield from _inputs(v, str(k))
+    elif isinstance(value, list):
+        for v in value:
+            yield from _inputs(v, key)
+    elif isinstance(value, str) and (key in SHELL_KEYS or PATH_KEY.search(key)):
+        yield value, key in SHELL_KEYS
+
+
+def outside(word: str, workdir: str, home: str) -> bool:
+    """Whether `word`, read as a path from `workdir`, is outside `workdir` and `home`."""
+    if word == "~" or word.startswith("~/"):
+        path = os.path.join(home, word[2:])
+    elif word.startswith("~"):
+        return True  # another user's home
+    else:
+        path = os.path.join(workdir, word)  # an absolute word stays itself
+    path = os.path.normpath(path)
+    if path == "/dev/null" or INTERPRETER.fullmatch(os.path.basename(path)):
+        return False
+    return not any(
+        path == base or path.startswith(base.rstrip("/") + "/") for base in (workdir, home)
+    )
+
+
+def reach(translated: str, workdir: Path, home: Path) -> dict:
+    """The reach audit of a session (the rule above), from its tool calls as `translate` gives
+    them: how many tool inputs name a path outside the run's working directory and home, and
+    the first few of them, each cut to `REACH_TEXT` characters. These are commands and paths,
+    not model prose; they stay with the run record on the machine."""
+    base, own = os.path.normpath(str(workdir)), os.path.normpath(str(home))
+    count, samples = 0, []
+    for line in translated.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if event.get("type") != "assistant":
+            continue
+        for block in event.get("message", {}).get("content", []):
+            if block.get("type") != "tool_use":
+                continue
+            for text, shell in _inputs(block.get("input")):
+                words = WORD.findall(text) if shell else [text.strip()]
+                if any(w and outside(w, base, own) for w in words):
+                    count += 1
+                    if len(samples) < REACH_SAMPLES:
+                        samples.append(text[:REACH_TEXT])
+    return {"count": count, "samples": samples}
