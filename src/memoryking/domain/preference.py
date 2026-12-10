@@ -12,7 +12,8 @@ from a tool). A sentence counts when all of these hold:
    enough, because `I always want the importer to log at debug level` is as likely a fact of one
    project as a habit of the person.
 3. Nothing in it ties it to this project or this moment: no `this`, `here`, `we`, `our`, `let's`,
-   `for now`, no path, file name, identifier, URL, port or code, and no named project.
+   `for now`, no path, file name, identifier, URL, port or code, and no named project. A date or a
+   date pattern written with slashes (`2024/03/09`, `year/month/day`) is not a path.
 4. It is a statement: not a question, not conditional or hypothetical, not about someone else, and
    short enough to be one rule (at most 300 characters).
 
@@ -68,6 +69,13 @@ CODE_LIKE = re.compile(
     r"|(?:^|\s)(?:\.{1,2}|~)?/[\w.-]+|\b[\w.-]+/[\w.-]+/"
     r"|(?:^|\s)-{1,2}[A-Za-z][\w-]*|:\d{2,5}\b|\b\d{1,3}(?:\.\d{1,3}){3}\b"
 )
+# A date or a date pattern written with slashes ("2024/03/09", "year/month/day"), standing on its
+# own: a value of a date format, not a path. Taken out before `CODE_LIKE` is applied.
+_DATE_UNIT = r"(?:year|month|day|yyyy|yy|mm|dd|y|m|d)"
+SLASH_DATE = re.compile(
+    rf"(?i)(?<![\w./-])(?:\d{{1,4}}/\d{{1,2}}/\d{{1,4}}|{_DATE_UNIT}(?:/{_DATE_UNIT}){{1,2}})"
+    r"(?![\w/-])(?!\.\w)"
+)
 NOT_A_STATEMENT = re.compile(
     r"(?i)^\s*(?:if|when|whenever|unless|suppose|imagine|what\s+if|should|can|could|would|do|does|"
     r"did|is|are|was|were|why|how|what|which|who|where|maybe|perhaps|i\s+wonder|i\s+used\s+to|"
@@ -87,6 +95,12 @@ SPEAKER = re.compile(r"^(?:User|Assistant): ")
 FENCE = re.compile(r"```.*?(?:```|\Z)", re.S)
 
 
+def code_like(text: str) -> bool:
+    """True when `text` holds a path, file name, identifier, URL, port, flag or code; a date
+    written with slashes is not one of them (`SLASH_DATE`)."""
+    return bool(CODE_LIKE.search(SLASH_DATE.sub("date", text)))
+
+
 def is_preference(sentence: str) -> bool:
     """True when one sentence of the user's own words has the shape described above."""
     text = " ".join(sentence.split())
@@ -94,7 +108,7 @@ def is_preference(sentence: str) -> bool:
         text = NOT_ONLY_HERE.sub("", text)
     if not MIN_CHARS <= len(text) <= MAX_CHARS or "?" in text:
         return False
-    if NOT_A_STATEMENT.match(text) or CODE_LIKE.search(text) or LOCAL.search(text):
+    if NOT_A_STATEMENT.match(text) or code_like(text) or LOCAL.search(text):
         return False
     if NAMED_PROJECT.search(text) or OTHERS.search(text):
         return False
@@ -130,8 +144,12 @@ def preferences(text: str) -> list[str]:
 #    standing preference`, `you prefer`, `I'll always`), and none of what vetoes a sentence above
 #    (a local word, a named project, code-like text, a rule of someone else) or a hedge (`if`,
 #    `could`, `but`, `instead`). `We settled` and `We agreed` at the start are not a local word
-#    here. A sentence with a scope phrase and no attribution (`Settled for all your projects:
-#    ...`) is not enough: it may report a fact, not state a rule.
+#    here. A sentence that opens by saying a rule was settled for every project of the user's,
+#    `Settled for all your projects: ...` (also `Agreed` or `Decided`, the scope phrase naming
+#    `your` projects and ending at a colon), is an attribution too: it says what was agreed for
+#    the user, not what is true of one project. Any other sentence with a scope phrase and no
+#    attribution (`Noted, for all your projects: the build is green`, `Confirmed, in all your
+#    projects: ...`) is not enough: it may report a fact, not state a rule.
 # 2. That turn has no question, no quotation mark, fence or quoted line and no copied text, and
 #    says nothing that narrows the rule to this project, so a `yes` cannot be answering anything
 #    else and the sentence is the assistant's own.
@@ -162,6 +180,10 @@ _PROPOSES = re.compile(
 )
 _WE_SETTLED = re.compile(
     r"(?i)^we\s+(?:settled|agreed|decided|confirmed|noted)(?:\s+(?:on|that))?\b"
+)
+_SETTLED_FOR_YOU = re.compile(
+    r"(?i)^(?:we\s+)?(?:settled|agreed|decided)\s+(?:for|in|across)\s+(?:all|every|each)\s+"
+    r"(?:of\s+)?your\s+(?:projects|repos|repositories|codebases)\s*:"
 )
 _WIDEN = re.compile(
     r"(?i),?\s*(?:and\s+)?not\s+(?:only|just)\s+(?:here|this\s+one|in\s+this\s+\w+|for\s+this\s+\w+)"
@@ -198,11 +220,12 @@ _CLAUSES = re.compile(r"\s*(?:[,.;!:]+|\s-\s|\s+and\s+)\s*")
 def is_proposal(sentence: str) -> bool:
     """True when one sentence of the assistant's turn proposes or restates a standing rule of the
     user's for every project (rule 1 above). The caller applies rule 2 to the whole turn."""
-    text = " ".join(sentence.split())
-    text = _WE_SETTLED.sub("", _WIDEN.sub("", text), count=1).strip()
+    text = _WIDEN.sub("", " ".join(sentence.split()))
+    settled = _SETTLED_FOR_YOU.match(text)
+    text = _WE_SETTLED.sub("", text, count=1).strip()
     if not MIN_CHARS <= len(text) <= MAX_CHARS or "?" in text:
         return False
-    if NOT_A_STATEMENT.match(text) or CODE_LIKE.search(text) or LOCAL.search(text):
+    if NOT_A_STATEMENT.match(text) or code_like(text) or LOCAL.search(text):
         return False
     if NAMED_PROJECT.search(text) or OTHERS.search(text) or _HEDGE.search(text):
         return False
@@ -211,7 +234,7 @@ def is_proposal(sentence: str) -> bool:
     scope = EVERY_PROJECT.search(text) or (
         _BARE_EVERY.search(text) and _YOUR_PREFERENCE.search(text)
     )
-    return bool(scope and _PROPOSES.search(text))
+    return bool(scope and (settled or _PROPOSES.search(text)))
 
 
 def is_acceptance(turn: str) -> bool:

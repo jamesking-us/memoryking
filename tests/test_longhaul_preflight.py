@@ -294,13 +294,14 @@ class EndToEndTests(unittest.TestCase):
         self.assertTrue(leak["control_found_in_sibling"])
         for view, info in leak["views"].items():
             self.assertEqual(info["label"], "clean", view)
-        # The hooks read the user's own turns only: a preference the user stated for every project
-        # arrives by the hooks alone, one the assistant reported (and the user acknowledged) does
-        # not and needs the save an agent makes with scope=user.
-        plain = pf.preflight("T3", 20, 1, only={"t3b-date-style"})[0]
-        self.assertTrue(plain["control_found_in_sibling"])
-        expected = "preference_shown" if plain["stated_by"] == "user" else "preference_absent"
-        self.assertEqual(plain["views"]["any"]["label"], expected)
+        # A preference the user stated for every project, and one the assistant stated for every
+        # project and the user's next turn accepted, arrive by the hooks alone (on this seed the
+        # user states the date format and the assistant the level casing).
+        for task, voice in (("t3b-date-style", "user"), ("t3b-log-format", "assistant")):
+            plain = pf.preflight("T3", 20, 1, only={task})[0]
+            self.assertEqual(plain["stated_by"], voice)
+            self.assertTrue(plain["control_found_in_sibling"])
+            self.assertEqual(plain["views"]["any"]["label"], "preference_shown", task)
         saved = pf.preflight("T3", 20, 1, mode="user-scope", only={"t3b-date-style"})[0]
         self.assertEqual(saved["views"]["start"]["label"], "preference_shown")
         self.assertTrue(saved["user_scope_capture"]["saved"])

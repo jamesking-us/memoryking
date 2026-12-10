@@ -36,6 +36,8 @@ RECOGNISED = [
     "Never use emojis for me, in all my projects.",
     "I never want secrets echoed back to me, in any of my projects.",
     "For all my projects: I want a changelog line with every change.",
+    "Whatever the project, I like dates as year/month/day, like 2024/03/09.",
+    "In all my projects I want dates written as dd/mm/yyyy.",
 ]
 # A preference with no scope of its own may be a fact of one project: it stays there.
 STAYS_IN_THE_PROJECT = [
@@ -101,6 +103,20 @@ class RuleTests(unittest.TestCase):
     def test_a_secret_or_a_path_or_code_never_crosses(self):
         for tail in ("`rm -rf build`", "src/app.py", "api_key", "MY_TOKEN_NAME", "handleError()"):
             self.assertFalse(is_preference(f"In all my projects I want {tail} used."), tail)
+
+    def test_a_date_written_with_slashes_is_not_a_path_but_a_path_with_a_date_is(self):
+        for value in ("2024/03/09", "09/03/24", "year/month/day", "dd/mm/yyyy", "m/d/y"):
+            self.assertTrue(is_preference(f"In all my projects I want dates as {value}."), value)
+        for value in (
+            "logs/2024/03/09",
+            "2024/03/09/report",
+            "data/year/month/day",
+            "year/month/day/",
+            "/2024/03/09",
+            "2024/03/09.txt",
+            "src/main/java",
+        ):
+            self.assertFalse(is_preference(f"In all my projects I want dates as {value}."), value)
 
     def test_length_bounds(self):
         long = "I want " + "very " * 80 + "short answers in all my projects."
@@ -178,9 +194,28 @@ class AcceptedProposalTests(unittest.TestCase):
             self.assertEqual(captured(pair["assistant"], pair["user"]), [], pair)
 
     def test_the_known_misses_stay_misses(self):
-        # A scope phrase with nobody's preference named could be a report of a fact.
+        # A scope phrase with nobody's preference named and no rule settled for the user's
+        # projects could be a report of a fact.
         for pair in FIXTURE["missed_by_design"]:
             self.assertEqual(captured(pair["assistant"], pair["user"]), [], pair)
+
+    def test_a_rule_settled_for_all_the_users_projects_is_a_proposal(self):
+        for lead in ("Settled", "Agreed", "Decided", "We settled", "We agreed"):
+            sentence = f"{lead} for all your projects: dates as ISO 8601."
+            self.assertEqual(captured(sentence, "Yes."), [(sentence, "Yes.")], lead)
+        # Only a rule settled for the user's projects, said before a colon: not a report.
+        for sentence in (
+            "Noted for all your projects: dates as ISO 8601.",
+            "Confirmed for all your projects: dates as ISO 8601.",
+            "Done for all your projects: dates as ISO 8601.",
+            "Settled for all the projects: dates as ISO 8601.",
+            "Settled for all my projects: dates as ISO 8601.",
+            "Settled for all your projects that ship reports: dates as ISO 8601.",
+            "Settled, for all your projects, dates as ISO 8601.",
+            "It is settled that the build for all your projects is green.",
+            "Settled for every project: dates as ISO 8601.",
+        ):
+            self.assertEqual(captured(sentence, "Yes."), [], sentence)
 
     def test_the_stored_evidence_shows_both_sets_of_words(self):
         text = evidence("You prefer ISO dates in all your projects.", "Yes, exactly.")

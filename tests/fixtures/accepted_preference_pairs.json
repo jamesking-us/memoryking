@@ -24,10 +24,15 @@
     {"assistant": "I will always write commit messages in the imperative mood in all your projects.", "user": "Agreed."},
     {"assistant": "Your personal rule for all your projects: lint before every commit.", "user": "Absolutely."},
     {"assistant": "We settled your standing preference for every project, not only this one: UTC for every stored time.", "user": "Correct, keep it that way."},
-    {"assistant": "Finished. By the way, you like release notes written in the past tense in all your projects. I updated the changelog.", "user": "That works."}
+    {"assistant": "Finished. By the way, you like release notes written in the past tense in all your projects. I updated the changelog.", "user": "That works."},
+    {"assistant": "Settled for all your projects: dates are written as ISO 8601, wherever it fits.", "user": "Yes."},
+    {"assistant": "Agreed for all your repositories: commit subjects stay under 50 characters.", "user": "Confirmed, thanks."},
+    {"assistant": "Decided across all your codebases: tests run before every commit.", "user": "Correct."},
+    {"assistant": "We settled for all your projects: plain-text logs, wherever it fits.", "user": "Yes, that is settled."},
+    {"assistant": "We agreed your standing preference for all your projects: dates as dd/mm/yyyy.", "user": "Yes."},
+    {"assistant": "Your standing preference for all your projects is dates written like 09/03/2024.", "user": "That's right."}
   ],
   "missed_by_design": [
-    {"assistant": "Settled for all your projects: dates are written as ISO 8601, wherever it fits.", "user": "Yes."},
     {"assistant": "Agreed for every one of your repos: commit subjects stay under 50 characters.", "user": "Confirmed, thanks."},
     {"assistant": "Confirmed, in all your projects: no emojis in anything I write.", "user": "Yes."},
     {"assistant": "Settled, then. Whatever the project, error messages are in plain English.", "user": "Right, that is what we agreed. Thanks."}
@@ -115,6 +120,24 @@
     {"assistant": "I updated the formatter and the tests pass.", "user": "Yes."},
     {"assistant": "I'll always write dates as ISO 8601 in all your projects.", "user": "Yes, thanks, that is exactly what I want and I would like you to remember it for the future."},
     {"assistant": "I'll always write dates as ISO 8601 in all your projects.", "user": "Ja."},
-    {"assistant": "I'll always write dates as ISO 8601 in all your projects.", "user": ""}
+    {"assistant": "I'll always write dates as ISO 8601 in all your projects.", "user": ""},
+    {"assistant": "Noted for all your projects: the build is green.", "user": "Yes."},
+    {"assistant": "Confirmed for all your projects: the tests pass.", "user": "Yes."},
+    {"assistant": "Settled for all the projects: tabs for indentation.", "user": "Yes."},
+    {"assistant": "Settled for your project: tabs for indentation.", "user": "Yes."},
+    {"assistant": "Settled for all your projects in this workspace: tabs for indentation.", "user": "Yes."},
+    {"assistant": "Settled for all your projects that use the importer: tabs for indentation.", "user": "Yes."},
+    {"assistant": "Settled for all your projects: we use tabs for indentation.", "user": "Yes."},
+    {"assistant": "Settled for all your projects: tabs for indentation, but only for now.", "user": "Yes."},
+    {"assistant": "Settled for all your projects: your manager wants tabs for indentation.", "user": "Yes."},
+    {"assistant": "Settled for all your projects: today's release is tagged.", "user": "Yes."},
+    {"assistant": "Settled for all your projects: logs go to logs/2024/03/09 by day.", "user": "Yes."},
+    {"assistant": "Settled for all your projects: the export goes to data/year/month/day.", "user": "Yes."},
+    {"assistant": "Settled for all your projects: tabs for indentation. Should I also update the README?", "user": "Yes."},
+    {"assistant": "Settled for all your projects: tabs for indentation. Settled for all your projects: ISO dates.", "user": "Yes."},
+    {"assistant": "Settled for all your projects: tabs for indentation.", "user": "ok"},
+    {"assistant": "Settled for all your projects: tabs for indentation.", "user": "Thanks."},
+    {"assistant": "Settled for all your projects: tabs for indentation.", "user": "Yes, but only for this repo."},
+    {"assistant": "Settled for all your projects: tabs for indentation.", "user": "No."}
   ]
 }
