@@ -89,6 +89,7 @@ class Grep(TypedDict):
     time_range: NotRequired[dict[str, Any]]
     order: NotRequired[Literal["newest", "oldest"]]
     offset: NotRequired[int]
+    max_records: NotRequired[int]
     max_output_tokens: int
     tokenizer: str
     format: NotRequired[Literal["json", "text"]]

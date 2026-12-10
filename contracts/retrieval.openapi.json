@@ -790,6 +790,12 @@
                         "maximum": 1000000,
                         "description": "Skip this many matching lines, to read the next page of the same search (`next_offset` of the previous reply). Default 0."
                       },
+                      "max_records": {
+                        "type": "integer",
+                        "minimum": 1,
+                        "maximum": 20000,
+                        "description": "Read nothing when more records than this hold the words: the reply says how many hold them, at least, and asks for narrower words. For a caller with a short deadline, such as the prompt hook. Default 20000, the search's own limit."
+                      },
                       "max_output_tokens": {
                         "type": "integer",
                         "minimum": 1,

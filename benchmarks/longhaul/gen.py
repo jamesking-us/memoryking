@@ -766,15 +766,17 @@ def distractor_statement(
         # In a sibling project the same component is stated too, with a value of its own.
         own = project.endswith("-fork") and rng.random() < 0.5
         voice = rng.choice(VOICES)
-        text = say(
-            kind,
-            f,
-            s,
-            rng.choice(values),
-            rng,
-            subject=f.subject if own else rng.choice(f.other_subjects),
-            voice=voice,
-        )
+        value = rng.choice(values)
+        subject = f.subject if own else rng.choice(f.other_subjects)
+        if s.flag is not None and not own and (f.id, s.name) in (avoid or {}):
+            # An on/off slot's sentence names its own component and `say` ignores `subject`, so
+            # this near-miss restated the fact a task of the group needs, with a drawn value
+            # (amendment 13). It is stated for the other component in the general form, with
+            # no draw of its own, so every other sentence of every history stays the same.
+            table = CONFIRMED if voice == "assistant" and kind in CONFIRMED else STATEMENTS
+            text = table[kind][0].format(s=subject, a=s.attr, p=prose(s, value), o="")
+        else:
+            text = say(kind, f, s, value, rng, subject=subject, voice=voice)
         return f, [(voice, text)], voice == "assistant" and rng.random() < 0.5
     if roll < 0.74:  # same component, another attribute
         attr = rng.choice(s.others) if s.others else "owner"

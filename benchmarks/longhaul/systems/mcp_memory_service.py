@@ -254,6 +254,33 @@ class McpMemoryService:
         )
         return json.loads(text)
 
+    def _plugin_server(self, env: dict[str, str]) -> dict:
+        """The MCP server entry of the plugin's own `.mcp.json`, run from the pinned install.
+        From 13.2.1 on it is `uvx --from mcp-memory-service[sqlite]==<version> memory server` on the
+        default local backend, with `MCP_HYBRID_SYNC_OWNER=http`: the same `memory server` of this
+        install, given the plugin's variables. Up to 13.0.0 it ran `python -m
+        mcp_memory_service.server` with the hybrid backend, which syncs to Cloudflare (an account),
+        so the local sqlite-vec backend was used instead. Either way the server opens the same
+        database as the HTTP server and the hooks."""
+        manifest = self.hooks_source() / ".mcp.json"
+        entry = {}
+        if manifest.is_file():
+            entry = json.loads(manifest.read_text()).get("mcpServers", {}).get("memory", {})
+        args = [str(a) for a in entry.get("args", [])]
+        if entry.get("command") == "uvx" and "memory" in args:
+            plugin_env = {
+                k: str(v)
+                for k, v in (entry.get("env") or {}).items()
+                if k != "MCP_MEMORY_STORAGE_BACKEND"
+            }
+            return {
+                "command": str(self.bin),
+                "args": args[args.index("memory") + 1 :],
+                "env": {**plugin_env, **env},
+            }
+        py = self.home / "venv/bin/python"
+        return {"command": str(py), "args": ["-m", "mcp_memory_service.server"], "env": env}
+
     def host(self, workdir: Path, scope: Scope) -> HostConfig:
         env = self._vars()
         if not (self.plugin and self.plugin_available() and self.http_port):
@@ -269,21 +296,9 @@ class McpMemoryService:
                 env={},
                 prompt_note="",
             )
-        # The plugin's .mcp.json runs `python -m mcp_memory_service.server` with the hybrid
-        # backend, which syncs to Cloudflare (an account); the local sqlite-vec backend is used
-        # instead, on the same database the HTTP server and the hooks use.
-        py = self.home / "venv/bin/python"
         skill = (self.hooks_source() / "skills/remember-session/SKILL.md").read_text()
         return HostConfig(
-            mcp={
-                "mcpServers": {
-                    "memory": {
-                        "command": str(py),
-                        "args": ["-m", "mcp_memory_service.server"],
-                        "env": env,
-                    }
-                }
-            },
+            mcp={"mcpServers": {"memory": self._plugin_server(env)}},
             settings=self._hooks_settings(),
             files={".claude/skills/remember-session/SKILL.md": skill},
             allowed_tools=["mcp__memory", "Skill"],

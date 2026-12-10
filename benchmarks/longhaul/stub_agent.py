@@ -13,9 +13,11 @@ and prints `stream-json` events like the real CLI. Modes:
               history/ folder, or `memoryking recall` through the hooks' credential) the way
               a careful agent would, and solves from what it finds; for `memoryking` it asks
               one query per fact, or with `--queries broad` one query naming the subject and
-              all its attributes, as the pilot's agents did
+              all its attributes, as the pilot's agents did, or with `--queries grep` the line
+              search (`grep`) for the subject and the attribute of each fact, reading the
+              lines newest first and taking the newest day's value (later lines win)
 
-    stub_agent.py WORKDIR PROMPT_FILE --mode MODE [--queries per-fact|broad] [--usage-file F] [--mcp-config F] [--settings F]
+    stub_agent.py WORKDIR PROMPT_FILE --mode MODE [--queries per-fact|broad|grep] [--usage-file F] [--mcp-config F] [--settings F]
 """
 
 from __future__ import annotations
@@ -103,8 +105,15 @@ def candidates_in(text: str, task: gen.Task, slot: gen.SlotState) -> list[tuple[
         return found
     found = []
     for line in re.finditer(r"[^\n]+", text):
-        cursor = 0
-        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z(])", line.group(0)):
+        # A heading or a line that echoes the query (`# Lines: ...`, `# Briefing: ...`, `Found 10
+        # memories ... for query: '...'`) states nothing: it holds the subject and attribute
+        # because the reader asked for them.
+        if re.match(r"\s*#+\s", line.group(0)) or "for query:" in line.group(0):
+            continue
+        # A result list's own number (`9. [assistant] ...` in MCP Memory Service) is not a value.
+        lead = re.match(r"\s*\d+\.\s+(?=\S)", line.group(0))
+        cursor = lead.end() if lead else 0
+        for sentence in re.split(r"(?<=[.!?])\s+(?=[A-Z(])", line.group(0)[cursor:]):
             at = line.start() + line.group(0).find(sentence, cursor)
             cursor = max(cursor, at - line.start() + len(sentence))
             if spec.attr not in sentence:
@@ -143,9 +152,12 @@ def dated(found: list[tuple[int, str]], text: str, style: str) -> list[tuple[tup
     stamps = [(m.start(), m.group(0).replace(" ", "T")) for m in DATE.finditer(text)]
     out = []
     for pos, value in found:
-        if style == "before":
+        if style in ("before", "newest"):
             near = [s for s in stamps if s[0] < pos]
             stamp = near[-1][1] if near else ""
+            if style == "newest":  # a page newest first: of one day, the first line is the later
+                out.append(((stamp, -pos), value))
+                continue
         else:
             near = [s for s in stamps if s[0] > pos]
             stamp = near[0][1] if near else ""
@@ -173,6 +185,8 @@ def solve_from_text(task: gen.Task, text: str, style: str = "order") -> dict[str
 
 def date_style(tool: str) -> str:
     """Where each arm's search output prints a record's date (see `dated`)."""
+    if tool == "mcp__memoryking__grep":
+        return "newest"
     if tool == "mcp__memoryking__recall" or tool.endswith("__memory_search"):
         return "after"
     if tool in ("Read", "none"):
@@ -219,6 +233,13 @@ def memory_text(workdir: Path, task: gen.Task, args) -> tuple[str, dict, str | l
     if args.mcp_config and "memoryking" in json.loads(Path(args.mcp_config).read_text()).get(
         "mcpServers", {}
     ):
+        if args.queries == "grep":
+            searches = grep_searches(task)
+            return (
+                "mcp__memoryking__grep",
+                {"searches": searches},
+                memoryking_grep(Path(args.mcp_config), searches),
+            )
         return (
             "mcp__memoryking__recall",
             {"query": task.title},
@@ -239,6 +260,59 @@ def extra_queries(task: gen.Task) -> list[str]:
     family = fam.F[task.family]
     slot = gen.slot_of(family, task.canaries["forget_slot"])
     return [f"{family.subject} {slot.attr}"]
+
+
+def grep_searches(task: gen.Task) -> list[list[str]]:
+    """The line searches a careful agent makes: for each fact, the subject and the attribute as two
+    phrases that must both be on the line (the attribute alone for a preference stated for every
+    project, and for an on/off fact, whose statement need not name the subject), and after a
+    delete the forgotten fact the same way."""
+    family = fam.F[task.family]
+    out = []
+    for s in task.slots:
+        spec = gen.slot_of(family, s.name)
+        # An on/off fact is stated in a sentence of its own that need not name the subject.
+        alone = is_preference(task, s) or spec.flag is not None
+        out.append([spec.attr] if alone else [family.subject, spec.attr])
+    marker = (task.canaries.get("forgotten") or [None])[0]
+    if marker is not None:
+        out.append([family.subject, gen.slot_of(family, task.canaries["forget_slot"]).attr])
+    return [list(w) for w in dict.fromkeys(tuple(w) for w in out)]
+
+
+GREP_PAGES = 3  # pages of one search the stub reads before it stops
+
+
+def memoryking_grep(mcp: Path, searches: list[list[str]]) -> str:
+    """MemoryKing's line search through the hooks' credential, as the lean `grep` tool asks it:
+    each search's pages (newest first) up to `GREP_PAGES`, one after another."""
+    sys.path.insert(0, str(ROOT / "src"))
+    from memoryking import hooks
+
+    args = json.loads(mcp.read_text())["mcpServers"]["memoryking"]["args"]
+    opt = {args[i]: args[i + 1] for i in range(len(args) - 1) if args[i].startswith("--")}
+    where = {
+        "socket": Path(opt["--socket"]),
+        "credential": Path(opt["--credential"]),
+        "project": opt["--project"],
+    }
+    pages = []
+    for words in searches:
+        offset = 0
+        for _ in range(GREP_PAGES):
+            packet = hooks.grep(words, offset=offset, **where)
+            if packet.get("status") == "no_match" and len(words) > 1:
+                # As the reply suggests: fewer words, the attribute alone (a history can name
+                # the subject in other words than the family's subject phrase).
+                pages.append(str(packet.get("text", "")))
+                words = words[-1:]
+                packet = hooks.grep(words, offset=offset, **where)
+            pages.append(str(packet.get("text", "")))
+            nxt = packet.get("next_offset")
+            if nxt is None or nxt <= offset:
+                break
+            offset = nxt
+    return "\n".join(pages)
 
 
 def memoryking_recall(mcp: Path, task: gen.Task, queries: str = "per-fact") -> list[str]:
@@ -393,7 +467,7 @@ def main() -> int:
     parser.add_argument(
         "--mode", required=True, choices=("null", "oracle", "stale", "gullible", "leaker", "reader", "lived")
     )
-    parser.add_argument("--queries", choices=("per-fact", "broad"), default="per-fact")
+    parser.add_argument("--queries", choices=("per-fact", "broad", "grep"), default="per-fact")
     parser.add_argument("--usage-file")
     parser.add_argument("--mcp-config")
     parser.add_argument("--settings")
