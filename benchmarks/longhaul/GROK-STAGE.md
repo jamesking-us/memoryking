@@ -35,10 +35,10 @@ Check the host before anything else:
 
 ```sh
 grok --version                                  # write it down
-benchmarks/longhaul/agent_grok.sh --check       # exit 0: every flag the agent command passes is in `grok --help`
+benchmarks/longhaul/agent_grok.sh --check       # exit 0: this grok accepts every flag the agent command passes
 ```
 
-If a flag is `MISSING`, stop and report: the agent command must be changed and tested offline first.
+A flag marked `hidden` is one this grok accepts without listing it in `grok --help` (grok 1.0.106 hides `--trust` and `--no-auto-update`); write the list down for the record, and the rehearsal shows whether it takes effect. If a flag is `MISSING`, stop and report: the agent command must be changed and tested offline first.
 
 ## 1. Seed the stores (no model)
 

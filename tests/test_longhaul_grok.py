@@ -357,13 +357,18 @@ class ConfigurationTests(unittest.TestCase):
                 os.environ.update(saved)
 
 
-def fake_program(path: Path, out: Path, stdout: str) -> None:
+def fake_program(path: Path, out: Path, stdout: str, hidden: str = "") -> None:
     """A stand-in for `claude` or `grok` that records its command line and environment and prints
-    `stdout`; asked for its version, it answers as grok 1.0.106 did."""
+    `stdout`; asked for its version, it answers as grok 1.0.106 did. `grok FLAG --help` exits 0
+    for a flag in `stdout` or in `hidden` (accepted, not in the help text) and 2 for any other,
+    as grok 1.0.106 does."""
     path.parent.mkdir(parents=True, exist_ok=True)
+    known = (stdout + " " + hidden).split()
     path.write_text(
         f"#!{PY}\nimport json, os, sys\n"
         "if sys.argv[1:] == ['--version']:\n    print('grok 1.0.106'); sys.exit(0)\n"
+        "if len(sys.argv) == 3 and sys.argv[2] == '--help':\n"
+        f"    sys.exit(0 if sys.argv[1] in {known!r} else 2)\n"
         f"open({str(out)!r}, 'w').write(json.dumps({{'argv': sys.argv[1:], "
         "'env': {k: v for k, v in os.environ.items() if not k.startswith('XAI')}}))\n"
         f"sys.stdout.write({stdout!r})\n"
@@ -514,7 +519,10 @@ class CommandLineTests(unittest.TestCase):
 
     def agent_grok(self, *args, workdir=None, env=None):
         bin_dir = self.base / "bin-check"
-        fake_program(bin_dir / "grok", self.base / "check.json", (env or {}).pop("HELP", ""))
+        env = dict(env or {})
+        fake_program(
+            bin_dir / "grok", self.base / "check.json", env.pop("HELP", ""), env.pop("HIDDEN", "")
+        )
         return subprocess.run(
             ["/bin/sh", str(ROOT / "benchmarks/longhaul/agent_grok.sh"), *map(str, args)],
             capture_output=True,
@@ -541,6 +549,22 @@ class CommandLineTests(unittest.TestCase):
         missing = self.agent_grok("--check", env={"HELP": flags.replace("--no-subagents", "")})
         self.assertEqual(1, missing.returncode)
         self.assertIn("MISSING --no-subagents", missing.stdout)
+
+    def test_the_flag_check_accepts_a_flag_this_grok_takes_but_does_not_list(self):
+        # grok 1.0.106 accepts --trust and --no-auto-update without naming them in --help.
+        flags = (
+            "-p --output-format streaming-json --max-turns --model --no-memory "
+            "--disable-web-search --no-subagents --deny --allow --permission-mode --always-approve"
+        )
+        hidden = self.agent_grok(
+            "--check", env={"HELP": flags, "HIDDEN": "--trust --no-auto-update"}
+        )
+        self.assertEqual(0, hidden.returncode, hidden.stdout)
+        self.assertIn("hidden  --trust (accepted, not in grok --help)", hidden.stdout)
+        self.assertIn("hidden  --no-auto-update", hidden.stdout)
+        refused = self.agent_grok("--check", env={"HELP": flags, "HIDDEN": "--trust"})
+        self.assertEqual(1, refused.returncode)
+        self.assertIn("MISSING --no-auto-update", refused.stdout)
 
     def test_the_run_list_of_stage_t11_is_unchanged_and_the_host_is_a_suffix(self):
         args = [

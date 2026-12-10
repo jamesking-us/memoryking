@@ -2,7 +2,7 @@
 # The agent command of the long-history benchmark on Grok Build: one headless Grok Build session.
 #
 #   agent_grok.sh WORKDIR PROMPT_FILE ALLOW_FILE
-#   agent_grok.sh --check     the grok version, and whether `grok --help` names every flag below
+#   agent_grok.sh --check     the grok version, and whether this grok accepts every flag below
 #
 # The driver (`run --host grok-build`) starts it with a scrubbed environment: a fresh HOME, and
 # GROK_HOME set to that home's .grok, which holds the arm's own files and nothing else (for the
@@ -37,9 +37,16 @@ if [ "${1:-}" = "--check" ]; then
   grok --version
   help=$(grok --help 2>&1)
   missing=0
+  # A flag that `grok --help` does not list may still be one this grok accepts (some are hidden
+  # from the help text): it counts as present when `grok FLAG --help` exits 0 while a flag no
+  # grok has exits with an error. Whether a hidden flag also takes effect is for the rehearsal
+  # to show (for --trust: the hooks ran and `grok inspect` shows the folder trusted).
+  if grok --longhaul-no-such-flag --help > /dev/null 2>&1; then strict=0; else strict=1; fi
   for flag in $FLAGS; do
     if printf '%s\n' "$help" | grep -q -e "$flag"; then
       echo "ok      $flag"
+    elif [ "$strict" = 1 ] && grok "$flag" --help > /dev/null 2>&1; then
+      echo "hidden  $flag (accepted, not in grok --help)"
     else
       echo "MISSING $flag"
       missing=1
