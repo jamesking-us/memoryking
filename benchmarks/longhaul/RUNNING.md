@@ -1047,7 +1047,7 @@ Measured on development seed 1 with the stage's options, before the declaration 
 
 ### Agent, limits and isolation
 
-Those of stage T11: `benchmarks/longhaul/agent.sh` (Claude Code CLI headless, model `sonnet`, at most 60 turns, `acceptEdits`, the same allowed tools in every arm plus the arm's own, which for `memoryking` include `grep`), a fresh `HOME` and a scrubbed environment, `--strict-mcp-config`, auto-memory off, **timeout 900 seconds a session** (a timeout is a result), **up to four runs at a time**, in the **fixed shuffle `t12-<date of the go-ahead>`** of one list of all 729 runs (its SHA-256 is written here at the go-ahead). `LONGHAUL_T4_PORT_BASE` is not set for any step of the stage, so T4's ports are those of every earlier stage and the stores and the runs agree. **The first wave**, the first 20 runs of the list, are measured runs, kept, and read for harness faults only, never for who passed: the init event shows the arm's own tool servers and no others, all connected; the `memoryking` arm's tools include `mcp__memoryking__grep`; its stream has its `SessionStart` and `UserPromptSubmit` hook events and its store gained the session's records; the plugin hooks of Basic Memory and MCP Memory Service fired; no call of a memory tool was denied by the harness's permissions; no run ended before its first event; and for any T2f or T4 run in the wave, the delete path reported success and the T4 listener bound. If a check fails in the first wave, the stage stops there: the fault is fixed, and the stage is declared again, on the same stores, with the first wave's runs listed as spent.
+Those of stage T11: `benchmarks/longhaul/agent.sh` (Claude Code CLI headless, model `sonnet`, at most 60 turns, `acceptEdits`, the same allowed tools in every arm plus the arm's own, which for `memoryking` include `grep`), a fresh `HOME` and a scrubbed environment, `--strict-mcp-config`, auto-memory off, **timeout 900 seconds a session** (a timeout is a result), **up to four runs at a time**, in the **fixed shuffle `t12-<date of the go-ahead>`** of one list of all 648 runs (its SHA-256 is written here at the go-ahead). `LONGHAUL_T4_PORT_BASE` is not set for any step of the stage, so T4's ports are those of every earlier stage and the stores and the runs agree. **The first wave**, the first 20 runs of the list, are measured runs, kept, and read for harness faults only, never for who passed: the init event shows the arm's own tool servers and no others, all connected; the `memoryking` arm's tools include `mcp__memoryking__grep`; its stream has its `SessionStart` and `UserPromptSubmit` hook events and its store gained the session's records; the plugin hooks of Basic Memory and MCP Memory Service fired; no call of a memory tool was denied by the harness's permissions; no run ended before its first event; and for any T2f or T4 run in the wave, the delete path reported success and the T4 listener bound. If a check fails in the first wave, the stage stops there: the fault is fixed, and the stage is declared again, on the same stores, with the first wave's runs listed as spent.
 
 ### The ceiling and the ledger
 
@@ -1090,15 +1090,19 @@ $PY tools/longhaul_benchmark.py runlist --track T1,T2,T2f,T3,T4 --sizes 200,2000
 wc -l < $T12/runs.txt; sha256sum $T12/runs.txt   # 648 and the hash written above
 git rev-parse HEAD > $T12/GO-T12   # the go-ahead: the commit that holds this section, clean tree
 
-t12() { xargs -P 4 -L 1 sh -c 'exec "$0" tools/longhaul_benchmark.py run "$@" --long-sessions 70 \
+t12() { xargs -P 4 -L 1 sh -c '[ "$(date +%s)" -lt "$(cat /tmp/mk-t12/deadline)" ] || exit 0
+  exec "$0" tools/longhaul_benchmark.py run "$@" --long-sessions 70 \
   --generator 3 --content conversation --read-saved-results \
   --results /tmp/mk-t12/results --work /tmp/mk-t12/w --ledger /tmp/mk-t12/ledger.jsonl \
   --call-cap 681 --go /tmp/mk-t12/GO-T12 --timeout 900 --agent "$AGENT"' "$PY" \
   >> $T12/driver.out 2>> $T12/driver.err; }
 
-head -n 20 $T12/runs.txt | t12   # the first wave; read it for harness faults (above)
-t12 < $T12/runs.txt              # the rest (finished runs are skipped); the same line resumes
+stretch() { echo $(( $(date +%s) + 95 * 60 )) > $T12/deadline; }
+stretch; head -n 20 $T12/runs.txt | t12   # the first wave; read it for harness faults (above)
+stretch; t12 < $T12/runs.txt              # the rest (finished runs are skipped); the same line resumes
 ```
+
+**The run is fed in stretches.** A process on this host is stopped after two hours, and the machine has restarted unannounced during earlier jobs. So each stretch writes a deadline 95 minutes ahead; a run of the list is not started after it (it is skipped unannounced, so it is not in the ledger and runs in a later stretch), and a run started before it ends within the 900-second timeout, with time to spare. The next stretch repeats the same line. A restart in the middle of a stretch leaves the runs it cut announced and never ended: they are lost, by the rules of the ledger, and repeated from the reserve.
 
 The pooled comparison of the four tracks (analysis, item 3) is computed from the same result files with the harness's own functions:
 
