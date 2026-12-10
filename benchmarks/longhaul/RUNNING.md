@@ -1039,7 +1039,7 @@ Measured on development seed 1 with the stage's options, before the declaration 
 | `basic_memory` (1.1.0) | 200 | 7,241 (one store, T1 group 0: writing 608, `reindex` 6,633) | 313 | 3,653 to 7,116 |
 | `basic_memory` | 2,000 | not seeded (above) | | not attempted |
 | `mcp_memory_service` (13.3.0) | 200 | 277 to 541 (eight stores) | 36.7 to 38.2 | 211 to 268 |
-| `mcp_memory_service` (13.3.0) | 2,000 | not measured: a store of seed 1 was stopped unfinished by a restart of the host after about an hour, at about 230 MB |  | 6,401 to 8,092 |
+| `mcp_memory_service` (13.3.0) | 2,000 | not yet measured: two attempts (development seed 1, T1 group 0, one process alone) were stopped unfinished by restarts of the machine after about an hour each, at about 230 MB of the about 380 a store holds |  | 6,401 to 8,092 |
 | `log` | 200 | under 1 (eight stores) | 4.1 | under 1 |
 | `log` | 2,000 | not seeded here | | under 1 |
 
