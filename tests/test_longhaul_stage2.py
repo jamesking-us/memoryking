@@ -205,6 +205,43 @@ class UserScopeRuleTests(unittest.TestCase):
                     self.assertLess(len(saved[0]), 200)  # the sentence, not the whole turn
         self.assertEqual(mk_arm.user_scope_saves(sessions_two_projects()[0]), [])
 
+    def test_the_hooks_keep_each_wording_of_a_preference_for_every_project_and_no_other(self):
+        # Every template of the generator, for every value of every slot, in the voice it is
+        # written in: the user's own sentence, or the assistant's followed by the user's closing
+        # turn. Only a preference stated for every project, of a slot a T3b task asks for, and
+        # (said by the assistant) acknowledged by the user reaches the user scope; a preference for
+        # this project only, a near miss, a decision or a plain closing never does.
+        from memoryking.domain.preference import accepted_proposals, preferences
+
+        t3b = set(gen.T3B_SLOT.values())
+        report = "Finished for now: small cleanup in pkg/mod.py, nothing else touched."
+        for f in fam.F.values():
+            for slot in f.slots:
+                values = [v for v, _ in slot.pool]
+                for n, value in enumerate(values):
+                    old = values[(n + 1) % len(values)]
+                    words = dict(s=f.subject, a=slot.attr, p=gen.prose(slot, value))
+                    words["o"] = gen.prose(slot, old)
+                    for kind, templates in gen.STATEMENTS.items():
+                        expected = kind == "preference_global" and slot.name in t3b
+                        for template in templates:
+                            text = template.format(**words)
+                            turn = "Please review the README wording. " + text
+                            if expected:
+                                self.assertEqual(preferences(turn), [text], text)
+                            elif kind != "preference_global":
+                                self.assertEqual(preferences(turn), [], text)
+                    for kind, templates in gen.CONFIRMED.items():
+                        for template in templates:
+                            text = template.format(**words)
+                            for closing in gen.CLOSING_ACKS + gen.CLOSINGS:
+                                pieces = [f"Assistant: {text} {report}", f"User: {closing}"]
+                                found = accepted_proposals(pieces)
+                                if kind != "preference_global" or closing in gen.CLOSINGS:
+                                    self.assertEqual(found, [], (text, closing))
+                                elif slot.name in t3b:
+                                    self.assertEqual([s for s, _ in found], [text], (text, closing))
+
 
 class MemoryKingUserScopeTests(unittest.TestCase):
     statement = (

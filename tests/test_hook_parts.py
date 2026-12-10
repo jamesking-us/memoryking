@@ -345,6 +345,29 @@ class DeadlineTests(PartsCase):
         for n in range(90):
             self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
 
+    def test_a_session_end_finished_by_later_runs_records_the_users_turns_once(self):
+        # A run that stops early (here at its bound of parts; a busy machine stops it at its
+        # deadline the same way) leaves the user's turns to the run that finishes the session,
+        # which records them as one run that had the time would.
+        self.write([turn(n, 200) for n in range(30)])
+        with patch.object(host_hooks, "RUN_PARTS", 1):
+            first = self.save()
+            self.assertGreater(first["remaining"], 0)
+            self.assertNotIn("user_observation", first)
+            runs = 1
+            while "remaining" in self.save():
+                runs += 1
+        self.assertGreater(runs, 1)
+        users = [t for _, _, t in self.stored("user-claude")]
+        self.assertEqual(len(users), 1)
+        for n in range(30):
+            self.assertEqual(self.count(f"Ledger entry {n:04d} "), 1, n)
+            self.assertEqual(users[0].count(f"Ledger entry {n:04d} "), 1 - n % 2, n)
+        # The same transcript stored by one run, as another session: the same record.
+        whole = self.save(event={"session": "sess-two"})
+        self.assertNotIn("remaining", whole)
+        self.assertEqual([t for _, _, t in self.stored("user-claude")], users * 2)
+
     def test_no_time_at_all_stores_nothing_and_loses_nothing(self):
         self.write([turn(n) for n in range(12)])
         first = self.save(budget=-1)

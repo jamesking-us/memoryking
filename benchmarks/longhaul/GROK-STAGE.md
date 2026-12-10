@@ -31,6 +31,8 @@ export LONGHAUL_GROK_LOGIN_HOME="$HOME/.grok"   # the folder that holds the logi
 mkdir -p "$T13" "$W"
 ```
 
+**Where `/tmp` is cleared at boot** (a `tmpfs`, as on many Linux systems), keep the stores on a disk that survives a restart and give them the path above through a link, so the run list's hash is unchanged: `mkdir -p /srv/k13/t13 && ln -sfn /srv/k13/t13 /tmp/mk-t13`, before the `mkdir` line, and again after every restart. The harness does not resolve the link: the run lines name `/tmp/mk-t13`.
+
 **Every one of these must be exported** (`export NAME=...`, as above, not `NAME=...`): the driver and `agent_grok.sh` read the `LONGHAUL_*` ones from the environment, and a variable that is set but not exported is empty there. The helpers below (`rehearse`, `t13`) do not rely on it: they pass the directories and the agent command to each run as arguments, and stop with a message when one is empty. Check with `env | grep -e '^PY=' -e '^T13=' -e '^W=' -e '^AGENT=' -e '^LONGHAUL_'`: every line above is listed.
 
 Check the host before anything else:
