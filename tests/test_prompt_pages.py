@@ -352,6 +352,28 @@ class LineWordsTests(unittest.TestCase):
         self.assertIsNone(host_hooks.line_words(ASK, ["header one", "column two", "nothing"]))
         self.assertIsNone(host_hooks.line_words(ASK, []))
 
+    def test_a_pair_the_records_hold_in_one_repeated_sentence_alone_is_not_the_topic(self):
+        # Every session closes with the same sentence, and the prompt happens to share two of
+        # its words; the subject is what the records say different things about.
+        ask = "Touch nothing else: implement write_orders in the orders export with the header."
+        close = " Finished for now: small cleanup in orders/export.py, nothing else touched."
+        texts = [f"The orders export step {n} ran." + close for n in range(6)]
+        texts += ["A note on the header." + close, "Lunch is at noon." + close]
+        texts += ["Release notes are done." + close, "The build is green." + close]
+        topic, rare, _ = host_hooks.line_words(ask, texts)
+        self.assertEqual(topic, "orders export")  # not `nothing else`, which all ten hold
+        self.assertIn("header", rare)
+        # The closing sentence names whichever file was touched: a few sentences, not one.
+        varied = [
+            t.replace("orders/export.py", f"orders/part{n % 3}.py") for n, t in enumerate(texts)
+        ]
+        self.assertEqual(host_hooks.line_words(ask, varied)[0], "orders export")
+        # When the only pair most of them hold is that sentence's, a single word is the topic,
+        # chosen the same way (`touch`, `nothing` and `else` are in that sentence alone).
+        fewer = [f"The orders export step {n} ran." + close for n in range(4)]
+        fewer += texts[6:] + ["Lunch is at one." + close, "Tea is at four." + close]
+        self.assertIn(host_hooks.line_words(ask, fewer)[0], {"orders", "order", "export"})
+
 
 if __name__ == "__main__":
     unittest.main()

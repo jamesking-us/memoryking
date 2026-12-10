@@ -2650,7 +2650,15 @@ def cmd_hookprobe(args) -> dict | str:
             raise BenchmarkError(f"{seeded} does not exist: run `seed` first")
         rows.extend(
             hookprobe.probe_group(
-                s, g, seeded, Path(args.work), keep_text=args.text, prompt_args=args.prompt_args
+                s,
+                g,
+                seeded,
+                Path(args.work),
+                keep_text=args.text,
+                prompt_args=args.prompt_args,
+                scope_line=SCOPE_LINE_SAVED
+                if getattr(args, "read_saved_results", False)
+                else SCOPE_LINE,
             )
         )
     result = {
@@ -2954,6 +2962,12 @@ def build_parser() -> argparse.ArgumentParser:
     hp.add_argument("--text", action="store_true", help="with --json: keep what each source showed")
     hp.add_argument(
         "--prompt-args", default="", help="extra options for the prompt hook, e.g. '--budget 2400'"
+    )
+    hp.add_argument(
+        "--read-saved-results",
+        action="store_true",
+        help="put the scope sentence of `run --read-saved-results` in front of the prompt, as "
+        "stage T12 did (default: the shorter sentence of a plain `run`)",
     )
     gp = sub.add_parser(
         "grepprobe",
