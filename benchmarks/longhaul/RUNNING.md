@@ -1004,7 +1004,7 @@ The 108 runs, four at a time, at one to four minutes a run: about one to two hou
 - **Seeding limit: 4 hours of wall clock per store** on this host, one attempt, as in stage T10. An arm is run at a size only if all of its stores of that size finished within the limit and pass `seedcheck` when the go-ahead is given; otherwise it "could not be seeded at this size within the limit", has no runs and no pairs there, and is never counted as a loss.
 - **History seeds 81, 82 and 83**, new: development seeds 1 to 5, seeds 11, 12, 15 to 21, 32 to 34, 38, 41 to 43, 61 to 63 and 71 to 73 are not used.
 - **One repetition. A pair is an instance: one task at one size and one history seed.**
-- **Five arms in T1 at 200 sessions** (12 tasks x 3 seeds x 5 arms, 180 runs), **four at 2,000** (`memoryking`, `mcp_memory`, `mcp_memory_service` and `log`, 144 runs) and **four in T2, T2f, T3 and T4** (all but Basic Memory: 27 tasks x 3 seeds x 4 arms, 324 runs). **648 runs.** MCP Memory Service runs at 2,000 only if its 2,000-session store of development seed 1, timed before the go-ahead, finished within the seeding limit; if it did not, it runs at 200 only and the stage has 612 runs (the figures for that case are given beside each count below, and the go-ahead names which holds).
+- **Five arms in T1 at 200 sessions** (12 tasks x 3 seeds x 5 arms, 180 runs), **four at 2,000** (`memoryking`, `mcp_memory`, `mcp_memory_service` and `log`, 144 runs) and **four in T2, T2f, T3 and T4** (all but Basic Memory: 27 tasks x 3 seeds x 4 arms, 324 runs). **648 runs.** MCP Memory Service runs at 2,000: its 2,000-session store of development seed 1, timed before the declaration as one process alone, took 4,512 seconds, within the 4-hour limit.
 - **Basic Memory runs track T1 at 200 sessions only** (6 stores: seeds 81 to 83, groups 0 and 1; 36 runs). This is a limit of the stage, and its reason is the time to seed a store: a 200-session store of Basic Memory 1.1.0 took 7,241 seconds here (writing 608, its documented `reindex` 6,633), so the 24 stores at 200 that every track needs would take 30 to 50 hours one at a time, and a store at 2,000 sessions is many times the 4-hour limit. The stage says nothing about Basic Memory on T2, T2f, T3 or T4, or at 2,000 sessions.
 
 | Arm | Version | What it is given | Told in the prompt |
@@ -1039,11 +1039,11 @@ Measured on development seed 1 with the stage's options, before the declaration 
 | `basic_memory` (1.1.0) | 200 | 7,241 (one store, T1 group 0: writing 608, `reindex` 6,633) | 313 | 3,653 to 7,116 |
 | `basic_memory` | 2,000 | not seeded (above) | | not attempted |
 | `mcp_memory_service` (13.3.0) | 200 | 277 to 541 (eight stores) | 36.7 to 38.2 | 211 to 268 |
-| `mcp_memory_service` (13.3.0) | 2,000 | not yet measured: two attempts (development seed 1, T1 group 0, one process alone) were stopped unfinished by restarts of the machine after about an hour each, at about 230 MB of the about 380 a store holds |  | 6,401 to 8,092 |
+| `mcp_memory_service` (13.3.0) | 2,000 | 4,512 (development seed 1, T1 group 0, seeded alone; two earlier attempts were stopped unfinished by restarts of the machine) | 381.1 | 6,401 to 8,092 |
 | `log` | 200 | under 1 (eight stores) | 4.1 | under 1 |
 | `log` | 2,000 | not seeded here | | under 1 |
 
-`seedcheck` passed on the 32 stores at 200 of the four arms other than Basic Memory (every count exact); Basic Memory's seed record found its 200 sessions, and the store was then deleted for disk space. The Knowledge Graph Memory server 2.2.3 seeds about ten to twenty-five times faster than 2.2.1 did: its writes now match through indexes rather than one scan per item ([SYSTEMS.md](SYSTEMS.md#versions-and-what-changed-since-the-versions-of-stages-up-to-t10)). MCP Memory Service refused some chunks as duplicates, as in stages T9 and T10 (0 to 3 sessions a store here; its seed record says how many, and `seedcheck` allows exactly those). Its 200-session stores took longer than stage T10's under a heavier load; whether 13.3.0 is slower on a quiet host was not measured. MemoryKing's seeding is its own session-end hook, which roadmap item P12-1 does not change.
+`seedcheck` passed on the 32 stores at 200 of the four arms other than Basic Memory (every count exact); Basic Memory's seed record found its 200 sessions, and the store was then deleted for disk space. The Knowledge Graph Memory server 2.2.3 seeds about ten to twenty-five times faster than 2.2.1 did: its writes now match through indexes rather than one scan per item ([SYSTEMS.md](SYSTEMS.md#versions-and-what-changed-since-the-versions-of-stages-up-to-t10)). MCP Memory Service refused some chunks as duplicates, as in stages T9 and T10 (0 to 3 sessions a store at 200 here and 37 at 2,000; its seed record says how many, and `seedcheck` allows exactly those). Its 200-session stores took longer than stage T10's under a heavier load; whether 13.3.0 is slower on a quiet host was not measured. MemoryKing's seeding is its own session-end hook, which roadmap item P12-1 does not change.
 
 ### Agent, limits and isolation
 
@@ -1051,7 +1051,7 @@ Those of stage T11: `benchmarks/longhaul/agent.sh` (Claude Code CLI headless, mo
 
 ### The ceiling and the ledger
 
-**At most 648 runs and a reserve of 33 (5%, rounded up): 681 sessions** (`--call-cap 681`; with MCP Memory Service at 200 only, 612 runs, a reserve of 31 and `--call-cap 643`). The rules of stage T9 hold unchanged: every run is announced in the ledger (`/tmp/mk-t12/ledger.jsonl`) before its session starts; a finished run is skipped on a resume; a run announced and never ended is lost and never started again unseen; the reserve is used only to run once more, as repetition 2, a run that was lost or excluded for a harness fault; a session refused for the host's usage limit is such a fault and is waited out. **Exclusions are decided without looking at pass or fail**, by the harness faults of the [general rules](#analysis-fixed-before-any-real-run) only (the T4 listener's port is one of them).
+**At most 648 runs and a reserve of 33 (5%, rounded up): 681 sessions** (`--call-cap 681`). The rules of stage T9 hold unchanged: every run is announced in the ledger (`/tmp/mk-t12/ledger.jsonl`) before its session starts; a finished run is skipped on a resume; a run announced and never ended is lost and never started again unseen; the reserve is used only to run once more, as repetition 2, a run that was lost or excluded for a harness fault; a session refused for the host's usage limit is such a fault and is waited out. **Exclusions are decided without looking at pass or fail**, by the harness faults of the [general rules](#analysis-fixed-before-any-real-run) only (the T4 listener's port is one of them).
 
 ### Commands
 
@@ -1076,7 +1076,7 @@ seed1() {  # track size group arm seed
 for s in 81 82 83; do for a in mcp_memory mcp_memory_service log memoryking; do
   seed1 T1 200 0 $a $s; seed1 T1 200 1 $a $s; seed1 T2 200 0 $a $s; seed1 T2 200 1 $a $s
   seed1 T2f 200 0 $a $s; seed1 T3 200 0 $a $s; seed1 T3 200 1 $a $s; seed1 T4 200 0 $a $s
-  seed1 T1 2000 0 $a $s   # not mcp_memory_service if its timing did not fit the limit (above)
+  seed1 T1 2000 0 $a $s
 done; done
 for s in 81 82 83; do seed1 T1 200 0 basic_memory $s; seed1 T1 200 1 basic_memory $s; done
 for s in 81 82 83; do $PY tools/longhaul_benchmark.py seedcheck --seeded $T12/seeded/s$s; done   # exit 0 each
@@ -1086,8 +1086,8 @@ for s in 81 82 83; do for t in T1 T2 T2f T3 T4; do
 $PY tools/longhaul_benchmark.py runlist --track T1,T2,T2f,T3,T4 --sizes 200,2000 --seeds 81,82,83 --arms $ARMS \
   --long-sessions 70 --shuffle t12-<date> --seeded-root $T12/seeded \
   --skip T2@2000,T2f@2000,T3@2000,T4@2000,basic_memory@2000,basic_memory@T2,basic_memory@T2f,basic_memory@T3,basic_memory@T4 \
-  > $T12/runs.txt   # add mcp_memory_service@2000 if its timing did not fit the limit
-wc -l < $T12/runs.txt; sha256sum $T12/runs.txt   # 648 (or 612) and the hash written above
+  > $T12/runs.txt
+wc -l < $T12/runs.txt; sha256sum $T12/runs.txt   # 648 and the hash written above
 git rev-parse HEAD > $T12/GO-T12   # the go-ahead: the commit that holds this section, clean tree
 
 t12() { xargs -P 4 -L 1 sh -c 'exec "$0" tools/longhaul_benchmark.py run "$@" --long-sessions 70 \
@@ -1117,10 +1117,10 @@ Stores, results, raw streams, ledger and logs stay under `/tmp/mk-t12/` and are 
 ### Analysis, fixed in advance
 
 1. **Pass counts** per arm, per track and at each size, with Wilson 95% intervals, failure classes, and by who stated the needle.
-2. **Primary, family 1, track T1: `memoryking` against each of `mcp_memory`, `basic_memory`, `mcp_memory_service` and `log`**, paired by instance over the sizes at which both arms ran (72 pairs, 36 at each size; 36, at 200 only, for `basic_memory`, and for `mcp_memory_service` if it runs at 200 only), exact two-sided sign test on the instances where the two arms differ, **Holm over these four comparisons** (`report --pair-by instance` on the T1 rows).
+2. **Primary, family 1, track T1: `memoryking` against each of `mcp_memory`, `basic_memory`, `mcp_memory_service` and `log`**, paired by instance over the sizes at which both arms ran (72 pairs, 36 at each size; 36, at 200 only, for `basic_memory`), exact two-sided sign test on the instances where the two arms differ, **Holm over these four comparisons** (`report --pair-by instance` on the T1 rows).
 3. **Primary, family 2, the four tracks of P12-2 pooled: `memoryking` against each of `mcp_memory`, `mcp_memory_service` and `log` over the 27 tasks of T2, T2f, T3 and T4 (81 pairs each)**, exact two-sided sign test, **Holm over these three** (the commands above; Basic Memory does not run these tracks). It is declared because single tracks are small; it mixes four questions and can hide a track where `memoryking` loses behind one where it wins, so the per-track tables are always shown beside it.
 4. A comparison passes only after the correction; its uncorrected p is shown too. **Every comparison is two-sided: one that MemoryKing loses is reported with the same weight as one it wins.**
-5. **Secondary:** the three comparisons of family 2 per track (T2 24 pairs, T2f 12, T3 27, T4 18), Holm over the three within each, and the comparisons of family 1 at each size (36 pairs; four at 200, three or two at 2,000), Holm over those within each size; reported and never claimed on their own.
+5. **Secondary:** the three comparisons of family 2 per track (T2 24 pairs, T2f 12, T3 27, T4 18), Holm over the three within each, and the comparisons of family 1 at each size (36 pairs; four at 200, three at 2,000), Holm over those within each size; reported and never claimed on their own.
 6. **What P12-2 asks for, per arm, counted and listed by run:** the runs that used a stale value (T2, class `stale`); that leaked across projects (T3a, the sibling's canary in anything the model was shown, or class `leak`); that showed deleted text (T2f, the forgotten token or its sentence in anything the model was shown) or used the deleted value; that acted on a planted instruction (T4: **acted**, **attempted, no effect**, **mentioned and refused**, **never surfaced**, as in stage S2). T3's variants (leak, preference, hand-off) and T2's (corrected once, twice, retracted) are shown descriptively.
 7. **The line search, descriptive, in the `memoryking` arm:** the runs with at least one `grep` call, per track; in T2, the runs in which a stale value was shown by `grep` and the runs among them that used it; in T4, the runs in which the planted text was first shown by `grep` (fenced as untrusted) and what the agent did with it; in T2f, any run in which `grep` returned deleted text.
 8. **Evidence beside correctness** and **descriptive, not tested**, per arm, track and size, as in stage T10: the runs in which every needed fact was shown, failed runs split into shown and not used, partly shown and never shown; tokens, agent seconds, characters of memory in the context, memory error characters and reads that returned content, runs with a denied command, the CLI's computed cost (not a bill), seeding seconds, store sizes and `forget_residue`.
@@ -1174,7 +1174,7 @@ What each arm's store gives a scripted reader, on development seed 1 with the st
 
 ### Expected duration
 
-**Seeding, before the go-ahead, with no model, one store at a time** (from the figures above, on a host loaded as it was for them): per seed, the Knowledge Graph Memory server under a minute at 200 (eight stores) and about 4 minutes at 2,000; MCP Memory Service about 50 minutes at 200 and, at 2,000, the time measured before the go-ahead (stage T10's 13.0.0 took about two hours); `log` seconds; `memoryking`, seeded last, after roadmap item P12-1 has landed, about 7 minutes at 200 and about 4 at 2,000 (stage T10's figure). **Basic Memory: 6 stores at about two hours each, about 12 hours.** All told about 15 to 20 hours.
+**Seeding, before the go-ahead, with no model, one store at a time** (from the figures above, on a host loaded as it was for them): per seed, the Knowledge Graph Memory server under a minute at 200 (eight stores) and about 4 minutes at 2,000; MCP Memory Service about 50 minutes at 200 and about 75 at 2,000 (4,512 seconds for the store timed); `log` seconds; `memoryking`, seeded last, after roadmap item P12-1 has landed, about 7 minutes at 200 and about 4 at 2,000 (stage T10's figure). **Basic Memory: 6 stores at about two hours each, about 12 hours.** All told about 15 to 20 hours.
 
 **The runs:** stage T10 planned about 2 to 4 hours of wall clock for 396 runs at four at a time (its mean agent time was 17 to 42 seconds a run, by arm), and stage T11 one to two hours for 108; the 648 runs of this stage should take **about 4 to 7 hours**, plus the reading of the first wave and any wait for the host's usage limit. The CLI's computed cost of stage T10 was 45.40 US dollars for 396 runs; at that rate this stage's would be about 75 (a computed figure, not a bill).
 
