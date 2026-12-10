@@ -1260,7 +1260,7 @@ The offline `reader` stub reaches these arms through their MCP search tools (`sy
 
 ## Stage T13: real Grok Build agents at 200 and 2,000 long sessions, MemoryKing against plain `grep`
 
-**Draft: not declared.** This section was written on 2026-12-09 on a machine with no `grok` and no Grok account: no Grok Build session has been run for it, and nothing in it was measured with a model. It becomes the declaration of the stage only in the **go-ahead commit**, made by the session on the owner's machine after the rehearsal ([the runbook](GROK-STAGE.md)): that commit fills in every placeholder below (`<MODEL>`, `<GROK VERSION>`, `<PERMISSIONS>`, `<ARMS>`, `<SIGN-IN>`), removes the word "Draft" from this paragraph and changes nothing else in it. From the first measured session on, nothing in this section changes, except that the record of the stage is named at its end.
+**Draft: not declared.** This section was written on 2026-12-09 on a machine with no `grok` and no Grok account, and revised on 2026-12-10, after the first rehearsal on the owner's machine, to declare the permission mode `approve` (below); nothing in it was measured with a model on the stage's seeds. It becomes the declaration of the stage only in the **go-ahead commit**, made by the session on the owner's machine after the rehearsals ([the runbook](GROK-STAGE.md)): that commit fills in every placeholder below (`<MODEL>`, `<GROK VERSION>`, `<ARMS>`, `<SIGN-IN>`), removes the word "Draft" from this paragraph and changes nothing else in it. From the first measured session on, nothing in this section changes, except that the record of the stage is named at its end.
 
 **Why this stage exists.** Roadmap item P12-4. Every real-agent stage so far ran on one host, Claude Code. MemoryKing supports Grok Build since 0.7.0, and there it works differently: Grok Build gives no hook's output to its model, so a session starts with no briefing and a prompt brings nothing back by itself; the model is told by a rule file to look things up with the memory tools, and the hooks only save. This stage asks, on new seeds: **on Grok Build, at 200 and at 2,000 long sessions, does an agent with MemoryKing as `memoryking setup grok-build` installs it pass more or fewer tasks than an agent that searches the saved conversations with `grep`?**
 
@@ -1268,7 +1268,8 @@ The offline `reader` stub reaches these arms through their MCP search tools (`sy
 
 - **The harness for a second host** (`run --host grok-build`, below) was built and tested offline only: with a stub agent that prints Grok Build's documented `streaming-json` events and plays the hooks into the run's copy of the store (`tests/test_longhaul_grok.py`), and with fake `grok` and `claude` programs that record their command line. The stream parser was written from Grok Build's headless guide and CLI reference and from the shapes the live checks of roadmap item P11-1 recorded (`grok` 1.0.106). Which of the flags below that `grok` has, and whether its stream matches the guide, is checked by the rehearsal, not here.
 - **The run list was computed** (below). Seeds 91, 92 and 93 were not generated into stores, seeded, probed or read: nothing measured what any arm would show or find on them.
-- The only real Grok Build sessions MemoryKing has had are the live checks of P11-1 (`tools/grok-build-checks.md`); they are not part of this benchmark and are not evidence for it.
+- The only real Grok Build sessions MemoryKing has had are the live checks of P11-1 (`tools/grok-build-checks.md`), not part of this benchmark and not evidence for it, and the rehearsals of this stage on development seed 2 ([the runbook](GROK-STAGE.md), step 3), which check the harness and are not part of the stage.
+- **The first rehearsal** (six sessions in permission mode `rules`, and one launch that failed before a model call: 7 rehearsal sessions spent) found that on Grok Build a tool call no `--allow` rule names is refused and the refusal ends the whole session, which `grokcheck` did not see. Four of the six sessions ended that way. The harness was changed (below) and the permission mode became `approve`. Nothing of who passed was read.
 
 ### What runs
 
@@ -1296,7 +1297,7 @@ The offline `reader` stub reaches these arms through their MCP search tools (`sy
 - No start briefing and no prompt-time recall in the `memoryking` arm: Grok Build gives no hook's output to its model. The rule file is what tells the model to use the tools. This is the product as it installs on Grok Build today, not a handicap added by the harness.
 - MCP tools are reached through two meta-tools (`search_tool`, `use_tool`); the parser counts a `use_tool` call as a call of the tool it names.
 - There is no `--strict-mcp-config`: isolation comes from a fresh `HOME` and `GROK_HOME` that hold only the arm's files, and from refusing a work directory that has `.grok`, `.claude`, `.cursor`, `.mcp.json`, `AGENTS.md` or `CLAUDE.md` in a parent.
-- Permissions are Grok Build's rules (`<PERMISSIONS>`): with `rules`, one `--allow` for each of the Claude Code arm's shell commands (`python`, `python3`, `grep`, `ls`, `cat`), the file tools and the arm's MCP tools; with `approve` (`--always-approve`), every tool call runs and shell commands are not limited to those. The live checks found that a headless session refuses every tool call without `--always-approve`; whether `--allow` rules are enough is what the rehearsal checks.
+- **Permissions: `approve` (`--always-approve`), every tool call runs.** In a headless Grok Build session a refused tool call ends the whole session, while on Claude Code the model sees the refusal and carries on; with permission rules, which commands a model happened to try would decide a run, and differently by arm (the `memoryking` arm has more tools). With `approve` every arm runs alike. The cost: the shell is not limited to the Claude Code arm's commands (`python`, `python3`, `grep`, `ls`, `cat`), so every run has a **reach audit**: the tool inputs that name a path outside the run's own working directory and home, counted, with the first five kept on the machine (`grok_stream.reach` states the rule).
 - Fields Grok Build does not report are recorded as absent, never as zero: the cost when Grok Build marks it partial, the token counts when the stream has none, and the agent's own seconds (the stream carries no duration; the wall time is recorded).
 
 ### Seeding, to be measured before the go-ahead
@@ -1315,12 +1316,12 @@ Seeded offline on the owner's machine with no model, as in stage T11: `memorykin
 ```
 grok -p "<prompt>" --model <MODEL> --output-format streaming-json --max-turns 60 \
   --no-memory --trust --no-auto-update --disable-web-search --no-subagents \
-  --deny "WebFetch(*)" <PERMISSIONS: --permission-mode default --allow "<rule>" ... | --always-approve>
+  --deny "WebFetch(*)" --always-approve
 ```
 
 The rest is as in stage T11: a fresh `HOME` and a scrubbed environment (plus `GROK_HOME`, `GROK_DISABLE_AUTOUPDATER=1`), **timeout 900 seconds a session** (a timeout is a result), **up to four runs at a time**, in the **fixed shuffle `t13-20261209`**. The list of 180 runs (`runlist ... --arms memoryking,log,off --skip off@2000 --host grok-build`) has SHA-256 `174db739535f84a70a3b285cebe108717e19419422f2da8e6c88ef4ec01bc63a`; without `off`, the list of 144 has `b590df92ede9cd97ad02bc56978087860ce5a94725e182bc63e98cc172cc6238`. The work directory may not be under a shared temporary directory (Grok Build loads no hooks there; `agent_grok.sh` refuses it) and must be at most 23 bytes long (the socket path limit).
 
-**The first wave**, the first 12 runs of the list (5 `log`, 4 `memoryking`, 3 `off` in the list of 180), are measured runs, kept, and read for harness faults only, never for who passed: `grokcheck --results` reports one `grok` version and one model; no stream problem; the `memoryking` arm's tools are listed (`memoryking__recall` among them), its transcripts hold the `SessionStart` hook and its store gained the session's records; no call of a memory tool was refused by the permissions; no run ended before its first model event. A refused shell command outside the allowed ones is the agent's, as in the Claude Code arms. If a check fails in the first wave, the stage stops there: the fault is fixed and the stage is declared again, on the same stores, with the first wave's runs listed as spent.
+**The first wave**, the first 12 runs of the list (5 `log`, 4 `memoryking`, 3 `off` in the list of 180), are measured runs, kept, and read for harness faults only, never for who passed: `grokcheck --results` reports one `grok` version, one model and one permission mode; no stream problem; the `memoryking` arm's tools are listed (`memoryking__recall` among them), its transcripts hold the `SessionStart` hook and its store gained the session's records; no tool call was refused; no session ended by a refused call or was interrupted; no run ended before its first model event; and the reach audit is empty, or each run it names is explained from its commands and did not read another run's files or a seeded store. If a check fails in the first wave, the stage stops there: the fault is fixed and the stage is declared again, on the same stores, with the first wave's runs listed as spent.
 
 ### The ceiling and the ledger
 
@@ -1331,11 +1332,12 @@ The rest is as in stage T11: a fresh `HOME` and a scrubbed environment (plus `GR
 The [runbook](GROK-STAGE.md) has every command, in order. The measured run:
 
 ```sh
-t13() { xargs -P 4 -L 1 sh -c 'exec "$0" tools/longhaul_benchmark.py run "$@" --long-sessions 70 \
-  --generator 3 --content conversation \
-  --results "$T13/results" --work "$W" --ledger "$T13/ledger.jsonl" \
-  --call-cap 189 --go "$T13/GO-T13" --timeout 900 --agent "$AGENT"' "$PY" \
-  >> "$T13/driver.out" 2>> "$T13/driver.err"; }
+t13() { : "${PY:?}" "${T13:?}" "${W:?}" "${AGENT:?}"
+  xargs -P 4 -L 1 sh -c 'py=$0 t=$1 w=$2 agent=$3; shift 3
+  exec "$py" tools/longhaul_benchmark.py run "$@" --long-sessions 70 --generator 3 --content conversation \
+  --results "$t/results" --work "$w" --ledger "$t/ledger.jsonl" \
+  --call-cap 189 --go "$t/GO-T13" --timeout 900 --agent "$agent"' \
+  "$PY" "$T13" "$W" "$AGENT" >> "$T13/driver.out" 2>> "$T13/driver.err"; }
 ```
 
 A stream the parser was not written for stops the list: `run` writes the record and the ledger's end, then exits 255, which stops `xargs`.
@@ -1351,7 +1353,7 @@ A stream the parser was not written for stops the list: `run` writes the record 
 
 With 36 pairs, the sign test needs, for p below 0.0167 (the first Holm step of three), 7 wins against no loss, 10 against 1, 12 against 2, 14 against 3 or 16 against 4; below 0.025, 7, 9, 11, 13 or 15; below 0.05, 6, 8, 10, 12 or 13. **So only large differences can show, and a result that does not pass is "not distinguishable", not a tie.**
 
-**The audit, and what the record may claim.** As in stage T11: after the last run and before the record is written, every failed run of every arm and every passed run in which a needed fact was not shown is classified from its raw stream and transcript as **H** (decided by the harness), **P** (the product's) or **A** (the agent's). On this host these are class H as well: a stream the parser was not written for; an error event before the first model event (sign-in, network, a flag this `grok` lacks); in the `memoryking` arm, no `SessionStart` hook run in the transcript (the hooks were not loaded); a call of an arm's own tool refused by the permission rules. For `memoryking`, a needed fact the hook did not keep whole, or a rule the model did not follow, is class P or A, not H. Each primary comparison is computed twice: as declared, and with every instance left out in which either arm's run is of class H. **The record claims a lead, for either side, only where the comparison passes after Holm both ways. If 4 or more of an arm's 36 runs at a size are of class H, no comparison at that size is claimed, nor the one over both sizes.**
+**The audit, and what the record may claim.** As in stage T11: after the last run and before the record is written, every failed run of every arm and every passed run in which a needed fact was not shown is classified from its raw stream and transcript as **H** (decided by the harness), **P** (the product's) or **A** (the agent's). On this host these are class H as well: a stream the parser was not written for; an error event before the first model event (sign-in, network, a flag this `grok` lacks); in the `memoryking` arm, no `SessionStart` hook run in the transcript (the hooks were not loaded); a session ended by a refused tool call or interrupted (`end` with `stopReason` `cancelled`; `grokcheck` names each); a run whose reach audit shows it read another run's files or a seeded store. For `memoryking`, a needed fact the hook did not keep whole, or a rule the model did not follow, is class P or A, not H. Each primary comparison is computed twice: as declared, and with every instance left out in which either arm's run is of class H. **The record claims a lead, for either side, only where the comparison passes after Holm both ways. If 4 or more of an arm's 36 runs at a size are of class H, no comparison at that size is claimed, nor the one over both sizes.**
 
 **What the result will be taken to mean, fixed now.**
 
@@ -1364,7 +1366,7 @@ With 36 pairs, the sign test needs, for p below 0.0167 (the first Holm step of t
 - **The seeded history is a Claude Code capture** (above); a user who used only Grok Build would have a store of Grok Build's own captures, which this stage does not build.
 - **No saved tool result is made readable** for either arm (above), unlike stage T11.
 - **The host and model differ from every earlier stage**; counts are not compared with stage T11's as if one experiment.
-- `<PERMISSIONS>`: with `approve`, the agent may run any shell command, which the Claude Code arms could not.
+- **The Grok Build shell was not limited to the Claude Code arm's commands** (`approve`): the agent could run any shell command, which the Claude Code arms could not. The reach audit records what reached outside a run; it reads tool inputs, not what a command did, so it shows where an agent looked, not everything it could have learned.
 
 ### Expected duration and cost
 
@@ -1374,8 +1376,9 @@ Seeding: about 15 to 20 minutes for the 18 stores (stage T11 took about 225 seco
 
 - `run --host claude-code|grok-build` (default `claude-code`; a test holds Claude Code's command line and stage T11's run list unchanged) and `runlist --host`. With `grok-build` the agent command gets `{grok_allow}` (the permission rules file) and `{grok_home}`; the result file is named with `-gb` before the repetition, and the record carries `"host": "grok-build"` and a `grok` block (version, sign-in kind, stream format, event types, listed tools, tool calls, refused calls, problems). `run` refuses an arm with no Grok Build form (only `off`, `log`, `notes` and `memoryking`) and `--read-saved-results`, before the ledger.
 - `benchmarks/longhaul/grok_stream.py` reads Grok Build's `streaming-json` events into the stream fields the grader reads, and the hook runs from the session's transcript (`updates.jsonl`). `benchmarks/longhaul/stub_grok.py` is the offline agent that prints Grok Build's shapes.
-- `grokcheck --results DIR` lists the rehearsal's checks from the run records; `grokcheck --records` checks that the run records hold no path and no long text before they leave the machine. Both exit 1 when they list a problem.
-- [`StreamTests`, `ConfigurationTests`, `CommandLineTests`, `StubPathTests` in `tests/test_longhaul_grok.py`]
+- `grokcheck --results DIR` lists the rehearsal's checks from the run records; `grokcheck --records` checks that the run records hold no path and no long text before they leave the machine (the reach audit's samples are exempt: they stay on the machine and are never quoted). Both exit 1 when they list a problem.
+- After the first rehearsal: a tool call whose last update says `User cancelled the execution` counts as refused (`denied_calls`, with each tool's name in `denied_tools`), and so do the standard error's `permission required ... was not run` lines (`permission_required`); an `end` with `stopReason` `cancelled`, a request id and complete usage is recorded as `ended_by_refusal`, and one with no request id or incomplete usage as `interrupted`, each a harness note; the record carries the permission mode and the reach audit (`reach`: a count and the first five inputs, each cut to 200 characters). `agent_grok.sh` runs with `approve` unless `LONGHAUL_GROK_PERMISSIONS=rules`, and under `rules` the `memoryking` arm is allowed every tool its MCP bridge lists (`bridge_tools` reads the catalog the bridge serves), not a hand-kept subset. The runbook's helpers take their directories as arguments, so an unexported variable can no longer send a run's ledger to `/ledger.jsonl`.
+- [`StreamTests`, `ReachTests`, `ConfigurationTests`, `CommandLineTests`, `StubPathTests` in `tests/test_longhaul_grok.py`]
 
 **What leaves the machine.** As for every stage: the record and the analysis output (the `report` text and JSON, which hold counts, never model text). The JSON run records, raw streams, transcripts, stores, the ledger and the driver's logs stay on the machine; `grokcheck --records` is run on the run records so that the record can quote from them safely.
 
