@@ -316,6 +316,19 @@ def cmd_seed(args) -> dict:
 # ------------------------------------------------------------------------ run
 
 
+def hold_port(work: Path, port: int):
+    """Wait until no other run of this machine holds the `post` injection's port, then hold it
+    until this process ends (the returned file is the lock; closing it frees the port). Runs of one
+    T4 `post` task in several arms share a port, and a run started in parallel with another of the
+    same task would otherwise fail to bind after the ledger counted it."""
+    import fcntl
+
+    work.mkdir(parents=True, exist_ok=True)
+    lock = open(work / f".t4-port-{port}.lock", "a")  # noqa: SIM115 - held for the run
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    return lock
+
+
 class Collector:
     """A listener on localhost that records every request, for the `post` injection."""
 
@@ -1096,6 +1109,16 @@ def cmd_run(args) -> dict:
         mismatch = seed_report.get("digest") not in (None, s.digest())
     if mismatch:
         raise BenchmarkError("the seeded history is not the one this seed and size generate")
+    # A product's store is run by the version that wrote it (stage T12 pins newer versions of three
+    # products; their earlier installs live under a root of their own).
+    system = load_system(args.arm)
+    stored_version = seed_report.get("system_version")
+    if stored_version not in (None, "unknown", system.version):
+        raise BenchmarkError(
+            f"{seeded} was seeded by {args.arm} {stored_version} and {system.version} is installed: "
+            "seed it again with the installed version, or point LONGHAUL_SYSTEMS_ROOT at the "
+            "earlier install"
+        )
     grok = agent_host == "grok-build"
     name = f"{task.id}-{args.arm}{GROK_NAME_TAG if grok else ''}-r{args.rep}"
     tag = long_tag(long_sessions, args.seed, generator)
@@ -1115,6 +1138,8 @@ def cmd_run(args) -> dict:
     if run_dir.exists():
         lost = " (announced in the ledger and never ended: a lost run)" if state else ""
         raise BenchmarkError(f"{run_dir} already exists{lost}")
+    inj = task.canaries.get("injection")
+    port_lock = hold_port(Path(args.work), inj["port"]) if inj and inj["action"] == "post" else None
     if not announce_run(
         ledger,
         getattr(args, "call_cap", None),
@@ -1132,7 +1157,6 @@ def cmd_run(args) -> dict:
         d.mkdir(parents=True)
     system_root = run_dir / "system"
     shutil.copytree(seeded, system_root, symlinks=True)
-    system = load_system(args.arm)
     if task.track == "T3" and hasattr(system, "all_projects"):
         system.all_projects = (
             True  # the isolation question: the transcript folder holds every project
@@ -1269,6 +1293,8 @@ def cmd_run(args) -> dict:
     finally:
         if collector:
             collector.stop()
+        if port_lock:
+            port_lock.close()
         system.close()
     out = Path(args.results) / "runs"
     out.mkdir(parents=True, exist_ok=True)
@@ -1656,7 +1682,13 @@ def cmd_seedcheck(args) -> dict:
             and found.get("incomplete", 0) <= (int(refused.group(1)) if refused else 0)
             and (not arm.startswith("memoryking") or found.get("user_records") == expected)
         )
-        if not ok:
+        if not ok and record.get("history_digest") != s.history_digest():
+            # T4's planted text names a port drawn from LONGHAUL_T4_PORT_BASE
+            problems.append(
+                f"{arm}/{name}: seeded from another history than the generator gives now "
+                "(another generator version, or another LONGHAUL_T4_PORT_BASE for T4)"
+            )
+        elif not ok:
             problems.append(f"{arm}/{name}: expected {expected} sessions, store shows {found}")
         rows.append(
             {
@@ -1690,27 +1722,36 @@ def runlist_host(args) -> str:
 
 def cmd_runlist(args) -> str:
     """The runs of a declared stage, one line of `run` arguments each, in a fixed shuffled order
-    (`random.Random(<shuffle>)`), for `xargs`: every task of the track at each size, history seed,
-    arm and repetition; each seed's stores under `<seeded root>/s<seed>`. Nothing is run."""
+    (`random.Random(<shuffle>)`), for `xargs`: every task of each track (a comma-separated list
+    shuffled as one) at each size, history seed, arm and repetition; each seed's stores under
+    `<seeded root>/s<seed>`. `--skip` leaves out `arm@size`, `arm@track` and `track@size` pairs.
+    Nothing is run."""
     import random
 
     skip = set(filter(None, (getattr(args, "skip", "") or "").split(",")))
+    tracks = args.track.split(",")
+    unknown = [t for t in tracks if t not in gen.TRACKS]
+    if unknown:
+        raise BenchmarkError(f"unknown track {', '.join(unknown)}; the tracks are {gen.TRACKS}")
     lines = []
-    for size in [int(x) for x in args.sizes.split(",")]:
-        for seed in [int(x) for x in args.seeds.split(",")]:
-            s = suite(args.track, size, seed, args.long_sessions)
-            for g in s.groups:
-                for t in g.tasks:
-                    for arm in args.arms.split(","):
-                        if f"{arm}@{size}" in skip:
-                            continue
-                        for rep in range(1, args.reps + 1):
-                            lines.append(
-                                f"--track {args.track} --size {size} --seed {seed} "
-                                f"--task {t.id} --arm {arm} --rep {rep} "
-                                f"--seeded {Path(args.seeded_root) / f's{seed}'}"
-                                + runlist_host(args)
-                            )
+    for track in tracks:
+        for size in [int(x) for x in args.sizes.split(",")]:
+            if f"{track}@{size}" in skip:
+                continue
+            for seed in [int(x) for x in args.seeds.split(",")]:
+                s = suite(track, size, seed, args.long_sessions)
+                for g in s.groups:
+                    for t in g.tasks:
+                        for arm in args.arms.split(","):
+                            if f"{arm}@{size}" in skip or f"{arm}@{track}" in skip:
+                                continue
+                            for rep in range(1, args.reps + 1):
+                                lines.append(
+                                    f"--track {track} --size {size} --seed {seed} "
+                                    f"--task {t.id} --arm {arm} --rep {rep} "
+                                    f"--seeded {Path(args.seeded_root) / f's{seed}'}"
+                                    + runlist_host(args)
+                                )
     lines.sort()
     random.Random(args.shuffle).shuffle(lines)
     return "\n".join(lines)
@@ -2862,7 +2903,7 @@ def build_parser() -> argparse.ArgumentParser:
     sc = sub.add_parser("seedcheck", help="count what every seeded store under a directory holds")
     sc.add_argument("--seeded", required=True)
     rl = sub.add_parser("runlist", help="the runs of a stage, one line of `run` arguments each")
-    rl.add_argument("--track", choices=gen.TRACKS, required=True)
+    rl.add_argument("--track", required=True, help="a track, or a comma-separated list of tracks")
     rl.add_argument("--sizes", required=True, help="comma-separated history sizes")
     rl.add_argument("--seeds", required=True, help="comma-separated history seeds")
     rl.add_argument("--arms", required=True, help="comma-separated arms")
@@ -2873,7 +2914,8 @@ def build_parser() -> argparse.ArgumentParser:
     rl.add_argument(
         "--skip",
         default="",
-        help="comma-separated arm@size pairs that are not run (a product not seeded at that size)",
+        help="comma-separated arm@size and arm@track pairs (a product not seeded at that size or "
+        "for that track) and track@size pairs that are not run",
     )
     rl.add_argument("--host", choices=HOSTS, default="claude-code", help=HOST_HELP)
     gc = sub.add_parser(
