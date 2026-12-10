@@ -4,6 +4,12 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 ## Unreleased
 
+### The prompt hook shows the lines that hold the prompt's own words
+
+- Below its page, the prompt hook now shows lines from one line search (`grep`) for the prompt's own words: the pair of prompt words that most of the records it found hold side by side, with one of the prompt's rarer words. The lines that hold the most of the prompt's words come first; they are listed newest first with their day and record id, under a budget of their own (1,000 tokens). The search goes through the same authorization, project scope, corrections, fencing of tool and web text and receipt as `grep`. It runs after the page, only while time is left, and is given up at the hook's 1.5-second deadline, so it never delays or empties the page. Turn it off with `--lines-budget 0` on the installed `prompt` command or `MEMORYKING_HOOK_LINES=off`.
+- The retrieval protocol's `grep` takes `max_records`: when more records than that hold the words, none is read and the reply gives their number as a floor. The prompt hook asks for 500. The tools and `memoryking grep` do not offer it.
+- Measured offline, without an agent, on the long-history benchmark: with the hook as installed it carried 66 of 120 needed sentences instead of 40 at 2,000 long sessions (development seeds 1 to 5), and no cell carried fewer in total; a fresh seed, scored once, gave 13 against 9 there and 121 against 109 over six cells. The hook adds about 2,800 characters a prompt there and takes about 0.2 seconds longer, still inside its deadline. [P12-1 record](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-12-09-offline-hook-lines-p12-1.md).
+
 ### Release build
 
 - `tools/build_release.py` gives the wheel and the sdist the same file permissions whatever the builder's umask (files 0644, executables and directories 0755, as git checks out under umask 022; the wheel's `RECORD` stays 0664 as the wheel builder writes it). Before, a checkout under umask 0002, the default on many Linux systems, built the same commit with different hashes, because the build copied group-write bits into both archives. A build under umask 022 is unchanged byte for byte: the 0.7.0 files rebuild to their published hashes under either umask. `tools/check_wheel.py` now refuses a wheel with other permission bits.

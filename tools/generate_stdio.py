@@ -8,7 +8,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-HIDDEN = {"retrieval": {"Brief": ("dates_and_counts",)}}
+HIDDEN = {"retrieval": {"Brief": ("dates_and_counts",), "Grep": ("max_records",)}}
 DEFAULTED = ("project", "bindings", "max_output_tokens", "tokenizer")
 # Per tool, further fields the bridge fills: a checkpoint saves from a minimal body.
 TOOL_DEFAULTED = {

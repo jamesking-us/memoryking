@@ -133,6 +133,23 @@ class LineSearchCases:
         self.assertEqual(self.references(self.grep("orders", order="oldest"))[0], old)
         self.assertEqual(everything["records"][-1]["reference"], old)
 
+    def test_max_records_reads_nothing_when_more_records_hold_the_words(self):
+        for n in range(12):
+            self.cap(f"m{n}", f"The orders export ran {n} times.")
+        self.cap("needle", "The orders export delimiter is a semicolon.")
+        many = self.grep("orders", max_records=5)
+        self.assertEqual(many["records"], [])
+        self.assertTrue(many["searched"]["at_least"])
+        self.assertFalse(many["searched"]["complete"])
+        self.assertGreaterEqual(many["searched"]["of"], 6)
+        text = self.grep("orders", max_records=5, format="text")["text"]
+        self.assertIn("`max_records` asked", text)
+        # Words that fewer records hold are read as usual, under the same limit.
+        few = self.grep("orders", "delimiter", max_records=5)
+        self.assertEqual(self.texts(few), ["The orders export delimiter is a semicolon."])
+        self.assertTrue(few["searched"]["complete"])
+        self.assertEqual(self.grep("orders", max_records=13)["matched"]["records"], 13)
+
     def test_pages_follow_the_budget_and_the_offset_and_say_how_to_read_on(self):
         for n in range(40):
             self.cap(f"r{n}", f"Nightly export run {n} finished.")
