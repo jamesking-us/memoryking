@@ -26,6 +26,12 @@ in a record of their own (source `user-<host>`). A matching line of such a recor
 and counted in `matched.repeats`, when the same line matched as the user's in a conversation
 part: one for one, so a line whose part is gone is still shown.
 
+A line said again, once. A long history repeats a templated request hundreds of times. A
+matching line with the text (runs of white space made one space), speaker, and record source,
+scope and labels of a newer matching line is left out, counted in `matched.identical`, and
+counted on the newer one (`times`, `first_observed_at_ms`), which stays where it was said last
+(`said_again`). Every distinct line stays listed.
+
 Bounds. The search stops reading after `SCAN_MS` of the request (well inside the transaction's
 five seconds) or `SCAN_RECORDS` records, and then says how far it got: the counts become floors
 and the reply says to narrow. A caller with a short deadline (the prompt hook) can set
@@ -133,6 +139,53 @@ def _shown(line: str, first: int) -> tuple[str, bool]:
     begin = max(0, min(first - LINE_CHARS // 4, len(line) - LINE_CHARS))
     piece = line[begin : begin + LINE_CHARS].strip()
     return ("… " if begin else "") + piece + (" …" if begin + LINE_CHARS < len(line) else ""), True
+
+
+def said_again(
+    hits: list[dict[str, Any]], newest: bool
+) -> tuple[int, dict[tuple[str, int], set[str]]]:
+    """Lists each line said more than once once: a matching line whose text (its runs of white
+    space made one space; case kept), speaker, and record's source, scope and labels are those
+    of a newer matching line is left out, and the newer one carries `times`, how many matching
+    lines it stands for, and `first_observed_at_ms`, the observed time of the oldest of them.
+    The newest copy is kept (the last of a record that holds it more than once), in its own
+    record, so the order asked is kept and a line said again later stands where it was said
+    last. A line that differs in a single character is another line. Returns how many were
+    left out, and for each line kept (its record and line number) the other records whose copies
+    it stands for, which its count and first day depend on; `hits` is changed in place."""
+    walk = hits if newest else hits[::-1]
+    kept: dict[tuple[Any, ...], tuple[dict[str, Any], str]] = {}
+    gone: set[int] = set()
+    also: dict[tuple[str, int], set[str]] = {}
+    for record in walk:
+        when = int(record["observed_at_ms"])
+        for line in reversed(record["lines"]):
+            key = (
+                line["_line"],
+                line.get("speaker"),
+                record["source"],
+                record.get("scope"),
+                record["third_party"],
+                record.get("quoted"),
+                record.get("retirement_requested"),
+            )
+            if key not in kept:
+                kept[key] = (line, record["reference"])
+                continue
+            first, where = kept[key]
+            first["times"] = first.get("times", 1) + 1
+            first["first_observed_at_ms"] = min(first.get("first_observed_at_ms", when), when)
+            if record["reference"] != where:
+                also.setdefault((where, first["line"]), set()).add(record["reference"])
+            gone.add(id(line))
+    for record in hits:
+        record["lines"] = [line for line in record["lines"] if id(line) not in gone]
+        for line in record["lines"]:
+            line.pop("_line", None)
+            if "times" in line:
+                # The newest copy's own time when every copy is of one record.
+                line.setdefault("first_observed_at_ms", int(record["observed_at_ms"]))
+    return len(gone), also
 
 
 def query(
@@ -249,6 +302,7 @@ def query(
                         entry["cut"] = True
                     if own_turns or (conversation and speaker == "user"):
                         entry["_same"] = folded  # the whole line, to tell a repeat by
+                    entry["_line"] = " ".join(line.split())  # to tell a line said again by
                     lines.append(entry)
             if not lines:
                 continue
@@ -291,6 +345,9 @@ def query(
             line.pop("_same", None)
     hits = [record for record in hits if record["lines"]]
     matched_lines -= repeats
+    identical, copies = said_again(hits, newest)
+    hits = [record for record in hits if record["lines"]]
+    matched_lines -= identical
     matched_records = len(hits)
     at_least = stopped or capped
     offset = args.get("offset", 0)
@@ -318,6 +375,7 @@ def query(
             "lines": matched_lines,
             "records": matched_records,
             **({"repeats": repeats} if repeats else {}),
+            **({"identical": identical} if identical else {}),
             **({"at_least": True} if at_least else {}),
         },
         "searched": {
@@ -425,8 +483,16 @@ def query(
             for n, r in enumerate(packet["records"], 1)
         ]
         raw = canonical_bytes(envelope)
+    # A line said again stands for its copies: their records are what its count and first day
+    # come from, so a purge of any of them retires the page as a purge of the line's own does.
     deps = sorted(
-        {r["reference"] for r in packet["records"]},
+        {r["reference"] for r in packet["records"]}
+        | {
+            other
+            for r in packet["records"]
+            for line in r["lines"]
+            for other in copies.get((r["reference"], line["line"]), ())
+        },
     )
     diag = {
         "kind": "grep",
@@ -449,7 +515,15 @@ def query(
 def _said(line: dict[str, Any]) -> str:
     who = line.get("speaker")
     cut = f" _(cut; the whole line is bytes {line['start_byte']} to {line['end_byte']})_"
-    return (f"{who}: " if who else "") + str(line["text"]) + (cut if line.get("cut") else "")
+    times = line.get("times")
+    again = (
+        f" _({times} times in all, first on {day_of(line.get('first_observed_at_ms'))})_"
+        if times
+        else ""
+    )
+    return (
+        (f"{who}: " if who else "") + str(line["text"]) + (cut if line.get("cut") else "") + again
+    )
 
 
 def render_text(packet: dict[str, Any]) -> str:
@@ -513,6 +587,13 @@ def render_text(packet: dict[str, Any]) -> str:
             ]
         )
     follow = []
+    if matched.get("identical"):
+        follow.append(
+            f"{matched['identical']} more matching {_plural(matched['identical'], 'line')}"
+            " repeat word for word a line listed above (the same speaker and source): such a"
+            " line is listed once, where it was said last, with how many times in all and the"
+            " day it was first said."
+        )
     if matched.get("repeats"):
         follow.append(
             f"{matched['repeats']} more matching {_plural(matched['repeats'], 'line')} in records"
