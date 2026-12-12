@@ -1411,4 +1411,4 @@ Seeding: about 15 to 20 minutes for the 18 stores (stage T11 took about 225 seco
 
 **What leaves the machine.** As for every stage: the record and the analysis output (the `report` text and JSON, which hold counts, never model text). The JSON run records, raw streams, transcripts, stores, the ledger and the driver's logs stay on the machine; `grokcheck --records` is run on the run records so that the record can quote from them safely.
 
-**Record of this stage:** `<to be named when the stage has finished>`.
+**Record of this stage:** [results/2026-12-12-t13-grok-18785ae.md](results/2026-12-12-t13-grok-18785ae.md).
