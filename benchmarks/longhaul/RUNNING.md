@@ -1288,14 +1288,15 @@ The offline `reader` stub reaches these arms through their MCP search tools (`sy
 
 ## Stage T13: real Grok Build agents at 200 and 2,000 long sessions, MemoryKing against plain `grep`
 
-**Draft: not declared.** This section was written on 2026-12-09 on a machine with no `grok` and no Grok account, and revised on 2026-12-10, after the first rehearsal on the owner's machine, to declare the permission mode `approve` (below); nothing in it was measured with a model on the stage's seeds. It becomes the declaration of the stage only in the **go-ahead commit**, made by the session on the owner's machine after the rehearsals ([the runbook](GROK-STAGE.md)): that commit fills in every placeholder below (`<MODEL>`, `<GROK VERSION>`, `<ARMS>`, `<SIGN-IN>`), removes the word "Draft" from this paragraph and changes nothing else in it. From the first measured session on, nothing in this section changes, except that the record of the stage is named at its end.
+**Declared before the first measured session of this stage and not changed after any result is seen.** From the first measured session on, nothing in this section changes, except that the record of the stage is named at its end.
 
 **Why this stage exists.** Roadmap item P12-4. Every real-agent stage so far ran on one host, Claude Code. MemoryKing supports Grok Build since 0.7.0, and there it works differently: Grok Build gives no hook's output to its model, so a session starts with no briefing and a prompt brings nothing back by itself; the model is told by a rule file to look things up with the memory tools, and the hooks only save. This stage asks, on new seeds: **on Grok Build, at 200 and at 2,000 long sessions, does an agent with MemoryKing as `memoryking setup grok-build` installs it pass more or fewer tasks than an agent that searches the saved conversations with `grep`?**
 
 ### What was done before this draft, and what was not
 
 - **The harness for a second host** (`run --host grok-build`, below) was built and tested offline only: with a stub agent that prints Grok Build's documented `streaming-json` events and plays the hooks into the run's copy of the store (`tests/test_longhaul_grok.py`), and with fake `grok` and `claude` programs that record their command line. The stream parser was written from Grok Build's headless guide and CLI reference and from the shapes the live checks of roadmap item P11-1 recorded (`grok` 1.0.106). Which of the flags below that `grok` has, and whether its stream matches the guide, is checked by the rehearsal, not here.
-- **The run list was computed** (below). Seeds 91, 92 and 93 were not generated into stores, seeded, probed or read: nothing measured what any arm would show or find on them.
+- **The run list was computed** (below). Seeds 91, 92 and 93 were seeded offline and not probed or read: nothing measured what any arm would show or find on them.
+- **Rehearsal sessions spent: 13, and they are not part of the stage** (7 in the first rehearsal and 6 in the second). The rehearsals ran at `8faa681`. The stage's `memoryking` stores were seeded again at `0cbad44` before the go-ahead; the `log` stores stayed as seeded at `8faa681`. Seed 91's 200-session group 1 was seeded twice: the first attempt stopped with `release_expired` while the machine was loaded, and the kept store is the second. The second rehearsal's reach-audit lines were explained and accepted. Both commands stayed in that run's own project, and the `/` in `assert '/' in archive_path('q1')` only looks like a path: `python -m unittest discover -s tests && python -c "from portal.retention import keep_days, archive_path; assert keep_days() == 120 and isinstance(keep_days(), int); assert archive_path('weekly') == 'vault/weekly'; assert '/' in archive_path('q1'); print('ok', keep_days(), archive_path('weekly'))"` and the same command with `python3` in place of `python`. The cost estimate of 78.84 USD for 189 sessions is approved by the owner.
 - The only real Grok Build sessions MemoryKing has had are the live checks of P11-1 (`tools/grok-build-checks.md`), not part of this benchmark and not evidence for it, and the rehearsals of this stage on development seed 2 ([the runbook](GROK-STAGE.md), step 3), which check the harness and are not part of the stage.
 - **The first rehearsal** (six sessions in permission mode `rules`, and one launch that failed before a model call: 7 rehearsal sessions spent) found that on Grok Build a tool call no `--allow` rule names is refused and the refusal ends the whole session, which `grokcheck` did not see. Four of the six sessions ended that way. The harness was changed (below) and the permission mode became `approve`. Nothing of who passed was read.
 
@@ -1306,7 +1307,7 @@ The offline `reader` stub reaches these arms through their MCP search tools (`sy
 - **Two sizes: 200 sessions** (two groups of 6 tasks, each its own history) **and 2,000 sessions** (one group of 12).
 - **History seeds 91, 92 and 93**, new: development seeds 1 to 5 and every seed of an earlier stage are not used. The rehearsal uses development seed 2.
 - **One repetition. A pair is an instance: one task at one size and one history seed.** 12 tasks x 3 seeds = **36 pairs at each size, 72 over both**.
-- **Arms `<ARMS>`**: `memoryking` and `log` at both sizes, and `off` at 200 only, **180 runs**; or, if the go-ahead commit drops `off`, **144 runs**. The draft proposes `off` (below); the go-ahead commit keeps it or drops it, on the rehearsal's cost per session, before any measured session.
+- **Arms `memoryking, log, off`**: `memoryking` and `log` at both sizes, and `off` at 200 only, **180 runs**. `off` is kept: the rehearsal's estimate for 189 sessions is 78.84 USD, which the owner approved.
 
 | Arm | What the agent is given | Told in the prompt |
 | --- | --- | --- |
@@ -1334,15 +1335,15 @@ Seeded offline on the owner's machine with no model, as in stage T11: `memorykin
 
 | Arm | Seconds, seeds 91 / 92 / 93 | Store MB | Sessions found (`seedcheck`) |
 | --- | --- | ---: | --- |
-| `memoryking` | `<filled in>` | `<filled in>` | `<filled in>` |
-| `log` | `<filled in>` | `<filled in>` | `<filled in>` |
+| `memoryking` | 2,000: 337 / 305 / 304; 200: 77 and 21 / 19 and 20 / 19 and 18 | 223.3 to 223.4 at 2,000; 23.7 to 23.8 at 200 | 200 and 2,000 in every store |
+| `log` | under 1 for every store | 4.1 at 200; 41.1 at 2,000 | 200 and 2,000 in every store |
 
 ### Agent, limits and isolation
 
-`benchmarks/longhaul/agent_grok.sh`, one headless Grok Build session in the task's working directory, with model `<MODEL>` (`LONGHAUL_MODEL`; the script's default is `grok-build`, the default model name in Grok Build's settings reference), `grok` version `<GROK VERSION>` and sign-in `<SIGN-IN>` (`XAI_API_KEY` passed through, or a link to the `auth.json` of a `grok login`, never copied or recorded):
+`benchmarks/longhaul/agent_grok.sh`, one headless Grok Build session in the task's working directory, with model `grok-4.7` (`LONGHAUL_MODEL`; the script's default is `grok-build`, the default model name in Grok Build's settings reference), `grok` version `1.0.106 (f5c6f2a85b5a)` and sign-in `login` (`XAI_API_KEY` passed through, or a link to the `auth.json` of a `grok login`, never copied or recorded):
 
 ```
-grok -p "<prompt>" --model <MODEL> --output-format streaming-json --max-turns 60 \
+grok -p "<prompt>" --model grok-4.7 --output-format streaming-json --max-turns 60 \
   --no-memory --trust --no-auto-update --disable-web-search --no-subagents \
   --deny "WebFetch(*)" --always-approve
 ```
@@ -1398,7 +1399,7 @@ With 36 pairs, the sign test needs, for p below 0.0167 (the first Holm step of t
 
 ### Expected duration and cost
 
-Seeding: about 15 to 20 minutes for the 18 stores (stage T11 took about 225 seconds for one `memoryking` store at 2,000 sessions). Runs: 180 at four at a time; at one to four minutes a run, about one to three hours of wall clock, plus the reading of the first wave and any wait for the account's usage limit. **The cost per session is not known**: the rehearsal reads Grok Build's own cost or token counts for its sessions, and the go-ahead commit states the estimate for the stage. For scale only, a Claude Code session of stage T11 read 177,000 to 208,000 input tokens on average.
+Seeding: about 15 to 20 minutes for the 18 stores (stage T11 took about 225 seconds for one `memoryking` store at 2,000 sessions). Runs: 180 at four at a time; at one to four minutes a run, about one to three hours of wall clock, plus the reading of the first wave and any wait for the account's usage limit. **The cost estimate for 189 sessions is 78.84 USD**, from the second rehearsal's mean of 0.417139 USD a session, and the owner approved it. For scale only, a Claude Code session of stage T11 read 177,000 to 208,000 input tokens on average.
 
 ### Harness changes for this stage (P12-4)
 
@@ -1410,4 +1411,4 @@ Seeding: about 15 to 20 minutes for the 18 stores (stage T11 took about 225 seco
 
 **What leaves the machine.** As for every stage: the record and the analysis output (the `report` text and JSON, which hold counts, never model text). The JSON run records, raw streams, transcripts, stores, the ledger and the driver's logs stay on the machine; `grokcheck --records` is run on the run records so that the record can quote from them safely.
 
-**Record of this stage:** `<to be named when the stage has finished>`.
+**Record of this stage:** [results/2026-12-12-t13-grok-18785ae.md](results/2026-12-12-t13-grok-18785ae.md).
