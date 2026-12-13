@@ -1051,7 +1051,10 @@ def cmd_grokcheck(args) -> dict:
                 "run's working directory and home; it may have read another run's files or a "
                 "seeded store: " + " | ".join(reached.get("samples") or [])
             )
-        if r["arm"] == "memoryking" and not (r.get("system_usage") or {}).get("observations"):
+        used = r.get("system_usage") or {}
+        if r["arm"] == "memoryking" and used.get("unread"):
+            found.append(f"{run}: the store's counts could not be read after the session")
+        elif r["arm"] == "memoryking" and not used.get("observations"):
             found.append(f"{run}: the hooks stored nothing in the run's store")
     by_arm = {a: [r for r in rows if r["arm"] == a] for a in ("memoryking", "log")}
     if by_arm["memoryking"] and not any(

@@ -56,6 +56,13 @@ def cli(*args, env=None, timeout=600):
         "LONGHAUL_GROK_PERMISSIONS",
     ):
         base.pop(name, None)
+    # A real `grok` on this machine's PATH is never the program under test: the stub records
+    # no version, and a test that wants a `grok` passes a PATH with its own fake one.
+    base["PATH"] = os.pathsep.join(
+        d
+        for d in base.get("PATH", "").split(os.pathsep)
+        if d and not os.access(os.path.join(d, "grok"), os.X_OK)
+    )
     return subprocess.run(
         [PY, str(ROOT / "tools/longhaul_benchmark.py"), *map(str, args)],
         capture_output=True,
@@ -768,8 +775,10 @@ class CommandLineTests(unittest.TestCase):
         claude, grok = cli(*small).stdout.splitlines(), cli(*small, "--host", "grok-build").stdout
         self.assertEqual([c + " --host grok-build" for c in claude], grok.splitlines())
 
-    def test_the_draft_of_stage_t13_states_its_run_lists_and_ceilings(self):
-        """RUNNING.md and the runbook name the run lists by their hash; the hash is of this list."""
+    def test_stage_t13_states_its_run_lists_and_ceilings(self):
+        """RUNNING.md and the runbook name the run lists by their hash; the hash is of this list.
+        The stage is declared with `off` kept: 180 runs, the 144 of the list without it named as
+        the alternative the go-ahead did not take."""
         text = (ROOT / "benchmarks/longhaul/RUNNING.md").read_text()
         stage = text.split("## Stage T13:", 1)[1].split("\n## ", 1)[0]
         runbook = (ROOT / "benchmarks/longhaul/GROK-STAGE.md").read_text()
@@ -790,8 +799,11 @@ class CommandLineTests(unittest.TestCase):
             for doc in (stage, runbook):
                 self.assertIn(digest, doc)
                 self.assertIn(f"--call-cap {cap}", doc)
-            self.assertIn(f"**{count} runs**", stage)
-        self.assertIn("Draft: not declared", stage)
+        self.assertIn("**180 runs**", stage)
+        self.assertNotIn("**144 runs**", stage)
+        self.assertNotIn("Draft", stage)
+        self.assertIn("Declared before the first measured session", stage)
+        self.assertIn("results/2026-12-12-t13-grok-18785ae.md", stage)
 
 
 class StubPathTests(unittest.TestCase):
@@ -1013,3 +1025,16 @@ class StubPathTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UsageTests(unittest.TestCase):
+    """The memoryking arm's counts after a session."""
+
+    def test_a_count_not_read_after_the_session_is_said_and_not_negative(self):
+        arm = mk_arm.create()
+        arm._scope = object()
+        arm.baseline = {"observations": 690, "briefings": 0, "deliveries": 0}
+        arm._counts = lambda scope: {}  # the health call failed (the server busy or gone)
+        self.assertEqual({"unread": True}, arm.usage())
+        arm._counts = lambda scope: {"observations": 693, "briefings": 2, "deliveries": 2}
+        self.assertEqual({"observations": 3, "briefings": 2, "deliveries": 2}, arm.usage())
