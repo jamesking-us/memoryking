@@ -2,7 +2,7 @@
 
 # Give your AI agents a memory they can pick up again
 
-MemoryKing is a memory for AI coding agents such as Claude Code and Codex. It runs on your own computer, saves what an agent learns while it works, and hands it back when the next session starts.
+MemoryKing is a memory for AI coding agents such as Claude Code, Codex and Grok Build. It runs on your own computer, saves what an agent learns while it works, and hands it back when the next session starts.
 
 **Why you need it.** An agent starts every session knowing nothing about the last one. You explain the project again, it repeats a fix that already failed, and a decision made in a long conversation is gone once that conversation is shortened or closed. With MemoryKing connected:
 
@@ -15,7 +15,7 @@ Think of it as a **shared project notebook with a save point**. It needs no mode
 
 ## Get started
 
-You need an agent (Claude Code, Codex, or any other host that starts MCP servers) and either [uv](https://docs.astral.sh/uv/getting-started/installation/), which fetches Python for you, or Python **3.12** (3.13 also works).
+You need an agent (Claude Code, Codex, Grok Build, or any other host that starts MCP servers) and either [uv](https://docs.astral.sh/uv/getting-started/installation/), which fetches Python for you, or Python **3.12** (3.13 also works).
 
 ### Ask your agent to set it up
 
@@ -33,7 +33,7 @@ Set up MemoryKing (https://github.com/jamesking-us/memoryking) as your long-term
    and write `~/.memoryking-venv/bin/memoryking` for it. If neither is available, stop
    and tell me.
 2. Preview the setup, from this folder, for the host you are running in: claude-code,
-   codex, or generic for anything else.
+   codex, grok-build, or generic for anything else.
      memoryking setup <host> --dry-run
    For claude-code add --register, so the memory tools are registered for me.
 3. If the preview shows nothing unexpected, run the same command without --dry-run, then:
