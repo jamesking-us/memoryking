@@ -984,6 +984,10 @@ class MemoryKing:
         if self.baseline is None or self._scope is None:
             return {}
         now = self._counts(self._scope)
+        if not now:
+            # The count could not be read after the session (the server busy or gone): say so,
+            # rather than give every count as the baseline taken away from nothing.
+            return {"unread": True}
         return {
             k: now.get(k, 0) - self.baseline.get(k, 0)
             for k in ("observations", "briefings", "deliveries")

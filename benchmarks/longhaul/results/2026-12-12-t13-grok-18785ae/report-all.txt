@@ -1,0 +1,32 @@
+# Long-history benchmark report
+
+## T1
+
+| Arm | Runs | Passed | Rate | Wilson 95% | Failure classes | Input tokens | Seconds | Memory chars | Error chars | Read (returned content / any call) | Written |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| log [content conversation, generator 3] | 72 | 71 | 99% | 93% to 100% | missing 1 | 962361 | 203.6 | 65933 | 6 | 72 / 72 | 0 |
+| memoryking [content conversation, generator 3] | 72 | 72 | 100% | 95% to 100% | - | 640418 | 151.5 | 91670 | 175 | 72 / 72 | 72 |
+
+Evidence, what the model was shown (runs with every needed fact shown; failed runs with every fact / some / none shown):
+
+- log: 72 of 72; failed 1 / 0 / 0
+- memoryking: 72 of 72; failed 0 / 0 / 0
+
+Paired by instance (task, size, seed), memoryking against each other arm (exact sign test on tasks with different outcomes; Holm correction across this table):
+
+| Against | Pairs | Memoryking only | Other only | Tied | p | p (Holm) |
+| --- | --- | --- | --- | --- | --- | --- |
+| log | 72 | 1 | 0 | 71 | 1.000 | 1.000 |
+
+By history size (passed/runs, mean input tokens, mean seconds):
+
+- 200 sessions: log 35/36, 851397, 203.3; memoryking 36/36, 581998, 153.3
+- 2000 sessions: log 36/36, 1073324, 204.0; memoryking 36/36, 698839, 149.6
+
+By who stated the needle (a user decision, or a confirmed outcome the assistant reports and the user acknowledges), passed/runs:
+
+- assistant: log 36/36; memoryking 36/36
+- user: log 35/36; memoryking 36/36
+
+A pass is a hidden check passed by that agent, model and run; it is not production quality evidence. Small task counts only show large effects.
+

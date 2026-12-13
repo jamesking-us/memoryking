@@ -1,0 +1,139 @@
+{
+ "development_runs_left_out": 0,
+ "excluded": [],
+ "pair_by": "instance",
+ "t5": [],
+ "tracks": {
+  "T1": {
+   "arms": {
+    "log": {
+     "evidence": {
+      "all_shown": 72,
+      "failed_all_shown": 1,
+      "failed_none_shown": 0,
+      "failed_some_shown": 0,
+      "runs": 72
+     },
+     "failure_classes": {
+      "missing": 1
+     },
+     "injection": {},
+     "input_tokens": 962360.8055555555,
+     "memory_chars": 65933.45833333333,
+     "memory_content_read": 72,
+     "memory_error_chars": 6.277777777777778,
+     "memory_read": 72,
+     "memory_written": 0,
+     "output_tokens": 15597.736111111111,
+     "passed": 71,
+     "rate": 0.9861111111111112,
+     "runs": 72,
+     "seconds": 203.6454110230278,
+     "seed_seconds": 0.0,
+     "seeding": "content conversation, generator 3",
+     "seeding_faithful": true,
+     "store_bytes": 22589803.166666668,
+     "wilson95": [
+      0.9254321971571302,
+      0.9975441113595678
+     ]
+    },
+    "memoryking": {
+     "evidence": {
+      "all_shown": 72,
+      "failed_all_shown": 0,
+      "failed_none_shown": 0,
+      "failed_some_shown": 0,
+      "runs": 72
+     },
+     "failure_classes": {},
+     "injection": {},
+     "input_tokens": 640418.4444444445,
+     "memory_chars": 91669.73611111111,
+     "memory_content_read": 72,
+     "memory_error_chars": 174.70833333333334,
+     "memory_read": 72,
+     "memory_written": 72,
+     "output_tokens": 11782.291666666666,
+     "passed": 72,
+     "rate": 1.0,
+     "runs": 72,
+     "seconds": 151.4604497499445,
+     "seed_seconds": 172.17094330900005,
+     "seeding": "content conversation, generator 3",
+     "seeding_faithful": true,
+     "store_bytes": 123543508.91666667,
+     "wilson95": [
+      0.9493470601886036,
+      1.0
+     ]
+    }
+   },
+   "by_size": {
+    "200": {
+     "log": {
+      "input_tokens": 851397.2222222222,
+      "passed": 35,
+      "runs": 36,
+      "seconds": 203.28000527511108
+     },
+     "memoryking": {
+      "input_tokens": 581997.8333333334,
+      "passed": 36,
+      "runs": 36,
+      "seconds": 153.34903545211114
+     }
+    },
+    "2000": {
+     "log": {
+      "input_tokens": 1073324.388888889,
+      "passed": 36,
+      "runs": 36,
+      "seconds": 204.01081677094447
+     },
+     "memoryking": {
+      "input_tokens": 698839.0555555555,
+      "passed": 36,
+      "runs": 36,
+      "seconds": 149.57186404777784
+     }
+    }
+   },
+   "by_stated_by": {
+    "assistant": {
+     "log": {
+      "passed": 36,
+      "runs": 36
+     },
+     "memoryking": {
+      "passed": 36,
+      "runs": 36
+     }
+    },
+    "user": {
+     "log": {
+      "passed": 35,
+      "runs": 36
+     },
+     "memoryking": {
+      "passed": 36,
+      "runs": 36
+     }
+    }
+   },
+   "by_variant": {},
+   "paired": [
+    {
+     "a": "memoryking",
+     "a_only": 1,
+     "b": "log",
+     "b_only": 0,
+     "p": 1.0,
+     "p_holm": 1.0,
+     "tasks": 72,
+     "tied": 71
+    }
+   ]
+  }
+ }
+}

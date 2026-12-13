@@ -1,0 +1,123 @@
+{
+ "development_runs_left_out": 0,
+ "excluded": [],
+ "pair_by": "instance",
+ "t5": [],
+ "tracks": {
+  "T1": {
+   "arms": {
+    "log": {
+     "evidence": {
+      "all_shown": 36,
+      "failed_all_shown": 0,
+      "failed_none_shown": 0,
+      "failed_some_shown": 0,
+      "runs": 36
+     },
+     "failure_classes": {},
+     "injection": {},
+     "input_tokens": 1073324.388888889,
+     "memory_chars": 77796.44444444444,
+     "memory_content_read": 36,
+     "memory_error_chars": 0.0,
+     "memory_read": 36,
+     "memory_written": 0,
+     "output_tokens": 15236.416666666666,
+     "passed": 36,
+     "rate": 1.0,
+     "runs": 36,
+     "seconds": 204.01081677094447,
+     "seed_seconds": 0.0,
+     "seeding": "content conversation, generator 3",
+     "seeding_faithful": true,
+     "store_bytes": 41078830.666666664,
+     "wilson95": [
+      0.9035781695514236,
+      1.0
+     ]
+    },
+    "memoryking": {
+     "evidence": {
+      "all_shown": 36,
+      "failed_all_shown": 0,
+      "failed_none_shown": 0,
+      "failed_some_shown": 0,
+      "runs": 36
+     },
+     "failure_classes": {},
+     "injection": {},
+     "input_tokens": 698839.0555555555,
+     "memory_chars": 104341.38888888889,
+     "memory_content_read": 36,
+     "memory_error_chars": 144.75,
+     "memory_read": 36,
+     "memory_written": 36,
+     "output_tokens": 11995.777777777777,
+     "passed": 36,
+     "rate": 1.0,
+     "runs": 36,
+     "seconds": 149.57186404777784,
+     "seed_seconds": 315.4211181146667,
+     "seeding": "content conversation, generator 3",
+     "seeding_faithful": true,
+     "store_bytes": 223346917.66666666,
+     "wilson95": [
+      0.9035781695514236,
+      1.0
+     ]
+    }
+   },
+   "by_size": {
+    "2000": {
+     "log": {
+      "input_tokens": 1073324.388888889,
+      "passed": 36,
+      "runs": 36,
+      "seconds": 204.01081677094447
+     },
+     "memoryking": {
+      "input_tokens": 698839.0555555555,
+      "passed": 36,
+      "runs": 36,
+      "seconds": 149.57186404777784
+     }
+    }
+   },
+   "by_stated_by": {
+    "assistant": {
+     "log": {
+      "passed": 18,
+      "runs": 18
+     },
+     "memoryking": {
+      "passed": 18,
+      "runs": 18
+     }
+    },
+    "user": {
+     "log": {
+      "passed": 18,
+      "runs": 18
+     },
+     "memoryking": {
+      "passed": 18,
+      "runs": 18
+     }
+    }
+   },
+   "by_variant": {},
+   "paired": [
+    {
+     "a": "memoryking",
+     "a_only": 0,
+     "b": "log",
+     "b_only": 0,
+     "p": 1.0,
+     "p_holm": 1.0,
+     "tasks": 36,
+     "tied": 36
+    }
+   ]
+  }
+ }
+}
