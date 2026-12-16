@@ -2245,3 +2245,30 @@ Commit `ae24cf48f15e158774564926902bd7fb3fca9c4b`, the head of `main`; the only 
 | mypy, checks 3 to 17 | not run again; carried over from `4b8ed9a`, as the brief says |
 
 No Claude Code session and no provider call was made. The scratch distro, container, volumes, image and profiles are removed. The real settings file, the real WSL2 store and the real `memoryking` container and volumes are as they were.
+
+### 2026-12-16 18:54 UTC: 0.8.0 is released
+
+| Step | Result |
+| --- | --- |
+| Tag | `v0.8.0` (annotated) on `ae24cf48f15e158774564926902bd7fb3fca9c4b`, pushed after the gate entry above |
+| Build in WSL2 | both hashes equal the Linux side's: wheel `47ebdf12412407072f1c54082cd667bf365dbb8fe5653cb04294d34c023f7fd6`, sdist `78ae0043c48c44540dc3017da1e4233b1dbab4cceae3ab98a7ab99ce17ab97cc` |
+| Windows checks | 1 and 2 passed at this commit (entry above); mypy and checks 3 to 17 passed at `4b8ed9a` and carried over |
+| PyPI | done, after the owner's yes: https://pypi.org/project/memoryking/0.8.0/; both hashes in PyPI's JSON equal `SHA256SUMS` |
+| Image | done: `ghcr.io/jamesking-us/memoryking:0.8.0`, digest `sha256:b66ac6da5f3eff1e90280ad01e68dd8c67c22c4a812a28f74a9176bb49bd5350`; rehearsal passed; its manifest is readable by digest without a login |
+| Signature | done, keyless, signed in and consented to by the owner; `cosign verify` with the command from `docs/deployment.md`: exit 0, claims, transparency log and certificate verified |
+| GitHub release | done: https://github.com/jamesking-us/memoryking/releases/tag/v0.8.0; latest, not a pre-release; the four files attached, and the wheel and sdist downloaded from it match `SHA256SUMS` |
+
+**Part C: passed.**
+
+- Fresh environment, `pip install memoryking==0.8.0` from PyPI: `memoryking 0.8.0`, the downloaded wheel has the hash above. Dry run with a scratch profile: exit 0.
+- Real setup from the published package and the image by digest, scratch container `mk-check`: exit 0 in 15.8 s, `version 0.8.0 on both sides`.
+- `memoryking doctor --replay-hooks`: pass, 531 to 657 ms an event; the second session start and the second prompt carried the first session's fact.
+- `--remove`: exit 0; the hooks, the one cursor file and the `MemoryKing` folder are gone.
+- `docker pull` by digest and `cosign verify` again: exit 0.
+- Release page read as rendered, without a login: five sections and both command blocks render, all links answer 200. PyPI JSON: latest version 0.8.0, `text/markdown`, no relative links. (For about a minute after the upload PyPI's main JSON still gave 0.7.0.)
+
+**Not done:** `cosign verify` from a machine that did not sign: no other machine is at hand. The verify runs above were on the signing machine.
+
+**For the Linux side:** the example digest in `docs/deployment.md`, with the image digest above.
+
+The scratch container, volumes, environment and profile are removed. The real settings file, the real WSL2 store and the real `memoryking` container and volumes are as they were.
