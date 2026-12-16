@@ -2222,3 +2222,9 @@ Also seen:
 **State left:** scratch distro, container, volumes, image and profile removed. The real settings file, the real WSL2 store and the real `memoryking` container and volumes are as they were. The step 1 files are kept in an ignored folder.
 
 **Needed:** a new commit with the test fixed, its clean-checkout job and new hashes; or the owner's decision to release `4b8ed9a` with this test failing on Windows.
+
+### 2026-12-16 17:07 UTC: the owner decided: 0.8.0 waits for the test fix
+
+`4b8ed9a` will not be tagged. Needed from the Linux side: the fix in `tests/test_build_release.py` (the `wheel()` helper's entries marked as made on Unix, `info.create_system = 3`), a new commit on `main`, a clean-checkout pass on it, and its two hashes. The two hashes above belong to `4b8ed9a` only. The changelog heading says 2026-12-16; if the new commit is published on a later day, change the date in the same commit, or ask the owner to keep it.
+
+On the new commit this side will build in WSL2 and compare, run the Windows checks again, and only then tag.
