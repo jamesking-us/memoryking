@@ -30,6 +30,10 @@ def wheel(path: Path, umask_022: bool) -> Path:
         for name, loose, strict, payload in ENTRIES:
             info = zipfile.ZipInfo(name, date_time=(2026, 12, 8, 6, 39, 44))
             info.compress_type = zipfile.ZIP_DEFLATED
+            # Made on Unix, as a wheel built in WSL2 or on Linux is; ZipInfo's default is the
+            # running system's, which on Windows marks the entries as not Unix-made, and those
+            # the release build leaves alone.
+            info.create_system = 3
             info.external_attr = (0o100000 | (strict if umask_022 else loose)) << 16
             archive.writestr(info, payload)
     return path
