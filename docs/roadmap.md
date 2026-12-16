@@ -19,8 +19,8 @@ Every change keeps the existing invariants: observations stay verbatim evidence,
 | 8 | Briefings from long records, corrections by a later note, and more of an answer that is spread over sessions | done, 0.4.0 |
 | 9 | Each folder its own project, the hooks keep a whole session in parts, briefings from whole sessions, a measured run on the store the hooks produce, and a lighter first install | done, 0.5.0 |
 | 10 | After 0.5.0: a session is saved as it goes, the long-history test on the store the hooks now produce, Windows on a par with macOS and Linux for projects and backups, and a section of dates and counts that was built, measured and left off by default | done, 0.6.0; P10-6 after it, in 0.7.0 |
-| 11 | After 0.6.0: Grok Build as a supported host, the needed part of a very long history among the candidates, a measured run with real agents on long sessions, a comparison of products on long sessions that the harness does not decide, and an exhaustive search the agent can call | done, 0.7.0; P11-2 closed by P12-1 |
-| 12 | After 0.7.0: the automatic lookup shows matching lines, corrections, projects, deletion and planted text on long sessions with the line search, the other products at their current versions, and a second agent host | done, for 0.8.0 |
+| 11 | After 0.6.0: Grok Build as a supported host, the needed part of a very long history among the candidates, a measured run with real agents on long sessions, a comparison of products on long sessions that the harness does not decide, and an exhaustive search the agent can call | done, 0.7.0; P11-2 closed by P12-1, in 0.8.0 |
+| 12 | After 0.7.0: the automatic lookup shows matching lines, corrections, projects, deletion and planted text on long sessions with the line search, the other products at their current versions, and a second agent host | done, 0.8.0 |
 
 ## Phase 0: remove the cliffs
 

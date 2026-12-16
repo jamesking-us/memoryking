@@ -169,7 +169,9 @@ flowchart LR
 
 ## What is new
 
-Release 0.7.0 adds a search of every line of memory for exact words (`grep`), for the name, number or setting that a ranked summary can miss in a long history: with it, agents passed 33 of 36 tasks on histories of 2,000 long sessions, against 17 for release 0.6.0. It also supports Grok Build as a host, beside Claude Code and Codex, and a summary no longer lists the same record twice. Nothing needs migrating: upgrade the package, then stop the running service once so that it starts again on the new version (the [getting-started guide](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md) has the commands; on Windows, run setup again).
+Release 0.8.0 makes a long history easier to use. On each prompt in Claude Code or Codex, memory now also shows the lines that hold the prompt's own words, for the name, number or setting a ranked summary can miss. The search of every line lists a line repeated word for word once, with how many times it was said, so a request repeated in hundreds of sessions no longer fills its first page. A preference you accept for all your projects reaches all of them, and Grok Build has been tested with real agents as well as Claude Code. Nothing needs migrating: upgrade the package, then stop the running service once so that it starts again on the new version (the [getting-started guide](https://github.com/jamesking-us/memoryking/blob/main/docs/getting-started.md) has the commands; on Windows, run setup again).
+
+Release 0.7.0 added a search of every line of memory for exact words (`grep`), for the name, number or setting that a ranked summary can miss in a long history: with it, agents passed 33 of 36 tasks on histories of 2,000 long sessions, against 17 for release 0.6.0. It also added Grok Build as a host, beside Claude Code and Codex.
 
 Release 0.5.0 made one setup enough for everything you work on: each folder is its own project, so two repositories never share a memory. The session hooks keep a whole session, in parts, where they kept only its newest part, a new store is backed up every day, and the install is one line.
 
