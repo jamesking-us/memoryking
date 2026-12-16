@@ -2165,3 +2165,60 @@ Against `LIVE_EVENTS`, the field names of `session_start new`, `session_start lo
 | 10 replay | passed; `hooks replay: pass`; field names match `LIVE_EVENTS`; `permissionMode` is `default` without `--always-approve` |
 | 11 remove | passed |
 | 12 real configuration | passed; scratch directory removed |
+
+### 2026-12-16 17:03 UTC: Windows checks of `4b8ed9a` (0.8.0): one test fails on Windows, so there is no tag and nothing is published
+
+**Stopped at the gate (step 2).** `test_build_release.BuildReleaseTests.test_wheel_from_either_umask_is_identical_and_022_is_untouched` fails on Windows, so checks 1 and 2 do not pass. Everything else passed. `v0.8.0` is not tagged; PyPI, image, signature, GitHub release and part C are not attempted. Nothing was patched.
+
+**Before the start:** no `v0.8.0` tag, PyPI's latest 0.7.0, `main` at `4b8ed9a4cc2f2e8161976dc33b325f71f76e51dd`, the clock right against an outside server, the date that of the changelog heading.
+
+**Step 1, build in WSL2: done, both hashes equal part A's.** Fresh clone with `git -c core.autocrlf=false clone`, ordinary user, fresh contributor environment, Python 3.12.14, build 1.6.1, setuptools 84.2.1, wheel 0.48.0, source date epoch 1797436076, not dirty:
+
+- `5409368e3915ce9425891fc469b5234feb8b556454f767692d655e66e686305b  memoryking-0.8.0-py3-none-any.whl`
+- `ded884fccc28148a61a1fa27da1a03888c5d733de46e565129b46dc65c8ae519  memoryking-0.8.0.tar.gz`
+
+**The failure.** Same result in the full runner (both back ends) and alone, twice:
+
+```
+FAIL: test_wheel_from_either_umask_is_identical_and_022_is_untouched
+  File "tests\test_build_release.py", line 74
+    self.assertEqual(sha(loose), before)
+AssertionError: '79c1811493bdebbac9659c700267ace9930d2b2520064f7bf45426f101fbee49' != 'e870b9d317c76cae3d61c390f3f4a101f9945821ca8584502a3605c89141254c'
+```
+
+Cause: the test's `wheel()` helper makes its entries with `zipfile.ZipInfo`, whose `create_system` is 0 on Windows and 3 on Unix. `normalise_wheel` rewrites permission bits only for entries made on Unix (as `test_wheel_entries_not_made_on_unix_are_left_alone` requires), so on Windows it leaves the loose sample as it is and the hashes differ. With `create_system = 3` set on the entries, in memory only, the test passes on Windows. The same five tests pass inside WSL2 at this commit. So the fault is in the test's sample, not in the release build or in anything the package ships; setting `info.create_system = 3` in that helper would be the fix. The test is new since 0.7.0 (#47).
+
+**Step 2, the checks.** Windows 11 x64, CPython 3.12.14, Claude Code 2.1.330, the step 1 wheel as `<wheel>`. The store side was a scratch WSL2 distro `mk-check` in place of `Ubuntu` (which holds a real store) and the scratch container `mk-check`; the Windows side was a scratch profile with a small `settings.json` of its own. 7 real Claude Code sessions.
+
+| Check | Result |
+| --- | --- |
+| mypy | passed: no issues in 163 source files |
+| 1 | **failed**: 1,871 tests, `failures=1, skipped=1505`, the test above. The real-relay tests ran against `wsl:mk-check` and passed, both `WindowsPerFolderRelayTests` included |
+| 2 | **failed**: 1,871 tests, `failures=1, skipped=1506`, the same test only; no `store_extras_mismatch`; ran against `docker:mk-check` from `.venv-notok` |
+| 3 | passed: 11 documents, 7 examples, no `Example failed` |
+| 4 | passed: settings hash unchanged, no `.memoryking` on the store side |
+| 5 | passed, 26.2 s: `with the tokenizers extra`, one backup, `version 0.8.0 on both sides` |
+| 6 | passed: `unchanged`, `the same build as`, then `a local build (not from the package index), kept as it is`; credential kept |
+| 7 | passed: saved in `app\sub`, unknown in `beta`, known in `app` from the briefing |
+| 8 | passed: upper case and `X:\app` are `app`; the share got its own project, `app-375a09` (the stated limit). Windows refuses to start `claude` in the 289-character folder, so its hooks were run by hand: project `app`, 532 and 561 ms |
+| 9 | passed: `pointed`, `[pointed]`, `removed: True`, then `folder_unknown` |
+| 10 | passed, figures below |
+| 11 | passed, 82.2 s the first time, 4.5 s after `docker rm -f`; no new `memoryking-*` volume; the backup kept |
+| 12 | passed: `/mnt/d/memoryking`, `/backups` and `D:\backups` each `backup_dir_unsupported`, exit 2, settings unchanged; container and volumes removed |
+| 13 | passed: after the revokes no `agent` row; `folder_project_unavailable`, no new folder; setup issues the credential again |
+| 14 | passed from Windows PowerShell 5.1 and Git Bash, string form, with a stand-in `claude` that answers 2.1.300 at setup (no older Claude Code is installed here; inside Git Bash the real 2.1.330 answered, with the string-form hooks in place) |
+| 15 | passed: 15 checks, 0 failed, no backup warning |
+| 16 | passed: 12 cursor files removed, the folder gone, `settings.json` back to its earlier hash, registration removed, `store`, `control` and `backups` kept |
+| 17 | passed: `1 other file(s) there kept`, `notes.txt` still there |
+
+Check 10, in ms: session-start in a known folder 464, 454, 456, 456, 453 (with `Measure-Command` 584, 456, 455, 445, 455); in a new folder 738, then 450, 435, 443, 437. Prompt in a known folder 523, 524, 521, 518, 519; in a new folder 765 with empty output, then 506, 503. For comparison, 0.5.0's last check here gave 377 to 381 for session-start and 426 to 443 for the prompt in a known folder, so both are about 80 ms slower; still inside the limits.
+
+Also seen:
+
+- `SessionEnd` by hand on a real transcript of check 7 (348 kB): exit 0 in 420 ms, one part and one `user_observation`; on the synthetic one 16 parts and one `user_observation` in 1.9 s; a second run says `nothing_new`.
+- As in earlier reports, headless one-prompt sessions show the `Stop` hook as `cancelled`.
+- `py` cannot start under the scratch profile (it resolves to a Store Python), so check 3 ran with `.venv\Scripts\python`, and `.venv-notok` was made with the uv-managed 3.12.
+
+**State left:** scratch distro, container, volumes, image and profile removed. The real settings file, the real WSL2 store and the real `memoryking` container and volumes are as they were. The step 1 files are kept in an ignored folder.
+
+**Needed:** a new commit with the test fixed, its clean-checkout job and new hashes; or the owner's decision to release `4b8ed9a` with this test failing on Windows.
