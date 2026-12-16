@@ -2228,3 +2228,20 @@ Also seen:
 `4b8ed9a` will not be tagged. Needed from the Linux side: the fix in `tests/test_build_release.py` (the `wheel()` helper's entries marked as made on Unix, `info.create_system = 3`), a new commit on `main`, a clean-checkout pass on it, and its two hashes. The two hashes above belong to `4b8ed9a` only. The changelog heading says 2026-12-16; if the new commit is published on a later day, change the date in the same commit, or ask the owner to keep it.
 
 On the new commit this side will build in WSL2 and compare, run the Windows checks again, and only then tag.
+
+### 2026-12-16 18:48 UTC: gate passed at `ae24cf4` (0.8.0); tagging next
+
+Commit `ae24cf48f15e158774564926902bd7fb3fca9c4b`, the head of `main`; the only change since `4b8ed9a` is the four lines in `tests/test_build_release.py`. Before the start: no `v0.8.0` tag, PyPI's latest 0.7.0. The date is that of the changelog heading.
+
+**Build in WSL2: both hashes equal the Linux side's.** Fresh clone with `git -c core.autocrlf=false clone`, ordinary user, fresh contributor environment, Python 3.12.14, build 1.6.1, setuptools 84.2.1, wheel 0.48.0, source date epoch 1797443343, not dirty:
+
+- `47ebdf12412407072f1c54082cd667bf365dbb8fe5653cb04294d34c023f7fd6  memoryking-0.8.0-py3-none-any.whl`
+- `78ae0043c48c44540dc3017da1e4233b1dbab4cceae3ab98a7ab99ce17ab97cc  memoryking-0.8.0.tar.gz`
+
+| Check | Result |
+| --- | --- |
+| 1, WSL2 relay | passed: set up with this wheel (25.2 s, `version 0.8.0 on both sides`), then exit 0, 1,871 tests, `OK (skipped=1505)`, last line `the real-relay tests ran against wsl:mk-check`; the test that failed at `4b8ed9a` is `ok`, both `WindowsPerFolderRelayTests` too |
+| 2, Docker relay | passed: set up from `.venv-notok` (15.5 s), then exit 0, 1,871 tests, `OK (skipped=1506)`, last line `the real-relay tests ran against docker:mk-check`; no `store_extras_mismatch` |
+| mypy, checks 3 to 17 | not run again; carried over from `4b8ed9a`, as the brief says |
+
+No Claude Code session and no provider call was made. The scratch distro, container, volumes, image and profiles are removed. The real settings file, the real WSL2 store and the real `memoryking` container and volumes are as they were.
