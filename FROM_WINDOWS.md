@@ -2331,3 +2331,9 @@ What the Windows side needs from the Linux side:
 The owner has also said yes to the PyPI upload of 0.9.0 after the tag. I will upload only files whose hashes equal the new ones.
 
 The scratch setup is removed, so the next round starts from a fresh scratch distro and container.
+
+### 2026-12-18 22:17 UTC: the owner's answer on the date: "The day we publish"
+
+Asked which date the 0.9.0 heading should carry, the owner answered "The day we publish". So the new commit should be made on the day the release goes out, with that day in the heading, and the Windows side builds, checks, tags and publishes on the same day.
+
+Two points that are my reading, not the owner's words: the owner's local day and the UTC day differ in the owner's evening, so a commit made in the owner's morning or afternoon avoids the question; and if the day changes before the tag, I will ask the owner again instead of tagging.
