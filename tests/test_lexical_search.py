@@ -192,6 +192,50 @@ class LexicalCases:
             packet["guidance"][0]["lexical_score_ppm"], packet["guidance"][1]["lexical_score_ppm"]
         )
 
+    def test_an_older_note_with_the_rarer_words_is_a_candidate_whatever_newer_notes_hold(self):
+        """A field store of short notes: the question's rarest word is not in the note that
+        answers it, and more than a window of newer notes hold that word. Candidates were the
+        newest matches of each search step, so the pool filled before the note's own words
+        were searched; they now come from the whole store by the weight of what each holds."""
+        target = self.capture("target", "Password reset links now expire after 35 minutes.")
+        for number in range(270):
+            self.capture(f"v{number}", f"A session token stays valid for a long time ({number}).")
+        for number in range(290):
+            self.capture(f"p{number}", f"The password page links to the help center ({number}).")
+        for number in range(280):
+            self.capture(f"r{number}", f"The reset button moved to the footer ({number}).")
+        packet = self.brief("How long are password reset links valid?")
+        self.assertEqual(target, self.refs(packet)[0])
+        trace = self.lexical_trace(packet)
+        self.assertEqual("weighted_terms_v1", trace["selection"])
+        self.assertTrue(trace["candidate_limit_reached"])
+
+    def test_a_question_about_something_never_recorded_finds_no_relevant_memory(self):
+        """Records that share only the question's general words (words at least a fifth of the
+        project's records hold) do not pass the relevance floor; when the question's other
+        words are in no record, the briefing says nothing relevant was found."""
+        for number in range(40):
+            other = " ".join(f"item{number}x{k}" for k in range(8))  # no two alike
+            self.capture(f"g{number}", f"We decided the policy for the workers: {other}.")
+        staging = self.capture("s", "The staging deploy uses the blue cluster.")
+        packet = self.brief("Did we decide on a Kubernetes autoscaling policy for the workers?")
+        self.assertEqual("no_relevant_memory", packet["status"])
+        self.assertEqual([], packet["guidance"])
+        self.assertEqual("no_particular_overlap", packet["coverage"]["optional"])
+        text = self.brief(
+            "Did we decide on a Kubernetes autoscaling policy for the workers?", format="text"
+        )
+        self.assertIn("No relevant memory", text["text"])
+        # a particular word is enough, and records holding only general words stay out
+        self.assertEqual(
+            [staging], self.refs(self.brief("Which cluster does the workers deploy use?"))
+        )
+        # a question made only of general words has no floor
+        self.assertEqual(8, len(self.brief("decided policy workers", top_k=8)["guidance"]))
+        # a caller that names its own floor (the prompt hook) is not given this one
+        named = self.brief("Kubernetes policy for the workers", min_score_ppm=1, top_k=8)
+        self.assertEqual(8, len(named["guidance"]))
+
     def test_equal_scores_order_newest_first_so_a_correction_beats_the_stale_fact(self):
         stale = self.capture("old", "The gateway timeout is thirty seconds.", observed=10)
         fresh = self.capture("new", "The gateway timeout is sixty seconds.", observed=20)
@@ -238,6 +282,12 @@ class LexicalCases:
                 "configuration",
                 "selection",
                 "searches",
+                "matched_records",
+                "rows_read",
+                "terms_windowed",
+                "terms_skipped",
+                "relevance_floor",
+                "below_relevance_floor",
                 "statistics",
             },
             set(trace),
