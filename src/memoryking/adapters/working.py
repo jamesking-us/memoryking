@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import sqlite3
@@ -29,7 +30,7 @@ from memoryking.application.storage import insert_ignore
 from memoryking.application.store_core import StoreCore
 from memoryking.contracts.canonical import ContractError, canonical_bytes, canonical_hash
 from memoryking.domain.briefing import budget_scope, counted
-from memoryking.domain.briefing_text import render_resume
+from memoryking.domain.briefing_text import fit_resume, render_resume
 from memoryking.domain.checkpoint import dependencies, operation_transition, stream_name
 from memoryking.domain.local import Decision, LocalError, Released
 
@@ -874,6 +875,16 @@ class Working:
             minimum: int | None = used
         except ContractError:
             raw, used, minimum = b"", 0, None
+        if text_mode and raw and used > args["max_output_tokens"] and base.get("checkpoint"):
+            # Text is read by a model: keep the essentials whole and fit the rest, naming what
+            # was left out and the budget that shows it all. The structured packet is unchanged.
+            fitted, minimum = fit_resume(
+                base, lambda packet: measured(copy.deepcopy(packet))[1], args["max_output_tokens"]
+            )
+            if fitted is not None:
+                trial, trial_used = measured(fitted)
+                if trial_used <= args["max_output_tokens"] and len(trial) <= 262144:
+                    base, raw, used = fitted, trial, trial_used
         if not raw or used > args["max_output_tokens"] or len(raw) > 262144:
             base.update(
                 status="budget_insufficient",
