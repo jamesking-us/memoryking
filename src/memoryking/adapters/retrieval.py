@@ -52,6 +52,7 @@ from memoryking.domain.briefing import (
 from memoryking.domain.briefing_dates import section_trace
 from memoryking.domain.briefing_text import render_brief, textualize
 from memoryking.domain.duplicates import duplicate_clusters, family, holders, shape
+from memoryking.domain.lexicon import K1 as BM25_K1
 from memoryking.domain.lexicon import (
     QUERY_TERM_LIMIT,
     RESCUE_PASSAGES,
@@ -59,10 +60,12 @@ from memoryking.domain.lexicon import (
     Corpus,
     Term,
     analyze,
+    idf,
     index_text,
     query_terms,
     rescued,
 )
+from memoryking.domain.lexicon import B as BM25_B
 from memoryking.domain.lexicon import score as bm25
 from memoryking.domain.local import Decision, LocalError, Released, is_user_project
 from memoryking.domain.passages import EXCERPT_BYTES, further, split
@@ -104,6 +107,14 @@ LONG_RECORD_SHORT_PPM = 250_000
 NEIGHBOURS = 2  # turns on each side of a shown result that may fill what is left of a budget
 RERANK_WINDOW = 16  # fused candidates the cross-encoder reorders
 FILL_LIMIT = 32  # items a text briefing may hold when the caller names no count (the maximum)
+TERM_ROWS = 4096  # matches of one query word read for candidate selection (newest first beyond it)
+SELECT_ROWS = 16384  # matches read for candidate selection in all, the rarest words first
+# The relevance floor of a briefing that names no floor of its own: a word that at least this
+# share of a project's records hold (and at least GENERAL_MIN_RECORDS of them) is general, and
+# a record that holds only general words of the query is not shown for it.
+GENERAL_SHARE = 0.2
+GENERAL_MIN_RECORDS = 32
+INDEX_CHARS_PER_WORD = 12  # characters of index text per counted word, about (stems and stop words)
 FOLD_WINDOW = 64  # ranked items compared for repeats (a comparison is quadratic)
 HEAD_WINDOW = 64  # ranked items compared for near-identical statements
 SIMILAR_AT = 0.6  # word overlap (Jaccard) from which two items count as the same statement
@@ -913,7 +924,12 @@ class Retrieval:
                 base["warnings"].append("optional_eligibility_incomplete")
             if (
                 not any(t.get("visible_candidates", 0) for t in trace)
-                and not any(t.get("candidate_limit_reached", False) for t in trace)
+                # Under the relevance floor only a record that holds a word no visible record
+                # holds passes, so a full window of which none passed means none could.
+                and not any(
+                    t.get("candidate_limit_reached", False) and "relevance_floor" not in t
+                    for t in trace
+                )
                 and not base["constraints"]
                 and knowledge["status"] == "complete"
                 and not missing
@@ -921,7 +937,11 @@ class Retrieval:
                 and not drafted
             ):
                 base["status"] = "no_relevant_memory"
-                base["coverage"]["optional"] = "no_literal_overlap"
+                base["coverage"]["optional"] = (
+                    "no_particular_overlap"
+                    if any("relevance_floor" in t for t in trace)
+                    else "no_literal_overlap"
+                )
             else:
                 # Literal overlap is useful evidence, not a held-out task-coverage calibration.
                 base["status"] = "partial"
@@ -1020,10 +1040,19 @@ class Retrieval:
             ),
         }
 
-    SCOPE = (
-        "SELECT o.id,o.position FROM observations o WHERE o.tenant=? AND o.project=? AND o.deleted=0 "
+    # What a reader may see of the project's observations, as conditions on `o`.
+    VISIBLE = (
+        "o.tenant=? AND o.project=? AND o.deleted=0 "
         "AND o.position<=? AND (o.readers='null' OR EXISTS(SELECT 1 FROM json_each(o.readers) WHERE value=?)) "
         "AND NOT EXISTS(SELECT 1 FROM observation_holds h WHERE h.tenant=o.tenant AND h.id=o.id AND h.state='held') AND "
+    )
+    SCOPE = "SELECT o.id,o.position FROM observations o WHERE " + VISIBLE
+    # The same, for the records the full-text index matches, with the length of each one's
+    # index text (an estimate of its length in words for the candidate order). The index is
+    # read first and each match looked up by key.
+    MATCHED = (
+        "SELECT o.id,o.position,length(lexical.text) AS size FROM lexical CROSS JOIN observations o WHERE "
+        + VISIBLE
     )
 
     @staticmethod
@@ -1091,7 +1120,8 @@ class Retrieval:
 
     @staticmethod
     def tier_sizes(count: int) -> list[int]:
-        """How many of the rarest terms each conjunction keeps: all of them, then fewer.
+        """How many of the rarest terms each conjunction of the tiered selection keeps: all
+        of them, then fewer.
 
         The first few steps drop one term at a time (the most common goes first); later
         steps halve, so a long query costs a bounded number of searches."""
@@ -1173,10 +1203,13 @@ class Retrieval:
     ) -> tuple[list[str], dict[str, Any]]:
         """Candidate observations by informativeness, not recency.
 
-        Exact anchors first. Then the documents holding every query term, then holding all
-        but the most common one, and so on down to the rarest term alone, then the other
-        terms one at a time from rare to common; within a step the newest come first.
-        Every search carries the full authorization filter (tenant, project, not deleted,
+        Exact anchors first. Then the records that hold the most of the query's weight (the
+        sum of the inverse document frequencies of the query words each holds), read from
+        the whole store, the newest first among equals; with `match` all, the records that
+        hold every word, newest first. The result names the query words no record the
+        reader may see holds (`unmatched`), for the relevance floor. A briefing that names
+        its own floor (`min_score_ppm`) gets the cheaper tiered selection
+        (`_tiers`). Every search carries the full authorization filter (tenant, project, not deleted,
         recorded position, readers, not held) before its limit, so a reader never competes
         with, or is crowded out by, records they cannot read."""
         tenant, project = who["tenant"], args["project"]
@@ -1199,16 +1232,111 @@ class Retrieval:
                     position[row["id"]] = row["position"]
             for found in sorted(hits, key=lambda i: (-hits[i], -position[i], i))[:128]:
                 chosen[found] = position[found]
-        # Rarest first; a term no document holds (frequency zero) goes last, so it is the
-        # first one dropped and never empties a search that other terms could fill.
+        # Rarest first; a term no document holds (frequency zero) goes last.
         ordered = sorted(
             qterms, key=lambda t: (corpus.frequency(t.key) == 0, corpus.frequency(t.key), t.key)
         )
+        if args.get("min_score_ppm") and not every:
+            return self._tiers(ordered, chosen, scope, when, tenant, len(qterms))
+        if every:
+            # Every word or no record: the one search that holds all the terms, newest first.
+            expression = self.s.dialect.lexical_expression([t.alternatives() for t in ordered])
+            for row in self.db.execute(
+                self.SCOPE
+                + when
+                + "o.id IN(SELECT id FROM lexical WHERE tenant=? AND "
+                + self.s.dialect.lexical_boolean()
+                + ") ORDER BY o.position DESC,o.id DESC LIMIT ?",
+                (*scope, tenant, expression, 257 + len(chosen)),
+            ).fetchall():
+                chosen.setdefault(row["id"], row["position"])
+            ids = list(chosen)
+            ids = ids[:256] + (ids[256:257] if len(ids) > 256 else [])
+            return ids, {"searches": 1, "terms": len(qterms)}
+        # Candidates from the whole store, by how much of the query each record holds: every
+        # record that holds a word of the query counts the word's weight (its inverse document
+        # frequency, as one occurrence counts in BM25 for a record of its length), and the
+        # records that hold the most weight become candidates, the newest first among equals. Each word's matches are read whole up to TERM_ROWS (beyond that,
+        # its newest), the rarest words first, up to SELECT_ROWS in all; a word that common
+        # weighs little. A newest-first window per search step left an older record that holds
+        # the query's rarer words out whenever a common word's newest matches filled the pool.
+        weight: dict[str, float] = {}
+        latest: dict[str, int] = {}
+        norm: dict[str, float] = {}
+        unmatched: list[str] = []
+        average = corpus.tokens / corpus.documents if corpus.documents and corpus.tokens else 0.0
+
+        def held_once(size: int) -> float:
+            """What one occurrence of a word counts in a record of `size` index characters,
+            as BM25 counts it (`domain.lexicon.score`): a long record holds more of the
+            query's words by its length alone, so each counts for less there."""
+            if average <= 0:
+                return 1.0
+            length = 1.0 - BM25_B + BM25_B * (size / INDEX_CHARS_PER_WORD) / average
+            return (BM25_K1 + 1.0) / (1.0 + BM25_K1 * length)
+
+        read = ran = windowed = skipped = 0
+        for term in ordered:
+            room = min(TERM_ROWS, SELECT_ROWS - read)
+            if room <= 0:
+                skipped += 1
+                continue
+            expression = self.s.dialect.lexical_expression([term.alternatives()])
+            ran += 1
+            rows = self.db.execute(
+                self.MATCHED
+                + when
+                + "o.id=lexical.id AND lexical.tenant=? AND "
+                + self.s.dialect.lexical_boolean()
+                + " ORDER BY o.position DESC,o.id DESC LIMIT ?",
+                (*scope, tenant, expression, room + 1),
+            ).fetchall()
+            if len(rows) > room:
+                windowed += 1
+                rows = rows[:room]
+            read += len(rows)
+            share = idf(corpus, term.key)
+            if not rows:
+                unmatched.append(term.key)
+            for row in rows:
+                if row["id"] not in latest:
+                    latest[row["id"]] = row["position"]
+                    norm[row["id"]] = held_once(int(row["size"] or 0))
+                weight[row["id"]] = weight.get(row["id"], 0.0) + share * norm[row["id"]]
+        for found in sorted(weight, key=lambda i: (-round(weight[i], 9), -latest[i], i)):
+            if len(chosen) > 256:
+                break
+            chosen.setdefault(found, latest[found])
+        ids = list(chosen)
+        ids = ids[:256] + (ids[256:257] if len(ids) > 256 else [])
+        return ids, {
+            "searches": ran,
+            "terms": len(qterms),
+            "matched_records": len(weight),
+            "rows_read": read,
+            "terms_windowed": windowed,
+            "terms_skipped": skipped,
+            "unmatched": sorted(unmatched),
+        }
+
+    def _tiers(
+        self,
+        ordered: list[Term],
+        chosen: dict[str, int],
+        scope: tuple[Any, ...],
+        when: str,
+        tenant: str,
+        terms: int,
+    ) -> tuple[list[str], dict[str, Any]]:
+        """The tiered selection, for a briefing that names its own floor (`min_score_ppm`, as
+        the prompt hook does): the records holding every query term, then all but the most
+        common one, and so on down to the rarest alone, then the other terms one at a time
+        from rare to common, the newest first within a step, until 256 are chosen. It is
+        cheaper than reading the whole store: on long histories the whole-store selection
+        made each page of the prompt hook 0.1 to 0.2 seconds slower, which its 1.5-second
+        deadline cannot spare."""
         searches = [ordered[:n] for n in self.tier_sizes(len(ordered))]
         searches += [[term] for term in ordered[1:7]]
-        if every:
-            # Every word or no record: the one search that holds all the terms, and no looser one.
-            searches = searches[:1]
         ran = 0
         for group in searches:
             if len(chosen) > 256:
@@ -1226,7 +1354,37 @@ class Retrieval:
                 chosen.setdefault(row["id"], row["position"])
         ids = list(chosen)
         ids = ids[:256] + (ids[256:257] if len(ids) > 256 else [])
-        return ids, {"searches": ran, "terms": len(qterms)}
+        return ids, {"rule": "informative_tiers_v1", "searches": ran, "terms": terms}
+
+    @staticmethod
+    def _floor(
+        args: dict[str, Any], qterms: list[Term], corpus: Corpus, unmatched: set[str]
+    ) -> list[Term] | None:
+        """The words of the relevance floor, or None where no floor applies.
+
+        The floor applies when some word of the query is in no record the reader may see
+        (`unmatched`, from the candidate search, so a record the reader cannot see changes
+        nothing) and every other word is general: held by at least GENERAL_SHARE of the
+        project's records (and by at least GENERAL_MIN_RECORDS). A word most records hold
+        says little about what one is about, so such a question is about something never
+        recorded, and a record passes only if it holds one of the unmatched words (a
+        reviewed claim can). It applies to a briefing that names no floor of its own
+        (`min_score_ppm`, which the prompt hook names) and asks no exact match or file."""
+        if (
+            not qterms
+            or not corpus.documents
+            or args.get("min_score_ppm")
+            or args.get("match") == "all"
+            or args.get("file")
+        ):
+            return None
+        general = max(GENERAL_SHARE * corpus.documents, GENERAL_MIN_RECORDS)
+        missing = [t for t in qterms if t.key in unmatched]
+        if not missing or any(
+            corpus.frequency(t.key) < general for t in qterms if t.key not in unmatched
+        ):
+            return None
+        return missing
 
     @staticmethod
     def _named(
@@ -1382,15 +1540,35 @@ class Retrieval:
                     ids = self._legacy_select(who, args, recorded, query, anchors)
                 if user is not None and user != args["project"]:
                     mine = {**args, "project": user}
-                    extra = (
-                        self._select(who, mine, recorded, qterms, corpus, anchors)[0]
-                        if lexical_current
-                        else self._legacy_select(who, mine, recorded, query, anchors)
-                    )
+                    if lexical_current:
+                        extra, theirs = self._select(who, mine, recorded, qterms, corpus, anchors)
+                        # a word the user scope holds is not missing
+                        selection["unmatched"] = sorted(
+                            set(selection.get("unmatched", [])) & set(theirs.get("unmatched", []))
+                        )
+                    else:
+                        extra = self._legacy_select(who, mine, recorded, query, anchors)
                     ids = list(dict.fromkeys([*ids, *extra]))
             if len(cache) >= 64:
                 cache.pop(next(iter(cache)))
             cache[key] = {"expires": at + 60000, "ids": ids, "selection": selection}
+        floor = (
+            self._floor(args, qterms, corpus, set(selection.get("unmatched", [])))
+            if lexical_current and "unmatched" in selection
+            else None
+        )
+        floor_on = floor is not None
+
+        def relevant(text: str) -> bool:
+            """The relevance floor: whether the text holds a word of the query that no record
+            the reader may see holds (a reviewed claim can). When the floor applies, the
+            query's other words are general, so a question about something never recorded
+            finds nothing rather than records that share only its general words."""
+            if floor is None:
+                return True
+            have = set(index_text(text).split())
+            return any(any(a in have for a in t.alternatives()) for t in floor)
+
         anchor_sets: dict[str, set[str]] = {}
         if anchors and ids:
             for row in self.db.execute(
@@ -1465,8 +1643,12 @@ class Retrieval:
             claim_dense = dense_claim_scores(
                 self.s, who, args, list(by_id), len(args["dense"]["vector"])
             )
+        below_floor = 0
         for key_id, item in by_id.items():
             if not asked(item["body"]["text"]):
+                continue
+            if key_id not in claim_dense and not relevant(item["body"]["text"]):
+                below_floor += 1
                 continue
             score = scorer(item["body"]["text"])
             if (not score and key_id not in claim_dense) or key_id in visited:
@@ -1573,6 +1755,9 @@ class Retrieval:
                         )
                         for value, text in zip(passage_scores, folded, strict=True)
                     ]
+            if observation not in dense_scores and not anchor_hits and not relevant(full):
+                below_floor += 1
+                continue
             first, last = quote(full, parts, passage_scores, quoted) if parts else (0, len(full))
             excerpt_text = full[first:last]
             offset = len(full[:first].encode())
@@ -1843,6 +2028,17 @@ class Retrieval:
             upto=recorded,
             at=at,
         )
+        selected: dict[str, Any] = {
+            key: selection[key]
+            for key in (
+                "searches",
+                "matched_records",
+                "rows_read",
+                "terms_windowed",
+                "terms_skipped",
+            )
+            if key in selection
+        }
         trace = [
             {"stage": "authorized_eligibility", "visible_claims": len(candidates)},
             {
@@ -1853,8 +2049,16 @@ class Retrieval:
                 "configuration": configuration,
                 **(
                     {
-                        "selection": "informative_tiers_v1",
-                        "searches": selection.get("searches", 0),
+                        "relevance_floor": "unmatched_with_general_words_v1",
+                        "below_relevance_floor": below_floor,
+                    }
+                    if floor_on
+                    else {}
+                ),
+                **(
+                    {
+                        "selection": selection.get("rule", "weighted_terms_v1"),
+                        **selected,
                         "statistics": "whole_project_current_corpus",
                     }
                     if lexical_current

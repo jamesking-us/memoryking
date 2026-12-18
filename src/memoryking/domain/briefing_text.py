@@ -8,7 +8,9 @@ the exact bytes retained for replay are the envelope, not the loose text.
 
 from __future__ import annotations
 
+import copy
 import re
+from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -503,7 +505,51 @@ def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list
     return "\n".join(lines) + "\n", entries
 
 
+# What a resume may leave out when the whole packet does not fit its budget, filled in this
+# order, item by item; everything else in the packet (where it stands, next actions, every
+# constraint, blockers, open operations and gaps) is never left out. The summary is a digest
+# of the checkpoint, which stays the record, so it is the last to be filled.
+RESUME_OPTIONAL = (
+    ("acceptance", "acceptance criteria"),
+    ("failed_attempts", "do-not-repeat items"),
+    ("findings", "findings"),
+    ("verification", "verification results"),
+)
+
+
+RESUME_ID_ROOM = 32  # tokens: room for a new call's receipt and ids, which count differently
+
+
+def _left_out(packet: dict[str, Any]) -> list[str]:
+    """Lines naming what a resume left out for its budget and how to see it; empty when nothing was."""
+    note = packet.get("omitted_for_budget")
+    if not isinstance(note, dict) or not note.get("sections"):
+        return []
+    lines = ["", "## Left out for budget"]
+    for name, cell in note["sections"].items():
+        label = dict(RESUME_OPTIONAL).get(name, name.replace("_", " "))
+        if name == "summary":
+            lines.append(
+                "- The summary of where this left off (the checkpoint below is the record)."
+            )
+        elif cell.get("shown"):
+            lines.append(
+                f"- {cell['of'] - cell['shown']} of {cell['of']} {label}, the earliest saved;"
+                f" the {cell['shown']} shown are the latest in saved order."
+            )
+        else:
+            lines.append(f"- All {cell['of']} {label}.")
+    lines.append(
+        f"- Everything fits a budget of about {note['budget_to_include']} tokens:"
+        " resume again with that budget to see it all."
+    )
+    return lines
+
+
 def render_resume(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
+    """Where the task stands, what to do next and what must be followed come first; then
+    blockers, open operations and gaps; then what was learned (acceptance, do not repeat,
+    findings, verification). A packet fitted to its budget says first what it left out."""
     lines: list[str] = []
     entries: list[dict[str, Any]] = []
     checkpoint = packet.get("checkpoint") or {}
@@ -528,6 +574,7 @@ def render_resume(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
                 " resolved, so do not assume none apply._",
             ]
         )
+    lines.extend(_left_out(packet))
     summary = packet.get("summary")
     if isinstance(summary, dict) and summary.get("text"):
         lines.extend(["", "## Where this left off", "", str(summary["text"])])
@@ -554,31 +601,10 @@ def render_resume(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
         if hard:
             lines.extend(["", "## Constraints you saved (your own notes, not reviewed policy)"])
             lines.extend(f"- {h}" for h in hard)
-    if state.get("acceptance"):
-        lines.extend(["", "## Acceptance criteria"])
-        for item in state["acceptance"]:
-            lines.append(f"- {item.get('state', '?')}: {item.get('text', '')}")
-    if state.get("findings"):
-        lines.extend(["", "## Findings"])
-        for item in state["findings"]:
-            lines.append(f"- {item.get('text', '')} _({item.get('kind', 'finding')})_")
-    if state.get("failed_attempts"):
-        lines.extend(["", "## Do not repeat"])
-        for item in state["failed_attempts"]:
-            lines.append(
-                f"- {item.get('action', '')}: {item.get('outcome', '')}."
-                f" Do not repeat when {item.get('do_not_repeat_when', 'conditions are unchanged')}."
-            )
     if state.get("blockers"):
         lines.extend(["", "## Blockers"])
         for item in state["blockers"]:
             lines.append(f"- {item.get('text', '')} (owner: {item.get('owner', '?')})")
-    if state.get("verification"):
-        lines.extend(["", "## Verification"])
-        for item in state["verification"]:
-            lines.append(
-                f"- {item.get('name', '')}: {item.get('result', '?')} in {item.get('environment', '?')}"
-            )
     operations = packet.get("operations", [])
     if operations:
         lines.extend(["", "## Open operations"])
@@ -596,6 +622,27 @@ def render_resume(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     if gaps:
         lines.extend(["", "## Gaps"])
         lines.extend(f"- {g}" for g in gaps)
+    if state.get("acceptance"):
+        lines.extend(["", "## Acceptance criteria"])
+        for item in state["acceptance"]:
+            lines.append(f"- {item.get('state', '?')}: {item.get('text', '')}")
+    if state.get("failed_attempts"):
+        lines.extend(["", "## Do not repeat"])
+        for item in state["failed_attempts"]:
+            lines.append(
+                f"- {item.get('action', '')}: {item.get('outcome', '')}."
+                f" Do not repeat when {item.get('do_not_repeat_when', 'conditions are unchanged')}."
+            )
+    if state.get("findings"):
+        lines.extend(["", "## Findings"])
+        for item in state["findings"]:
+            lines.append(f"- {item.get('text', '')} _({item.get('kind', 'finding')})_")
+    if state.get("verification"):
+        lines.extend(["", "## Verification"])
+        for item in state["verification"]:
+            lines.append(
+                f"- {item.get('name', '')}: {item.get('result', '?')} in {item.get('environment', '?')}"
+            )
     if unrecorded:
         lines.extend(["", "## Never written down (not a recovery gap)"])
         lines.extend(f"- {g}" for g in unrecorded)
@@ -607,6 +654,78 @@ def render_resume(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
         lines.extend(["", "## Sources"])
         lines.extend(f"- [{e['ref']}] {e['kind']} {e['id']}" for e in entries)
     return "\n".join(lines) + "\n", entries
+
+
+def fit_resume(
+    packet: dict[str, Any], measure: Callable[[dict[str, Any]], int], budget: int
+) -> tuple[dict[str, Any] | None, int]:
+    """The resume packet cut to `budget`, as `measure` counts its rendered text, with the
+    tokens its essentials need; None in place of the packet when they do not fit.
+
+    Never left out: where it stands, next actions, every constraint, blockers, open
+    operations and gaps. The optional lists (RESUME_OPTIONAL) are filled in order, each with
+    as many of its latest items (the end of the list as saved) as fit, then the summary. The
+    packet records `omitted_for_budget`: items in the optional sections, how many are shown,
+    what each section left out, and the budget the whole packet needs (`measure(packet)`,
+    with RESUME_ID_ROOM to spare)."""
+    # The receipt and the ids of another call count differently, so the budget named for the
+    # whole packet leaves room for them.
+    full = measure(packet) + RESUME_ID_ROOM
+    trial = copy.deepcopy(packet)
+    state = (trial.get("checkpoint") or {}).get("state")
+    if not isinstance(state, dict):
+        return None, full
+    lists = {name: list(state.get(name) or []) for name, _ in RESUME_OPTIONAL if state.get(name)}
+    summary = trial.get("summary")
+    for name in lists:
+        state[name] = []
+    trial["summary"] = None
+    sections: dict[str, dict[str, int]] = {
+        name: {"shown": 0, "of": len(items)} for name, items in lists.items()
+    }
+    if isinstance(summary, dict) and summary.get("text"):
+        sections["summary"] = {"shown": 0, "of": 1}
+
+    def noted() -> None:
+        total = sum(c["of"] for c in sections.values())
+        shown = sum(c["shown"] for c in sections.values())
+        trial["omitted_for_budget"] = {
+            "matched": total,
+            "shown": shown,
+            "omitted": total - shown,
+            "budget_to_include": full,
+            "sections": {k: dict(c) for k, c in sections.items() if c["shown"] < c["of"]},
+        }
+
+    noted()
+    essentials = measure(trial)
+    if essentials > budget:
+        return None, essentials
+    for name, items in lists.items():
+        low, high = 0, len(items)  # the most that fit lies in [low, high]
+        while low < high:
+            mid = (low + high + 1) // 2
+            state[name] = items[len(items) - mid :]
+            sections[name]["shown"] = mid
+            noted()
+            if measure(trial) <= budget:
+                low = mid
+            else:
+                high = mid - 1
+        state[name] = items[len(items) - low :] if low else []
+        sections[name]["shown"] = low
+        noted()
+    if "summary" in sections:
+        trial["summary"] = summary
+        sections["summary"]["shown"] = 1
+        noted()
+        if measure(trial) > budget:
+            trial["summary"] = None
+            sections["summary"]["shown"] = 0
+            noted()
+    if not trial["omitted_for_budget"]["sections"]:
+        trial.pop("omitted_for_budget")
+    return trial, essentials
 
 
 def textualize(

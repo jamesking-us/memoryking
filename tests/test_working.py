@@ -23,6 +23,7 @@ from memoryking.adapters.token_count import encoding, estimate
 from memoryking.adapters.working import MUTATIONS, Working
 from memoryking.contracts.canonical import ContractError
 from memoryking.contracts.validation import validate_working
+from memoryking.domain.briefing_text import RESUME_ID_ROOM
 from memoryking.domain.local import LocalError
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -390,12 +391,33 @@ class WorkingTests(unittest.TestCase):
         )
         fits = self.resume(format="text", tokenizer="chars-estimate-v1", max_output_tokens=needed)
         self.assertNotEqual(fits["status"], "budget_insufficient")
+        # One token short, the text leaves out what it must and says so, with the budget
+        # that shows it all; the essentials are whole.
         short = self.resume(
             format="text", tokenizer="chars-estimate-v1", max_output_tokens=needed - 1
         )
-        self.assertEqual(short["status"], "budget_insufficient")
-        self.assertEqual(short["minimum_required_tokens"], needed)
-        self.assertIn(f"at least {needed} tokens", short["text"])
+        self.assertNotEqual(short["status"], "budget_insufficient")
+        self.assertLessEqual(short["usage"]["output_tokens"], needed - 1)
+        whole = needed + RESUME_ID_ROOM  # room for another call's receipt and ids
+        self.assertEqual(short["omitted_for_budget"]["budget_to_include"], whole)
+        self.assertIn("## Left out for budget", short["text"])
+        self.assertIn(f"about {whole} tokens", short["text"])
+        self.assertIn("## Where it stands", short["text"])
+        self.assertIn("## Next actions", short["text"])
+        # Below what the essentials need, nothing is cut: the reply names the minimum.
+        tiny = self.resume(format="text", tokenizer="chars-estimate-v1", max_output_tokens=256)
+        self.assertEqual(tiny["status"], "budget_insufficient")
+        minimum = tiny["minimum_required_tokens"]
+        self.assertLess(minimum, needed)
+        self.assertIn(f"at least {minimum} tokens", tiny["text"])
+        least = self.resume(format="text", tokenizer="chars-estimate-v1", max_output_tokens=minimum)
+        self.assertNotEqual(least["status"], "budget_insufficient")
+        self.assertEqual(
+            "budget_insufficient",
+            self.resume(
+                format="text", tokenizer="chars-estimate-v1", max_output_tokens=minimum - 1
+            )["status"],
+        )
 
     def test_essential_set_never_truncated_and_capture_gaps_explicit(self):
         body = checkpoint()
