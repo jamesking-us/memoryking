@@ -3,6 +3,7 @@
 import json
 import time
 import unittest
+from unittest.mock import patch
 
 import test_knowledge as knowledge
 import test_retrieval as retrieval
@@ -231,6 +232,162 @@ class EmbeddingJobCases:
         self.assertNotIn("records_left", done)
         self.assertEqual(done["percent_indexed"], 100)
 
+    def capture_as(self, name, readers=None, source="fixture"):
+        return self.store.capture(
+            self.owner,
+            self.ns,
+            name,
+            {
+                "version": 1,
+                "project": "p",
+                "source": source,
+                "source_event": name,
+                "text": f"observation {name}",
+                "readers": readers,
+                "classification": "internal",
+                "observed_at_ms": 1,
+            },
+        )["observation"]
+
+    def job_states(self):
+        with self.store.transaction():
+            return dict(
+                (row[0], int(row[1]))
+                for row in self.store.db.execute(
+                    "SELECT state,count(*) FROM embedding_jobs WHERE observation IS NOT NULL GROUP BY state"
+                ).fetchall()
+            )
+
+    def inspect(self, action, key, **args):
+        from memoryking.adapters.inspection import Inspection
+
+        command = {
+            "version": 1,
+            "incarnation": self.store.incarnation,
+            "action": action,
+            "key": key,
+            "args": {"project": "p", **args},
+        }
+        output = []
+        Inspection(self.store).execute(self.owner, command).emit(output.append)
+        return json.loads(output[0])
+
+    def test_records_the_worker_may_not_read_are_withheld_and_the_backlog_finishes(self):
+        # The field report's shape: notes only another principal may read, among the others.
+        # The claim's reader filter passed over their jobs, which then waited for ever: the
+        # frontier stopped at the first, the share indexed (frontier over position) stayed near
+        # zero, and status promised the time to index records no claim would ever hand out.
+        private = [self.capture_as(f"x{n}", ["someone"]) for n in range(3)]
+        public = self.capture_more("b", "c")
+        config = self.configure()
+        jobs = self.claim_batch_e(config)["jobs"]
+        self.assertEqual(
+            {job["observation"] for job in jobs}, {self.obs["observation"], *public.values()}
+        )
+        self.assertNotIn(private[0], json.dumps(jobs))
+        self.complete_batch_e(jobs)
+        self.assertTrue(self.status_e(config)["ready"])  # the frontier passed the withheld jobs
+        self.assertEqual(self.job_states(), {"complete": 3, "withheld": 3})
+        item = self.partition_status()
+        self.assertEqual(
+            (item["records"], item["records_indexed"], item["records_withheld"]), (6, 3, 3)
+        )
+        self.assertEqual(item["percent_indexed"], 50)  # records with a vector, of the project's
+        self.assertNotIn("records_left", item)  # nothing left that indexing could do
+        self.assertNotIn("stalled", item)
+        self.assertNotIn("estimated_seconds", item)
+        self.assertIsNone(self.claim_batch_e(config)["job"])
+
+    def test_a_held_record_does_not_stop_the_claims_after_it(self):
+        # A held record passes the claim's reader filter, and reading its text refused the
+        # whole claim: every claim failed at it, so nothing after it was ever indexed.
+        self.inspect("trust", "rule-1", source="scraper-*", level="untrusted")
+        held = self.capture_as("held", source="scraper-web")
+        public = self.capture_more("b", "c")
+        config = self.configure()
+        jobs = self.claim_batch_e(config)["jobs"]
+        self.assertEqual(
+            {job["observation"] for job in jobs}, {self.obs["observation"], *public.values()}
+        )
+        self.complete_batch_e(jobs)
+        self.assertEqual(self.partition_status()["records_withheld"], 1)
+        self.inspect("release", "rel-1", observation=held)
+        again = self.claim_batch_e(config)["jobs"]
+        self.assertEqual({job["observation"] for job in again}, {held})
+        self.complete_batch_e(again)
+        item = self.partition_status()
+        self.assertEqual((item["records_indexed"], item["percent_indexed"]), (4, 100))
+        self.assertNotIn("records_withheld", item)
+        self.assertTrue(self.status_e(config)["ready"])
+
+    def test_withheld_jobs_do_not_fill_the_window_of_jobs_in_flight(self):
+        from memoryking.adapters import embedding_store
+
+        for n in range(3):
+            self.capture_as(f"x{n}", ["someone"])
+        later = self.capture_more("b", "c")
+        with patch.object(embedding_store, "WINDOW", 3):
+            config = self.configure()
+            done = set()
+            for _ in range(4):
+                jobs = self.claim_batch_e(config)["jobs"]
+                done |= {job["observation"] for job in jobs}
+                if jobs:
+                    self.complete_batch_e(jobs)
+        self.assertEqual(done, {self.obs["observation"], *later.values()})
+        self.assertTrue(self.status_e(config)["ready"])
+
+    def test_a_record_that_no_job_will_index_is_reported_as_stalled(self):
+        self.capture_more("b", "c")
+        config = self.configure()
+        jobs = self.claim_batch_e(config)["jobs"]
+        self.complete_batch_e(jobs[:1])
+        with self.store.transaction():
+            # The jobs of two records lost, as by an interrupted release or a damaged table.
+            self.store.db.execute("UPDATE embedding_jobs SET state='noop' WHERE state='leased'")
+        item = self.partition_status()
+        self.assertEqual((item["records_left"], item["stalled"]), (2, "no_jobs"))
+        self.assertEqual(item["percent_indexed"], 33)
+        self.assertNotIn("estimated_seconds", item)  # no time is promised for work nobody does
+        rebuilt = self.configure(generation=config["generation"])
+        jobs = self.claim_batch_e(rebuilt)["jobs"]
+        self.assertEqual(len(jobs), 3)
+        self.complete_batch_e(jobs)
+        item = self.partition_status()
+        self.assertEqual((item["percent_indexed"], item["records_indexed"]), (100, 3))
+        self.assertNotIn("stalled", item)
+
+    def test_status_shares_and_time_left_follow_the_records_not_the_positions(self):
+        # Events of another project and other kinds move the store's position, not the share.
+        for n in range(6):
+            self.store.capture(
+                self.owner,
+                self.store.namespace(self.owner, "q"),
+                f"q{n}",
+                {
+                    "version": 1,
+                    "project": "q",
+                    "source": "fixture",
+                    "source_event": f"q{n}",
+                    "text": f"other project {n}",
+                    "readers": None,
+                    "classification": "internal",
+                    "observed_at_ms": 1,
+                },
+            )
+        self.capture_more("b", "c", "d")
+        config = self.configure()
+        jobs = self.claim_batch_e(config)["jobs"]
+        self.store._embedding_mark = time.monotonic() - 2.0
+        self.complete_batch_e(jobs[:2])
+        item = self.partition_status()
+        self.assertEqual((item["records"], item["records_indexed"]), (4, 2))
+        self.assertEqual(item["percent_indexed"], 50)
+        self.assertIn("estimated_seconds", item)
+        # A speed last measured more than a minute ago is not indexing now: no time is given.
+        self.store._embedding_mark = time.monotonic() - 120
+        self.assertNotIn("estimated_seconds", self.partition_status())
+
     def test_a_batch_obeys_reconfiguration_limits_and_permissions(self):
         self.capture_more("b")
         config = self.configure()
@@ -365,6 +522,12 @@ class EmbeddingJobCases:
         self.assertIsNone(no_work["job"])
         self.assertNotIn(private["observation"], json.dumps(no_work))
         self.assertEqual(public["input_hash"], canonical_hash(public["input"]))
+        # The worker withheld the private record's job; a worker that may read it still gets it.
+        self.assertEqual(self.job_states().get("withheld"), 1)
+        mine = self.claim_e(config)
+        self.assertEqual(mine["observation"], private["observation"])
+        self.complete_e(mine)
+        self.assertIsNone(self.claim_e(config, worker)["job"])
 
     def test_revoked_worker_read_cannot_commit_previously_leased_output(self):
         config = self.configure()
