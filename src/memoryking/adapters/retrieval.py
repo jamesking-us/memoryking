@@ -924,8 +924,8 @@ class Retrieval:
                 base["warnings"].append("optional_eligibility_incomplete")
             if (
                 not any(t.get("visible_candidates", 0) for t in trace)
-                # Under the relevance floor the candidates that hold a particular word come
-                # first, so a full window of which none passed means none in the store did.
+                # Under the relevance floor only a record that holds a word no visible record
+                # holds passes, so a full window of which none passed means none could.
                 and not any(
                     t.get("candidate_limit_reached", False) and "relevance_floor" not in t
                     for t in trace
@@ -1200,16 +1200,15 @@ class Retrieval:
         qterms: list[Term],
         corpus: Corpus,
         anchors: list[str],
-        particular: set[str] | None = None,
     ) -> tuple[list[str], dict[str, Any]]:
         """Candidate observations by informativeness, not recency.
 
         Exact anchors first. Then the records that hold the most of the query's weight (the
         sum of the inverse document frequencies of the query words each holds), read from
         the whole store, the newest first among equals; with `match` all, the records that
-        hold every word, newest first. With `particular` (the keys of the relevance floor), a
-        record that holds one of them comes before every record that holds none. A briefing
-        that names its own floor (`min_score_ppm`) gets the cheaper tiered selection
+        hold every word, newest first. The result names the query words no record the
+        reader may see holds (`unmatched`), for the relevance floor. A briefing that names
+        its own floor (`min_score_ppm`) gets the cheaper tiered selection
         (`_tiers`). Every search carries the full authorization filter (tenant, project, not deleted,
         recorded position, readers, not held) before its limit, so a reader never competes
         with, or is crowded out by, records they cannot read."""
@@ -1264,7 +1263,7 @@ class Retrieval:
         weight: dict[str, float] = {}
         latest: dict[str, int] = {}
         norm: dict[str, float] = {}
-        passing: set[str] = set()
+        unmatched: list[str] = []
         average = corpus.tokens / corpus.documents if corpus.documents and corpus.tokens else 0.0
 
         def held_once(size: int) -> float:
@@ -1297,16 +1296,14 @@ class Retrieval:
                 rows = rows[:room]
             read += len(rows)
             share = idf(corpus, term.key)
-            if particular is not None and term.key in particular:
-                passing.update(row["id"] for row in rows)
+            if not rows:
+                unmatched.append(term.key)
             for row in rows:
                 if row["id"] not in latest:
                     latest[row["id"]] = row["position"]
                     norm[row["id"]] = held_once(int(row["size"] or 0))
                 weight[row["id"]] = weight.get(row["id"], 0.0) + share * norm[row["id"]]
-        for found in sorted(
-            weight, key=lambda i: (i not in passing, -round(weight[i], 9), -latest[i], i)
-        ):
+        for found in sorted(weight, key=lambda i: (-round(weight[i], 9), -latest[i], i)):
             if len(chosen) > 256:
                 break
             chosen.setdefault(found, latest[found])
@@ -1319,6 +1316,7 @@ class Retrieval:
             "rows_read": read,
             "terms_windowed": windowed,
             "terms_skipped": skipped,
+            "unmatched": sorted(unmatched),
         }
 
     def _tiers(
@@ -1359,20 +1357,19 @@ class Retrieval:
         return ids, {"rule": "informative_tiers_v1", "searches": ran, "terms": terms}
 
     @staticmethod
-    def _particular(
-        args: dict[str, Any], qterms: list[Term], corpus: Corpus
-    ) -> tuple[list[Term], list[Term]]:
-        """The query's particular words and the words no observation in the project holds,
-        for the relevance floor; ([], []) where no floor applies.
+    def _floor(
+        args: dict[str, Any], qterms: list[Term], corpus: Corpus, unmatched: set[str]
+    ) -> list[Term] | None:
+        """The words of the relevance floor, or None where no floor applies.
 
-        A word is particular when fewer than GENERAL_SHARE of the project's records hold it
-        (or fewer than GENERAL_MIN_RECORDS, in a small project): a word most records hold
-        says little about what one is about. A word the project's observations lack still
-        counts where a record holds it (a reviewed claim, or the caller's own user scope,
-        which the statistics do not cover). The floor applies to a briefing that names no
-        floor of its own (`min_score_ppm`, which the prompt hook names) and asks no exact
-        match or file, on the whole-project statistics that order the candidates. A query
-        made only of general words has no floor."""
+        The floor applies when some word of the query is in no record the reader may see
+        (`unmatched`, from the candidate search, so a record the reader cannot see changes
+        nothing) and every other word is general: held by at least GENERAL_SHARE of the
+        project's records (and by at least GENERAL_MIN_RECORDS). A word most records hold
+        says little about what one is about, so such a question is about something never
+        recorded, and a record passes only if it holds one of the unmatched words (a
+        reviewed claim can). It applies to a briefing that names no floor of its own
+        (`min_score_ppm`, which the prompt hook names) and asks no exact match or file."""
         if (
             not qterms
             or not corpus.documents
@@ -1380,11 +1377,14 @@ class Retrieval:
             or args.get("match") == "all"
             or args.get("file")
         ):
-            return [], []
+            return None
         general = max(GENERAL_SHARE * corpus.documents, GENERAL_MIN_RECORDS)
-        particular = [t for t in qterms if 0 < corpus.frequency(t.key) < general]
-        unknown = [t for t in qterms if corpus.frequency(t.key) == 0]
-        return particular, unknown
+        missing = [t for t in qterms if t.key in unmatched]
+        if not missing or any(
+            corpus.frequency(t.key) < general for t in qterms if t.key not in unmatched
+        ):
+            return None
+        return missing
 
     @staticmethod
     def _named(
@@ -1507,20 +1507,6 @@ class Retrieval:
                 not named or named.casefold() in text.casefold()
             )
 
-        particular, unknown = self._particular(args, qterms, corpus)
-        floor_on = bool(particular or unknown)
-        telling = [*particular, *unknown]
-
-        def relevant(text: str) -> bool:
-            """The relevance floor: whether the text holds one of the query's particular
-            words, or a word no observation holds. A question whose other words are all
-            general finds only records that hold such a word, so a question about something
-            never recorded finds nothing."""
-            if not floor_on:
-                return True
-            have = set(index_text(text).split())
-            return any(any(a in have for a in t.alternatives()) for t in telling)
-
         # The principal's own scope, when it acts for a user: matching observations from it
         # join the project's, labelled, and the cached selection depends on which scope it is.
         user = self.s.user_scope(who, "read", at)
@@ -1547,30 +1533,42 @@ class Retrieval:
             selection = entry.get("selection", {})
         else:
             ids = []
-            keys = {t.key for t in telling} if floor_on else None
-            # With no particular word and no anchor, no observation in the project can pass
-            # the floor; only the user scope, which the statistics do not cover, is searched.
-            hopeless = floor_on and not particular and not anchors
             if query and args.get("freshness", "any") != "attested":
-                if hopeless:
-                    pass
-                elif lexical_current:
-                    ids, selection = self._select(
-                        who, args, recorded, qterms, corpus, anchors, keys
-                    )
+                if lexical_current:
+                    ids, selection = self._select(who, args, recorded, qterms, corpus, anchors)
                 else:
                     ids = self._legacy_select(who, args, recorded, query, anchors)
                 if user is not None and user != args["project"]:
                     mine = {**args, "project": user}
-                    extra = (
-                        self._select(who, mine, recorded, qterms, corpus, anchors, keys)[0]
-                        if lexical_current
-                        else self._legacy_select(who, mine, recorded, query, anchors)
-                    )
+                    if lexical_current:
+                        extra, theirs = self._select(who, mine, recorded, qterms, corpus, anchors)
+                        # a word the user scope holds is not missing
+                        selection["unmatched"] = sorted(
+                            set(selection.get("unmatched", [])) & set(theirs.get("unmatched", []))
+                        )
+                    else:
+                        extra = self._legacy_select(who, mine, recorded, query, anchors)
                     ids = list(dict.fromkeys([*ids, *extra]))
             if len(cache) >= 64:
                 cache.pop(next(iter(cache)))
             cache[key] = {"expires": at + 60000, "ids": ids, "selection": selection}
+        floor = (
+            self._floor(args, qterms, corpus, set(selection.get("unmatched", [])))
+            if lexical_current and "unmatched" in selection
+            else None
+        )
+        floor_on = floor is not None
+
+        def relevant(text: str) -> bool:
+            """The relevance floor: whether the text holds a word of the query that no record
+            the reader may see holds (a reviewed claim can). When the floor applies, the
+            query's other words are general, so a question about something never recorded
+            finds nothing rather than records that share only its general words."""
+            if floor is None:
+                return True
+            have = set(index_text(text).split())
+            return any(any(a in have for a in t.alternatives()) for t in floor)
+
         anchor_sets: dict[str, set[str]] = {}
         if anchors and ids:
             for row in self.db.execute(
@@ -2051,7 +2049,7 @@ class Retrieval:
                 "configuration": configuration,
                 **(
                     {
-                        "relevance_floor": "general_words_only_v1",
+                        "relevance_floor": "unmatched_with_general_words_v1",
                         "below_relevance_floor": below_floor,
                     }
                     if floor_on

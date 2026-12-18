@@ -217,24 +217,34 @@ class LexicalCases:
         self.assertEqual("informative_tiers_v1", hooked["selection"])
 
     def test_a_question_about_something_never_recorded_finds_no_relevant_memory(self):
-        """Records that share only the question's general words (words at least a fifth of the
-        project's records hold) do not pass the relevance floor; when the question's other
-        words are in no record, the briefing says nothing relevant was found."""
+        """A question whose words the store holds are all general (at least a fifth of the
+        project's records hold each) and whose other words no record holds is about something
+        never recorded: records that share only its general words do not pass the relevance
+        floor, and the briefing says nothing relevant was found."""
         for number in range(40):
             other = " ".join(f"item{number}x{k}" for k in range(8))  # no two alike
             self.capture(f"g{number}", f"We decided the policy for the workers: {other}.")
         staging = self.capture("s", "The staging deploy uses the blue cluster.")
+        # a record the reader may not see changes nothing: the floor asks what the reader's
+        # records hold, not the statistics
+        self.capture(
+            "x", "Kubernetes autoscaling is off for the workers.", readers=["someone_else"]
+        )
         packet = self.brief("Did we decide on a Kubernetes autoscaling policy for the workers?")
         self.assertEqual("no_relevant_memory", packet["status"])
         self.assertEqual([], packet["guidance"])
         self.assertEqual("no_particular_overlap", packet["coverage"]["optional"])
+        trace = self.lexical_trace(packet)
+        self.assertEqual("unmatched_with_general_words_v1", trace["relevance_floor"])
+        self.assertEqual(40, trace["below_relevance_floor"])
         text = self.brief(
             "Did we decide on a Kubernetes autoscaling policy for the workers?", format="text"
         )
         self.assertIn("No relevant memory", text["text"])
-        # a particular word is enough, and records holding only general words stay out
+        # a word the store holds that is not general turns the floor off
+        self.assertEqual(staging, self.refs(self.brief("Which cluster runs Kubernetes?"))[0])
         self.assertEqual(
-            [staging], self.refs(self.brief("Which cluster does the workers deploy use?"))
+            staging, self.refs(self.brief("Which cluster does the workers deploy use?"))[0]
         )
         # a question made only of general words has no floor
         self.assertEqual(8, len(self.brief("decided policy workers", top_k=8)["guidance"]))
@@ -292,8 +302,6 @@ class LexicalCases:
                 "rows_read",
                 "terms_windowed",
                 "terms_skipped",
-                "relevance_floor",
-                "below_relevance_floor",
                 "statistics",
             },
             set(trace),
