@@ -119,8 +119,10 @@ class SetupTests(unittest.TestCase):
         (codex / "config.toml").write_bytes(original)
 
         first = self.mk("setup", "codex", "--project", "demo", "--task", "t1")
-        self.assertEqual(7, len([row for row in first.stdout.splitlines() if row.strip()]))
+        self.assertEqual(8, len([row for row in first.stdout.splitlines() if row.strip()]))
         self.assertIn("semantic search: skipped", first.stdout)
+        self.assertIn("exact tokenizer: ", first.stdout)
+        self.assertNotIn("existing installation", first.stdout)
         self.assertIn("no expiry", first.stdout)
         block = (codex / "config.toml").read_text()
         self.assertIn("[mcp_servers.memoryking]", block)
@@ -132,6 +134,7 @@ class SetupTests(unittest.TestCase):
         second = self.mk("setup", "codex", "--project", "demo", "--task", "t1")
         self.assertIn("unchanged", second.stdout)
         self.assertIn("already valid", second.stdout)
+        self.assertNotIn("existing installation", second.stdout)  # its own entry
         self.assertEqual(snapshot, tree(self.home))
 
         # One principal for the bridge and the hooks: what the agent saves is what the hook sees.

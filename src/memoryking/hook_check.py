@@ -11,6 +11,9 @@ that fact back. It reports pass or fail per step. Nothing calls a model; the fac
 transcripts are synthetic, and they go into the project's memory as ordinary hook captures.
 
 The relay and its profile are read from those same commands, so this needs no other file.
+
+`--host codex` and `--host grok-build` check and replay the hooks those hosts run (see their
+sections below); `host_findings` gives the store doctor a line per host that has MemoryKing set up.
 """
 
 from __future__ import annotations
@@ -632,6 +635,259 @@ def grok_doctor(args: Any) -> int:
     return 0
 
 
+# --- Codex ------------------------------------------------------------------------------
+#
+# The hooks `memoryking setup codex` writes (`hooks.json` under CODEX_HOME, or a directory's
+# `.codex/hooks.json`, in the same shape as Claude Code's settings) replayed with events in the
+# shape Codex sends (snake_case, with the `model` and `turn_id` fields that tell a Codex event
+# apart) and a transcript in the shape of its session file (`rollout-*.jsonl`: session meta, then
+# response items). Codex runs a hook's command through the shell and gives the start and prompt
+# hooks' output to its model, so the second session's start and prompt must carry the fact.
+
+CODEX_MODEL = "replay"  # what Codex puts in `model`; any value marks the event as Codex's
+
+
+def codex_places(cwd: Path) -> tuple[list[Path], Path]:
+    """(hook files, config file) where setup writes for Codex, the user's first."""
+    from memoryking import host_hooks
+
+    home = host_hooks.codex_dir(Path.home())
+    return [home / "hooks.json", cwd / ".codex" / "hooks.json"], home / "config.toml"
+
+
+def codex_rollout(path: Path, session: str, prompt: str, fact: str) -> None:
+    """Lines in the shape Codex keeps a session in: its meta, the prompt, a tool call and its
+    output, and the closing message."""
+
+    def item(payload: dict[str, Any]) -> dict[str, Any]:
+        stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z", time.gmtime())
+        return {"timestamp": stamp, "type": "response_item", "payload": payload}
+
+    lines = [
+        {"type": "session_meta", "payload": {"id": session, "cwd": str(Path.cwd())}},
+        item(
+            {"type": "message", "role": "user", "content": [{"type": "input_text", "text": prompt}]}
+        ),
+        item({"type": "function_call", "name": "shell", "arguments": "{}", "call_id": "c1"}),
+        item({"type": "function_call_output", "call_id": "c1", "output": "deploy.toml"}),
+        item(
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{"type": "output_text", "text": fact}],
+            }
+        ),
+    ]
+    path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+
+def codex_event(name: str, session: str, transcript: Path, **more: Any) -> dict[str, Any]:
+    return {
+        "session_id": session,
+        "transcript_path": str(transcript),
+        "cwd": str(Path.cwd()),
+        "hook_event_name": name,
+        "model": CODEX_MODEL,
+        **more,
+    }
+
+
+def codex_replay(hooks_file: Path) -> tuple[bool, list[str]]:
+    """Two replayed sessions as Codex runs the hooks (through the shell); (all passed, report
+    lines). The second session's start and prompt must bring the first session's fact back."""
+    found = commands(hooks_file)
+    lines = [f"hooks in {hooks_file}: " + ", ".join(sorted(found))]
+    missing = [kind for kind in EVENTS if kind not in found]
+    if missing:
+        return False, [*lines, "FAIL: no MemoryKing hook for " + ", ".join(missing)]
+    shell = ["/bin/sh", "-c"] if os.name != "nt" else ["powershell", "-NoProfile", "-Command"]
+    ok = True
+    with tempfile.TemporaryDirectory(prefix="mk-replay-") as tmp:
+        tag = uuid.uuid4().hex[:8]
+        fact = f"The release-{tag} deploy window opens on Tuesdays at 14:00 UTC, set by ops."
+        ask = f"When does the release-{tag} deploy window open?"
+        first, second = f"replay-{tag}-1", f"replay-{tag}-2"
+        path = Path(tmp) / f"rollout-{tag}.jsonl"
+        codex_rollout(path, first, ask, fact)
+        later = Path(tmp) / f"rollout-{tag}-2.jsonl"
+        codex_rollout(later, second, "", "")
+        turn = {"turn_id": f"{tag}-t1"}
+        steps: list[tuple[str, str, dict[str, Any], str | None]] = [
+            (
+                "SessionStart",
+                "session-start",
+                codex_event("SessionStart", first, path, source="startup"),
+                None,
+            ),
+            (
+                "UserPromptSubmit",
+                "prompt",
+                codex_event("UserPromptSubmit", first, path, prompt=ask, **turn),
+                None,
+            ),
+            (
+                "PreCompact",
+                "pre-compact",
+                codex_event("PreCompact", first, path, trigger="manual"),
+                None,
+            ),
+            (
+                "SessionEnd",
+                "session-end",
+                codex_event("SessionEnd", first, path, reason="other"),
+                None,
+            ),
+            (
+                "second SessionStart",
+                "session-start",
+                codex_event("SessionStart", second, later, source="startup"),
+                f"release-{tag}",
+            ),
+            (
+                "second UserPromptSubmit",
+                "prompt",
+                codex_event(
+                    "UserPromptSubmit",
+                    second,
+                    later,
+                    prompt=f"Is the release-{tag} deploy window on Tuesdays?",
+                    turn_id=f"{tag}-t2",
+                ),
+                f"release-{tag}",
+            ),
+        ]
+        for label, kind, event, expect in steps:
+            code, out, err, seconds = run(shell, found[kind], event)
+            passed = code == 0 and (expect is None or expect in out)
+            note = f"{seconds * 1000:.0f} ms"
+            if kind == "prompt":
+                within = seconds <= PROMPT_DEADLINE + 1.0
+                note += f" (deadline {PROMPT_DEADLINE} s for the lookup)"
+                passed = passed and within
+            if expect is not None:
+                note += ", carried the first session's fact" if expect in out else ", fact missing"
+            if not passed and err.strip():
+                note += " | " + err.strip().splitlines()[-1][:160]
+            ok = ok and passed
+            lines.append(f"{'pass' if passed else 'FAIL'} {label}: {note}")
+    return ok, lines
+
+
+def codex_store(bridge: list[str] | None, hooks: dict[str, Command]) -> list[str]:
+    """Which store the memory tools and the hooks use, and whether it is the same one: a bridge
+    on one store and hooks on another would split the memory in two."""
+    from memoryking import profiles, setup_existing
+
+    def store_of(profile: str | None) -> str | None:
+        try:
+            return profiles.resolve(profile)["store"] if profile else None
+        except Exception:
+            return None
+
+    bridge_store = None
+    if bridge:
+        options = setup_existing.bridge_options(bridge[0], bridge[1:])
+        if options is not None:
+            bridge_store = store_of(options.store_profile) or (
+                str(Path(options.socket).parent) if options.socket else None
+            )
+    hook_profile = None
+    for command in hooks.values():
+        words = command.split() if isinstance(command, str) else command
+        if "--profile" in words and words.index("--profile") + 1 < len(words):
+            hook_profile = words[words.index("--profile") + 1].strip('"')
+            break
+    hook_store = store_of(hook_profile)
+    if bridge_store is None or hook_store is None:
+        return []
+    if Path(bridge_store).resolve() == Path(hook_store).resolve():
+        return [f"store: the memory tools and the hooks use the same store, {hook_store}"]
+    return [
+        f"FAIL store: the memory tools use {bridge_store} but the hooks use {hook_store}: "
+        "memory is split in two; run `memoryking setup codex --remove`, then "
+        "`memoryking setup codex`, which keeps the store the MCP entry uses"
+    ]
+
+
+def codex_doctor(args: Any) -> int:
+    """`memoryking doctor --host codex`, with or without `--replay-hooks`."""
+    hook_files, config_file = codex_places(Path.cwd())
+    hooks_at = next((p for p in reversed(hook_files) if p.is_file() and commands(p)), None)
+    bridge = grok_bridge(config_file)
+    if args.replay_hooks:
+        if hooks_at is None:
+            print("FAIL: no MemoryKing hooks found; run `memoryking setup codex` first")
+            return 1
+        ok, lines = codex_replay(hooks_at)
+        print("\n".join(lines))
+        print("hooks replay: " + ("pass" if ok else "FAIL"))
+        return 0 if ok else 1
+    found = commands(hooks_at) if hooks_at else {}
+    print(
+        f"hooks: {', '.join(sorted(found))} in {hooks_at}"
+        if hooks_at
+        else "hooks: none found; run `memoryking setup codex` (it keeps an existing MCP entry's store)"
+    )
+    print(
+        f"MCP bridge: {shlex_join(bridge)} in {config_file}" if bridge else "MCP bridge: not found"
+    )
+    checked = codex_store(bridge, found)
+    for line in checked:
+        print(line)
+    if hooks_at is None or bridge is None or any(line.startswith("FAIL") for line in checked):
+        print("next step: memoryking setup codex")
+        return 1
+    print("next step: `memoryking doctor --host codex --replay-hooks` replays two sessions")
+    return 0
+
+
+def host_findings(home: Path, cwd: Path) -> list[tuple[str, str, str]]:
+    """For the store doctor: the MemoryKing hooks each host has here, as (level, name, detail).
+    A host with the memory tools but no hooks is a warning (sessions are neither briefed nor
+    saved by themselves); a host with neither is not mentioned."""
+    from memoryking import host_hooks
+
+    findings: list[tuple[str, str, str]] = []
+    claude = home / ".claude" / "settings.json"
+    if claude.is_file() and commands(claude):
+        findings.append(
+            ("ok", "claude hooks", f"{', '.join(sorted(commands(claude)))} in {claude}")
+        )
+    codex_files = [host_hooks.codex_dir(home) / "hooks.json", cwd / ".codex" / "hooks.json"]
+    codex_config = host_hooks.codex_dir(home) / "config.toml"
+    codex_hooks = next((p for p in codex_files if p.is_file() and commands(p)), None)
+    if codex_hooks is not None:
+        findings.append(
+            ("ok", "codex hooks", f"{', '.join(sorted(commands(codex_hooks)))} in {codex_hooks}")
+        )
+    elif grok_bridge(codex_config) is not None:
+        findings.append(
+            (
+                "warn",
+                "codex hooks",
+                f"the memory tools are in {codex_config} but there are no MemoryKing hooks, so "
+                "sessions are neither briefed nor saved by themselves; `memoryking setup codex` "
+                "adds them and keeps the store that entry uses",
+            )
+        )
+    grok_files, grok_configs = grok_places(cwd)
+    grok_at = next((p for p in grok_files if grok_hooks(p)), None)
+    if grok_at is not None:
+        findings.append(
+            ("ok", "grok hooks", f"{', '.join(sorted(grok_hooks(grok_at)))} in {grok_at}")
+        )
+    elif grok_bridge(grok_configs[0]) is not None:
+        findings.append(
+            (
+                "warn",
+                "grok hooks",
+                f"the memory tools are in {grok_configs[0]} but there are no MemoryKing hooks; "
+                "`memoryking setup grok-build` adds them",
+            )
+        )
+    return findings
+
+
 def shlex_join(words: list[str]) -> str:
     import shlex
 
@@ -646,10 +902,14 @@ def doctor(args: Any) -> int:
 
     if getattr(args, "host", None) == "grok-build":
         return grok_doctor(args)
+    if getattr(args, "host", None) == "codex":
+        return codex_doctor(args)
     configured = [(path, commands(path)) for path in settings_files(args)]
     configured = [(path, found) for path, found in configured if found]
     if args.replay_hooks:
         if not configured:
+            if any(p.is_file() and commands(p) for p in codex_places(Path.cwd())[0]):
+                return codex_doctor(args)  # the hooks here are Codex's
             print("FAIL: no MemoryKing hooks found; run `memoryking setup claude-code` first")
             return 1
         ok, lines = replay(configured[0][0])

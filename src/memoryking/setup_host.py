@@ -6,6 +6,10 @@ lean tools need, registers the lean MCP bridge where the host's configuration is
 this repository documents, and installs the session hooks under the same principal. For a
 host whose format is not documented here the exact command is printed instead of written.
 
+When the host's file already has a MemoryKing bridge entry (an earlier setup's, or one written by
+hand), setup goes on with the store, profile, credential and project it uses and adds only what is
+missing, or refuses and says why (`setup_existing`): it never creates a second store beside it.
+
 Every file this command edits is remembered (its original bytes and what was written), so
 `--remove` restores it byte for byte, or deletes it when setup created it. Nothing is
 written with `--dry-run`.
@@ -26,7 +30,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from memoryking import daemon, folders, host_hooks, profiles, session_bindings
+from memoryking import daemon, folders, host_hooks, profiles, session_bindings, setup_existing
 from memoryking.adapters.local_files import atomic, private_dir
 from memoryking.adapters.local_ipc import request
 from memoryking.adapters.local_store import LocalStore
@@ -288,7 +292,12 @@ SAME_DISK = (
 
 
 def apply_backups(
-    values: dict[str, Any], args: Any, home: Path, name: str, had: dict[str, Any] | None
+    values: dict[str, Any],
+    args: Any,
+    home: Path,
+    name: str,
+    had: dict[str, Any] | None,
+    what_had: str = "this existing profile",
 ) -> str:
     """Set the scheduled-backup fields in `values` (a profile's settings) and return the line
     for the summary. `had` is the profile as it was, or None for a store setup creates.
@@ -324,7 +333,7 @@ def apply_backups(
     if had is None:
         return f"on: {what}. {SAME_DISK}"
     if "backup_dir" not in old:
-        return f"turned on for this existing profile, which had none: {what}. {SAME_DISK}"
+        return f"turned on for {what_had}, which had none: {what}. {SAME_DISK}"
     if old == {f: values[f] for f in BACKUP_FIELDS}:
         return f"already on: {what}. {SAME_DISK}"
     return f"on, settings updated: {what}. {SAME_DISK}"
@@ -343,10 +352,34 @@ def wait_first_backup(directory: Path) -> bool:
 
 
 def ensure_store(
-    name: str, args: Any, home: Path, config: Path, say: dict[str, str]
+    name: str,
+    args: Any,
+    home: Path,
+    config: Path,
+    say: dict[str, str],
+    existing: setup_existing.Existing | None = None,
 ) -> tuple[dict[str, Any], bool]:
-    """The profile's resolved settings, creating store and profile when `name` is new."""
+    """The profile's resolved settings, creating store and profile when `name` is new. A store
+    an existing MCP entry uses (`existing`) is never created again: with no profile yet, one is
+    saved for it as it is."""
     known = profiles.load(config)
+    if existing is not None and existing.create is not None and name not in known:
+        kept: dict[str, Any] = {**existing.create, "autostart": True}
+        if args.dashboard_port is not None:
+            kept["dashboard_port"] = args.dashboard_port
+        say["backups"] = apply_backups(kept, args, home, name, {}, "this existing store")
+        if not args.dry_run:
+            profiles.save(name, kept, config)
+        say["store"] = (
+            f"existing store at {existing.store} kept (the MCP entry's); profile {name} "
+            + ("would be " if args.dry_run else "")
+            + f"created for it, control data in {existing.control}"
+        )
+        return {
+            **kept,
+            "socket": kept.get("socket", str(existing.store / "service.sock")),
+            "credential": str(existing.control / "owner.credential"),
+        }, False
     if name in known:
         profile = profiles.resolve(name, config)
         wanted = {**known[name], "autostart": True}
@@ -536,6 +569,13 @@ def run(args: Any) -> int:
         return remove(args, files, home, cwd)
     say: dict[str, str] = {}
     store_only = getattr(args, "store_only", False)
+    existing = None if store_only else existing_installation(args, home, cwd, config)
+    if existing is not None:
+        name, agent_profile = existing.name, existing.agent_profile
+        args.project = existing.project
+        if not existing.managed or name != (args.profile or "default"):
+            # (setup's own block on the profile asked for is simply the earlier setup)
+            say["existing"] = existing.line(args.dry_run)
     if store_only:
         refuse_foreign_filesystem(args.data_dir or home / ".memoryking" / name)
         if args.backup_dir is not None and not getattr(args, "no_backups", False):
@@ -548,17 +588,27 @@ def run(args: Any) -> int:
                     "backup_dir_unsupported", detail={"path": str(args.backup_dir)}
                 ) from None
     before = profiles.load(config).get(name, {})
-    profile, created = ensure_store(name, args, home, config, say)
+    profile, created = ensure_store(name, args, home, config, say, existing)
     control = Path(profile["control"])
-    credential = control / f"{args.principal}.credential"
-    if not args.dry_run:
+    credential = (
+        existing.credential if existing is not None else control / f"{args.principal}.credential"
+    )
+    if not args.dry_run and agent_profile != name:
         known = profiles.load(config)
-        wanted = {
-            "store": profile["store"],
-            "control": profile["control"],
-            "credential": str(credential),
-            "autostart": True,
-        }
+        # Settings of the agent profile setup does not manage (an adopted one's) are kept.
+        wanted = {k: v for k, v in known.get(agent_profile, {}).items() if k not in BACKUP_FIELDS}
+        wanted.update(
+            {
+                "store": profile["store"],
+                "control": profile["control"],
+                "credential": str(credential),
+                "autostart": True,
+            }
+        )
+        if "socket" in profile and profile["socket"] != str(
+            Path(profile["store"]) / "service.sock"
+        ):
+            wanted["socket"] = profile["socket"]
         # The agent profile starts the daemon on demand (hooks, bridge), so it carries the
         # schedule too: whichever profile starts the daemon, backups keep running.
         wanted.update({f: profile[f] for f in BACKUP_FIELDS if f in profile})
@@ -569,7 +619,17 @@ def run(args: Any) -> int:
         say["store"] = store_line + ("; would start the daemon" if created else "")
     else:
         if not created and any(profile.get(f) != before.get(f) for f in BACKUP_FIELDS):
-            daemon.stop(profile)  # a running daemon reads the schedule when it starts
+            try:
+                daemon.stop(profile)  # a running daemon reads the schedule when it starts
+            except LocalError as exc:
+                if exc.code != "daemon_stop_failed":
+                    raise
+                # A service started another way (by hand, or by an older version) is left
+                # running; it reads the schedule when it is next started.
+                say["backups"] += (
+                    " The service running now was not started by MemoryKing's on-demand start "
+                    "and was left running: restart it so that it reads the schedule."
+                )
         started = daemon.ensure(name, config)
         if "backup_dir" in profile:
             made = wait_first_backup(Path(profile["backup_dir"]))
@@ -606,6 +666,8 @@ def run(args: Any) -> int:
             )
         else:
             project = ensure_folder(profile, args, credential, folder, say)
+    elif existing is not None and not existing.managed:
+        adopt_credential(profile, args, credential, args.dry_run, say)
     else:
         ensure_credential(profile, args, credential, args.dry_run, say)
     if store_only:
@@ -620,7 +682,15 @@ def run(args: Any) -> int:
     command = bridge_command(
         agent_profile, args.project, args.binding, getattr(args, "scope", "user") == "project"
     )
-    say["mcp"], printed = register(args, files, home, command, cwd)
+    if existing is not None and not existing.managed:
+        # The entry was written by hand or by an older version: it is left exactly as it is.
+        say["mcp"] = (
+            f"existing entry kept, not written: [mcp_servers.memoryking] in {existing.path} "
+            "already uses this store and credential, and the hooks use the same"
+        )
+        printed: list[str] = []
+    else:
+        say["mcp"], printed = register(args, files, home, command, cwd)
     if args.host == "grok-build":
         say["rules"] = grok_rule_step(args, files, home, cwd)
     if not HOOK_HOST.get(args.host):
@@ -647,9 +717,87 @@ def run(args: Any) -> int:
             )
         say["hooks"] += turn_note(args)
     guarded_semantic(name, args, profile, say, project)
+    say["tokenizer"] = tokenizer_line()
     files.save()
     summary(args, say, printed, files)
     return 0
+
+
+def existing_installation(
+    args: Any, home: Path, cwd: Path, config: Path
+) -> setup_existing.Existing | None:
+    """The store, profile, credential and project an existing MemoryKing MCP entry of this
+    host uses (`setup_existing.find`); None for a host whose entry setup does not read."""
+    if args.host == "codex":
+        path, begin = host_hooks.codex_dir(home) / "config.toml", CODEX_BEGIN
+    elif args.host == "grok-build":
+        path, begin = grok_config(args, home, cwd), GROK_BEGIN
+    else:
+        return None
+    if not path.exists():
+        return None
+    return setup_existing.find(args, path, begin, config, explicit_profile=args.profile is not None)
+
+
+def adopt_credential(
+    profile: dict[str, Any], args: Any, path: Path, dry: bool, say: dict[str, str]
+) -> None:
+    """The existing entry's credential, kept: checked for the project, and when it lacks a
+    capability the lean tools need, its principal's grant is restated with them (the same
+    credential comes back; nothing is rotated)."""
+    if dry:
+        say["credential"] = (
+            f"would keep {path} (the existing entry's), checking that it holds {', '.join(NEEDED)}"
+        )
+        return
+    if args.project is None:  # per folder: each folder's grant comes from the folders record
+        say["credential"] = f"{path} kept (the existing entry's)"
+        return
+    token = path.read_text(encoding="utf-8").strip()
+    try:
+        context = request(Path(profile["socket"]), token, "context", {"project": args.project})
+    except LocalError as exc:
+        raise LocalError(
+            "existing_credential_unusable",
+            detail={"credential": str(path), "project": args.project, "error": exc.code},
+        ) from None
+    missing = sorted(set(NEEDED) - set(context.get("capabilities", [])))
+    if not missing:
+        say["credential"] = f"{path} kept (the existing entry's; valid for project {args.project})"
+        return
+    owner = Path(profile["credential"]).read_text(encoding="utf-8").strip()
+    grant = {
+        "principal": context["principal"],
+        "project": args.project,
+        "capabilities": sorted(NEEDED),
+        "for_user": "@self",
+    }
+    restated = request(Path(profile["socket"]), owner, "grant", grant)["credential"]
+    if restated != token:
+        raise LocalError(
+            "existing_credential_unusable",
+            detail={"credential": str(path), "project": args.project},
+        )
+    say["credential"] = (
+        f"{path} kept (the existing entry's); its grant on project {args.project} now also "
+        f"holds {', '.join(missing)}"
+    )
+
+
+def tokenizer_line() -> str:
+    """Whether exact token counts are available; setup installs no Python package itself."""
+    from memoryking import __version__
+    from memoryking.adapters.token_count import encoding
+
+    try:
+        encoding()
+        return "exact (cl100k_base) installed"
+    except LocalError:
+        return (
+            "missing: token counts are a disclosed estimate. To add the exact one, install "
+            f'"memoryking[tokenizers]=={__version__}" into this environment ({sys.executable} -m '
+            "pip install ..., or `uv tool install --force` with it when installed with uv)"
+        )
 
 
 def grok_rule_step(args: Any, files: Files, home: Path, cwd: Path) -> str:
@@ -921,7 +1069,8 @@ def semantic_step(
 
 def summary(args: Any, say: dict[str, str], printed: list[str], files: Files) -> None:
     prefix = "[dry run] " if args.dry_run else ""
-    lines = [
+    lines = [f"{prefix}existing installation: {say['existing']}"] if "existing" in say else []
+    lines += [
         f"{prefix}store and daemon: {say['store']}",
         f"{prefix}scheduled backups: {say['backups']}",
         f"{prefix}agent credential: {say['credential']}",
@@ -929,6 +1078,8 @@ def summary(args: Any, say: dict[str, str], printed: list[str], files: Files) ->
         f"{prefix}session hooks: {say['hooks']}",
         f"{prefix}semantic search: {say['semantic']}",
     ]
+    if "tokenizer" in say:
+        lines.append(f"{prefix}exact tokenizer: {say['tokenizer']}")
     if "rules" in say:  # Grok Build: the rule its model reads at every session start
         lines.append(f"{prefix}model instructions: {say['rules']}")
     if "environment" in say:  # Windows: the per-user relay variables
