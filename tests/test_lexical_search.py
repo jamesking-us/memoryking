@@ -209,6 +209,12 @@ class LexicalCases:
         trace = self.lexical_trace(packet)
         self.assertEqual("weighted_terms_v1", trace["selection"])
         self.assertTrue(trace["candidate_limit_reached"])
+        # A briefing that names its own floor, as the prompt hook does, keeps the cheaper
+        # tiered selection, newest first within a step.
+        hooked = self.lexical_trace(
+            self.brief("How long are password reset links valid?", min_score_ppm=1)
+        )
+        self.assertEqual("informative_tiers_v1", hooked["selection"])
 
     def test_a_question_about_something_never_recorded_finds_no_relevant_memory(self):
         """Records that share only the question's general words (words at least a fifth of the

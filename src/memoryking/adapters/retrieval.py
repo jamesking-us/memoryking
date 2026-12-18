@@ -1119,6 +1119,24 @@ class Retrieval:
         return out, lowered, share
 
     @staticmethod
+    def tier_sizes(count: int) -> list[int]:
+        """How many of the rarest terms each conjunction of the tiered selection keeps: all
+        of them, then fewer.
+
+        The first few steps drop one term at a time (the most common goes first); later
+        steps halve, so a long query costs a bounded number of searches."""
+        if count <= 0:
+            return []
+        sizes = list(range(count, max(count - 4, 0), -1))
+        size = count - 4
+        while size > 1:
+            size = (size + 1) // 2
+            sizes.append(size)
+        if sizes[-1] != 1:
+            sizes.append(1)
+        return list(dict.fromkeys(sizes))
+
+    @staticmethod
     def _when(args: dict[str, Any]) -> tuple[str, tuple[int, ...]]:
         """The SQL clause (and its parameters) for an explicit `time_range`, else nothing."""
         window = args.get("time_range")
@@ -1190,8 +1208,9 @@ class Retrieval:
         sum of the inverse document frequencies of the query words each holds), read from
         the whole store, the newest first among equals; with `match` all, the records that
         hold every word, newest first. With `particular` (the keys of the relevance floor), a
-        record that holds one of them comes before every record that holds none.
-        Every search carries the full authorization filter (tenant, project, not deleted,
+        record that holds one of them comes before every record that holds none. A briefing
+        that names its own floor (`min_score_ppm`) gets the cheaper tiered selection
+        (`_tiers`). Every search carries the full authorization filter (tenant, project, not deleted,
         recorded position, readers, not held) before its limit, so a reader never competes
         with, or is crowded out by, records they cannot read."""
         tenant, project = who["tenant"], args["project"]
@@ -1218,6 +1237,8 @@ class Retrieval:
         ordered = sorted(
             qterms, key=lambda t: (corpus.frequency(t.key) == 0, corpus.frequency(t.key), t.key)
         )
+        if args.get("min_score_ppm") and not every:
+            return self._tiers(ordered, chosen, scope, when, tenant, len(qterms))
         if every:
             # Every word or no record: the one search that holds all the terms, newest first.
             expression = self.s.dialect.lexical_expression([t.alternatives() for t in ordered])
@@ -1299,6 +1320,43 @@ class Retrieval:
             "terms_windowed": windowed,
             "terms_skipped": skipped,
         }
+
+    def _tiers(
+        self,
+        ordered: list[Term],
+        chosen: dict[str, int],
+        scope: tuple[Any, ...],
+        when: str,
+        tenant: str,
+        terms: int,
+    ) -> tuple[list[str], dict[str, Any]]:
+        """The tiered selection, for a briefing that names its own floor (`min_score_ppm`, as
+        the prompt hook does): the records holding every query term, then all but the most
+        common one, and so on down to the rarest alone, then the other terms one at a time
+        from rare to common, the newest first within a step, until 256 are chosen. It is
+        cheaper than reading the whole store: on long histories the whole-store selection
+        made each page of the prompt hook 0.1 to 0.2 seconds slower, which its 1.5-second
+        deadline cannot spare."""
+        searches = [ordered[:n] for n in self.tier_sizes(len(ordered))]
+        searches += [[term] for term in ordered[1:7]]
+        ran = 0
+        for group in searches:
+            if len(chosen) > 256:
+                break
+            expression = self.s.dialect.lexical_expression([t.alternatives() for t in group])
+            ran += 1
+            for row in self.db.execute(
+                self.SCOPE
+                + when
+                + "o.id IN(SELECT id FROM lexical WHERE tenant=? AND "
+                + self.s.dialect.lexical_boolean()
+                + ") ORDER BY o.position DESC,o.id DESC LIMIT ?",
+                (*scope, tenant, expression, 257 + len(chosen)),
+            ).fetchall():
+                chosen.setdefault(row["id"], row["position"])
+        ids = list(chosen)
+        ids = ids[:256] + (ids[256:257] if len(ids) > 256 else [])
+        return ids, {"rule": "informative_tiers_v1", "searches": ran, "terms": terms}
 
     @staticmethod
     def _particular(
@@ -2001,7 +2059,7 @@ class Retrieval:
                 ),
                 **(
                     {
-                        "selection": "weighted_terms_v1",
+                        "selection": selection.get("rule", "weighted_terms_v1"),
                         **selected,
                         "statistics": "whole_project_current_corpus",
                     }
