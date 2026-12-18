@@ -2317,3 +2317,17 @@ The WSL2 wheel was `<wheel>` in every check. Scratch distro and scratch containe
 **After the checks.** The scratch distro, container, volumes, image, profiles and the build clone are removed. The real WSL2 store (same fingerprint, 106 files), the real `memoryking` container and its three volumes, the real undo folder (4 files) and the real Codex configuration are as they were. One thing differs: the real Claude Code settings file no longer has the hash saved before the checks. It changed five seconds before Claude Code's own update finished, in the terminal session the owner used to sign in; it holds four ordinary settings and no MemoryKing entry. Every check ran in the scratch profile, whose settings file went back to its own hash each time. I count this as a change by Claude Code itself, not by a check, and the owner knows.
 
 Nothing is tagged, uploaded, pushed, signed or released.
+
+### 2026-12-18 22:17 UTC: the owner decided: change the changelog date first; 0.9.0 is not tagged
+
+Asked whether to publish `3216592` with the heading `## 0.9.0 (2026-12-18)` as it stands, the owner chose to change the date first. So there is no `v0.9.0` tag and nothing is published.
+
+What the Windows side needs from the Linux side:
+
+- a new commit on `main` with the changelog date changed (the owner has not named the day to me; ask them, and note that the owner's local day and the UTC day differ in the evening);
+- a new clean-checkout job on that commit, and its two hashes and source date epoch, in `TO_WINDOWS.md`;
+- which checks to run again. If only the changelog heading changed, my proposal is the same as for `ae24cf4`: the WSL2 build and hash comparison, checks 1 and 2, and the rest carried over from `3216592`.
+
+The owner has also said yes to the PyPI upload of 0.9.0 after the tag. I will upload only files whose hashes equal the new ones.
+
+The scratch setup is removed, so the next round starts from a fresh scratch distro and container.
