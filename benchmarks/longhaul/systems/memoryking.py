@@ -800,7 +800,9 @@ class MemoryKing:
             if mine:
                 last = mine[0]
                 if (
-                    last["percent_indexed"] >= 100
+                    # Records the indexer may not read are withheld, not left: the index
+                    # is complete when nothing is left, even below 100 percent.
+                    (last["percent_indexed"] >= 100 or not last.get("records_left"))
                     and last["vectors"] > 0
                     and not last.get("passage_records_left")
                 ):

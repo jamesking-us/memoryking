@@ -29,6 +29,7 @@ EMBED_PASSAGES = False
 
 OPENING_BYTES = 16384  # the most of a record that one input holds
 INPUT_BYTES = 131072  # the most text one model call holds (`domain.embeddings.validate_inputs`)
+WINDOW = 1000  # jobs in flight (waiting or leased) one partition plans ahead of its claims
 LEASE_LIMIT = 4  # live job leases one tenant may hold when claiming one job at a time
 BATCH_LEASE_LIMIT = 64  # ... and when claiming in batches
 # What may be claimed, written once: `claim_one`, `claim_passage` and `claim_revision` hand out
@@ -38,6 +39,27 @@ BATCH_LEASE_LIMIT = 64  # ... and when claiming in batches
 JOB_CLAIMABLE = (
     "j.attempts<5 AND ((j.state='pending' AND j.available<=?) OR "
     "(j.state='leased' AND j.lease_until<=?))"
+)
+# A job is settled for its generation when it is complete, has nothing to index (`noop`), failed
+# five times (`dead`) or is withheld: its record is one the worker that reached it may not read
+# (private to other principals, or held for review). A settled job no longer holds back the
+# frontier or the window of jobs in flight, so one record nobody here may read cannot stop the
+# rest of the backlog. A withheld job is offered again to any other worker (a claim's reader
+# filter still decides), and a released hold makes an event that plans a fresh job.
+SETTLED = ("complete", "noop", "dead", "withheld")
+IN_FLIGHT = "state IN ('pending','leased')"
+JOB_WITHHELD_ELSEWHERE = "(j.state='withheld' AND j.principal<>?)"
+# The record a job names, unchanged since the job was planned.
+JOB_SOURCE_CURRENT = (
+    "EXISTS(SELECT 1 FROM observations o WHERE o.tenant=embedding_jobs.tenant AND o.id=embedding_jobs.observation "
+    "AND o.project=embedding_jobs.project AND o.deleted=0 AND o.revision=embedding_jobs.source_revision "
+    "AND o.blob=embedding_jobs.blob_hash)"
+)
+# ... and one the claiming principal may not read: the same reader rule as `claim_one`, plus holds.
+JOB_SOURCE_HIDDEN = (
+    "EXISTS(SELECT 1 FROM observations o WHERE o.tenant=embedding_jobs.tenant AND o.id=embedding_jobs.observation "
+    "AND ((o.readers<>'null' AND NOT EXISTS(SELECT 1 FROM json_each(o.readers) WHERE value=?)) "
+    "OR EXISTS(SELECT 1 FROM observation_holds h WHERE h.tenant=o.tenant AND h.id=o.id AND h.state='held')))"
 )
 PASSAGE_NEXT = (
     "FROM embedding_vectors v WHERE v.tenant=? AND v.project=? AND v.fingerprint=? AND v.generation=? AND v.kind='observation' AND v.truncated=1 "
@@ -231,11 +253,14 @@ class Embeddings:
 
     def schedule(self, part: Any, at: int) -> None:
         key = (part["tenant"], part["project"], part["fingerprint"], part["generation"])
+        # Only work in flight counts against the window: a settled job (withheld or dead) never
+        # leaves it, and enough of them would stop the planning of every later record.
         pending = self.db.execute(
-            "SELECT count(*) FROM embedding_jobs WHERE tenant=? AND project=? AND fingerprint=? AND generation=? AND state NOT IN ('complete','noop')",
+            "SELECT count(*) FROM embedding_jobs WHERE tenant=? AND project=? AND fingerprint=? AND generation=? AND "
+            + IN_FLIGHT,
             key,
         ).fetchone()[0]
-        room = max(0, min(256, 1000 - pending))
+        room = max(0, min(256, WINDOW - pending))
         rows = self.db.execute(
             "SELECT e.position,o.id,o.revision,o.blob,o.deleted FROM events e LEFT JOIN observations o ON e.tenant=o.tenant AND e.subject=o.id AND o.project=? WHERE e.tenant=? AND e.position>? ORDER BY e.position LIMIT ?",
             (part["project"], part["tenant"], part["scheduled"], room),
@@ -282,15 +307,17 @@ class Embeddings:
             (*key, frontier),
         ).fetchall()
         for row in rows:
-            if row["position"] != frontier + 1 or row["state"] not in {"complete", "noop"}:
+            if row["position"] != frontier + 1 or row["state"] not in SETTLED:
                 break
             frontier += 1
         self.db.execute(
             "UPDATE embedding_partitions SET frontier=? WHERE tenant=? AND project=? AND fingerprint=?",
             (frontier, *key[:3]),
         )
+        # Withheld and dead jobs stay: they are what `status` counts as not indexed, and a
+        # withheld one may still go to a worker that can read its record.
         self.db.execute(
-            "DELETE FROM embedding_jobs WHERE tenant=? AND project=? AND fingerprint=? AND generation=? AND position<?",
+            "DELETE FROM embedding_jobs WHERE tenant=? AND project=? AND fingerprint=? AND generation=? AND position<? AND state IN ('complete','noop')",
             (*key, max(0, frontier - 256)),
         )
 
@@ -743,7 +770,8 @@ class Embeddings:
         )
 
     def prepare(self, who: dict[str, Any], args: dict[str, Any], at: int) -> Any:
-        """The partition, scheduled up to date, with expired exhausted leases retired."""
+        """The partition, scheduled up to date, with expired exhausted leases retired and the
+        waiting jobs this worker can never take settled."""
         part = self.partition(who, args)
         if part["state"] != "experimental":
             raise LocalError("embedding_disabled")
@@ -753,17 +781,45 @@ class Embeddings:
             "UPDATE embedding_jobs SET state='dead',fence=fence+1 WHERE tenant=? AND state='leased' AND lease_until<=? AND attempts>=5",
             (who["tenant"], at),
         )
+        self.settle(who, part)
         return part
 
-    def has_work(self, project: str, fingerprint: str, at: int) -> bool:
+    def settle(self, who: dict[str, Any], part: Any) -> None:
+        """Settle the waiting jobs a claim by this worker would pass over for ever.
+
+        A job whose record was purged or changed after it was planned has nothing to index; one
+        whose record this worker may not read is withheld. Left waiting, either kept the frontier
+        where it was, counted against the window of 1,000 jobs in flight, and (a held record,
+        which the claim's reader filter does not see) failed every claim that reached it, so
+        nothing after it was ever indexed."""
+        key = (part["tenant"], part["project"], part["fingerprint"], part["generation"])
+        where = "tenant=? AND project=? AND fingerprint=? AND generation=? AND state='pending' AND observation IS NOT NULL AND "
+        self.db.execute(
+            "UPDATE embedding_jobs SET state='noop',fence=fence+1 WHERE "
+            + where
+            + "NOT "
+            + JOB_SOURCE_CURRENT,
+            key,
+        )
+        self.db.execute(
+            "UPDATE embedding_jobs SET state='withheld',principal=?,fence=fence+1 WHERE "
+            + where
+            + JOB_SOURCE_HIDDEN,
+            (who["principal"], *key, who["principal"]),
+        )
+
+    def has_work(
+        self, project: str, fingerprint: str, at: int, principal: str | None = None
+    ) -> bool:
         """Whether a claim for this project's partition could find, change or hand out anything.
 
         The indexing loop asks this in process, with plain reads, before it makes a claim
         request: a claim on an idle store still costs a receipt, a lease renewal and an anchor
         write. It answers by the claim's own rules (the constants above and `schedule`'s
         position test) and errs only toward yes: it leaves out who may read a record, so a
-        job nobody here may read keeps the loop claiming, as it always did, and never the
-        other way, so no work is missed."""
+        job nobody here may read keeps the loop claiming until its claim settles it (withheld),
+        and never the other way, so no work is missed. A job another worker withheld counts as
+        work for `principal`, the worker asking (any withheld job when it is not known)."""
         parts = self.db.execute(
             "SELECT * FROM embedding_partitions WHERE project=? AND fingerprint=? AND state='experimental' AND incarnation=?",
             (project, fingerprint, self.s.incarnation),
@@ -792,6 +848,13 @@ class Embeddings:
                 (
                     "SELECT 1 FROM embedding_jobs WHERE tenant=? AND project=? AND fingerprint=? AND generation=? AND state='leased' AND lease_until<=? LIMIT 1",
                     (*key, at),
+                ),
+                # A job another worker withheld, which this one may be able to read.
+                (
+                    "SELECT 1 FROM embedding_jobs j WHERE j.tenant=? AND j.project=? AND j.fingerprint=? AND j.generation=? AND "
+                    + (JOB_WITHHELD_ELSEWHERE if principal is not None else "j.state='withheld'")
+                    + " LIMIT 1",
+                    (*key, principal) if principal is not None else key,
                 ),
                 # Vectors an earlier release stored as JSON (`convert_legacy`).
                 (
@@ -873,30 +936,68 @@ class Embeddings:
                 results.append({"status": "refused", "error": exc.code})
         return {"results": results}
 
+    def next_job(self, who: dict[str, Any], part: Any, args: dict[str, Any], at: int) -> Any:
+        """The first job by position that this worker may take, with its record's text.
+
+        Returns (job, (text, start, end, more)) or None. A job whose record turns out not to
+        be readable or current when its text is read is settled on the spot and the next one
+        is tried, so a single such record never fails the claim (and with it every job after
+        it); `settle` has normally settled them before."""
+        for _ in range(64):
+            row = self.db.execute(
+                "SELECT j.* FROM embedding_jobs j JOIN observations o ON j.tenant=o.tenant AND j.observation=o.id WHERE j.tenant=? AND j.project=? AND j.fingerprint=? AND j.generation=? AND o.deleted=0 AND (o.readers='null' OR EXISTS(SELECT 1 FROM json_each(o.readers) WHERE value=?)) "
+                "AND NOT EXISTS(SELECT 1 FROM observation_holds h WHERE h.tenant=o.tenant AND h.id=o.id AND h.state='held') AND (("
+                + JOB_CLAIMABLE
+                + ") OR "
+                + JOB_WITHHELD_ELSEWHERE
+                + ") ORDER BY j.position LIMIT 1",
+                (
+                    who["tenant"],
+                    args["project"],
+                    args["fingerprint"],
+                    part["generation"],
+                    who["principal"],
+                    at,
+                    at,
+                    who["principal"],
+                ),
+            ).fetchone()
+            if row is None:
+                return None
+            try:
+                return row, self.source(who, row, at)
+            except LocalError as exc:
+                # Not readable here: withheld. Purged or changed since planned: nothing to
+                # index. Anything else (an unreadable stored text): failed, and counted so.
+                state = {"embedding_source_unavailable": "withheld", "stale_source": "noop"}.get(
+                    exc.code, "dead"
+                )
+                self.db.execute(
+                    "UPDATE embedding_jobs SET state=?,principal=?,fence=fence+1 WHERE tenant=? AND project=? AND fingerprint=? AND generation=? AND position=?",
+                    (
+                        state,
+                        who["principal"],
+                        who["tenant"],
+                        args["project"],
+                        args["fingerprint"],
+                        part["generation"],
+                        row["position"],
+                    ),
+                )
+        return None
+
     def claim_one(
         self, who: dict[str, Any], part: Any, args: dict[str, Any], at: int
     ) -> dict[str, Any]:
-        row = self.db.execute(
-            "SELECT j.* FROM embedding_jobs j JOIN observations o ON j.tenant=o.tenant AND j.observation=o.id WHERE j.tenant=? AND j.project=? AND j.fingerprint=? AND j.generation=? AND o.deleted=0 AND (o.readers='null' OR EXISTS(SELECT 1 FROM json_each(o.readers) WHERE value=?)) AND "
-            + JOB_CLAIMABLE
-            + " ORDER BY j.position LIMIT 1",
-            (
-                who["tenant"],
-                args["project"],
-                args["fingerprint"],
-                part["generation"],
-                who["principal"],
-                at,
-                at,
-            ),
-        ).fetchone()
-        if row is None:
+        found = self.next_job(who, part, args, at)
+        if found is None:
             handed = self.claim_passage(who, part, args, at) or self.claim_revision(
                 who, part, args, at
             )
             if handed is not None:
                 return handed
             return {"job": None, **self.status(self.partition(who, args))}
+        row, (text, start_byte, end_byte, _) = found
         if (
             self.db.execute(
                 "SELECT count(*) FROM processing_usage WHERE tenant=?", (who["tenant"],)
@@ -915,7 +1016,6 @@ class Embeddings:
                 >= USAGE_LIMIT
             ):
                 raise LocalError("usage_retention_limit")
-        text, start_byte, end_byte, _ = self.source(who, row, at)
         key = (
             who["tenant"],
             args["project"],

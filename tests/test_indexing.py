@@ -3,8 +3,10 @@
 The vector comparison runs the real model when it is installed (MEMORYKING_MODELS, else the
 default models directory) and is skipped otherwise; everything else needs no model."""
 
+import json
 import os
 import random
+import time
 import unittest
 from unittest.mock import patch
 
@@ -235,6 +237,131 @@ class IdleLoopTests(DaemonCase):
         self.assertEqual(loop.tick(), 2)
         self.assertEqual(sum(provider.calls), 6)
         self.assertEqual(self.ticks(loop, 2)[1], 0)
+
+
+class BacklogTests(DaemonCase):
+    """A backlog finishes on its own, and status and doctor tell the true share and any stall.
+
+    The store is shaped like the one in the field report: an agent's notes, some private to
+    the agent (another principal than the daemon's indexer), and here also one held record."""
+
+    def loop(self, batch=64):
+        from memoryking.embedding_loop import EmbeddingLoop
+
+        provider = FakeBatchModel()
+        self.store.embedder = provider
+        loop = EmbeddingLoop(
+            self.store,
+            self.server.path,
+            self.owner_file,
+            provider,
+            batch=batch,
+            records_per_call=16,
+        )
+        loop.enable_new_projects()
+        return loop
+
+    def note(self, key, readers=None, source="agent"):
+        return self.store.capture(
+            self.owner,
+            self.store.namespace(self.owner, "p"),
+            key,
+            {
+                "version": 1,
+                "project": "p",
+                "source": source,
+                "source_event": key,
+                "text": f"Note {key}: the build uses setting {len(key)}.",
+                "readers": readers,
+                "classification": "internal",
+                "observed_at_ms": 1,
+            },
+        )["observation"]
+
+    def partition(self):
+        status = json.loads(self.cli("status", "--json"))
+        (item,) = status["semantic"]["partitions"]
+        return item
+
+    def findings(self):
+        return [
+            finding
+            for finding in cli.doctor(
+                self.base / "store", self.base / "control", self.server.path, self.owner_file
+            )
+            if finding[1] == "semantic index"
+        ]
+
+    def test_the_backlog_finishes_and_leaves_out_only_what_the_indexer_may_not_read(self):
+        self.cli("trust", "set", "--project", "p", "--source", "scraper-*", "--level", "untrusted")
+        held = self.note("held", source="scraper-web")
+        for n in range(45):
+            self.note(f"n{n}", readers=["codex"] if n % 3 == 0 else None)
+        loop = self.loop()
+        while loop.tick():
+            pass
+        self.assertFalse(loop.has_work("p"))  # settled: the loop leaves the store alone
+        item = self.partition()
+        self.assertEqual(
+            (item["records"], item["records_indexed"], item["records_withheld"]), (46, 30, 16)
+        )
+        self.assertEqual(item["percent_indexed"], 65)
+        self.assertNotIn("records_left", item)
+        self.assertEqual(
+            item["indexed_position"], json.loads(self.cli("status", "--json"))["position"]
+        )
+        line = self.cli("status")
+        self.assertIn("p 30 vectors, 65% indexed (16 not readable by the indexer", line)
+        self.assertNotIn("left", line.split("Semantic", 1)[1].splitlines()[0])
+        ((level, _, detail),) = self.findings()
+        self.assertEqual(level, "warn")
+        self.assertIn("30 of 46 records indexed (65%)", detail)
+        self.assertIn("16 records the indexer may not read", detail)
+        self.cli("trust", "release", held, "--project", "p")
+        while loop.tick():
+            pass
+        item = self.partition()
+        self.assertEqual((item["records_indexed"], item["records_withheld"]), (31, 15))
+
+    def test_an_index_that_cannot_progress_says_so_and_rebuild_repairs_it(self):
+        for n in range(6):
+            self.note(f"n{n}")
+        loop = self.loop()
+        # A loop that has been up for minutes, whose claims of the project fail.
+        self.store._embedding_started = time.monotonic() - 400
+        self.store._embedding_paused["p"] = "usage_retention_limit"
+        item = self.partition()
+        self.assertEqual((item["stalled"], item["error"]), ("no_progress", "usage_retention_limit"))
+        line = self.cli("status")
+        self.assertIn(
+            "6 of 6 records left, stalled: the daemon has indexed nothing for 6 min", line
+        )
+        self.assertIn("usage_retention_limit; restart it", line)
+        self.assertNotIn(" a second", line)  # no time is promised
+        self.store._embedding_paused.clear()
+        loop.tick()
+        self.assertNotIn("stalled", self.partition())  # a completion is progress again
+        while loop.tick():
+            pass
+        with self.store.lock:
+            self.store.db.execute(
+                "DELETE FROM embedding_vectors WHERE subject IN (SELECT subject FROM embedding_vectors LIMIT 2)"
+            )
+            self.store.db.commit()
+        item = self.partition()
+        self.assertEqual((item["records_left"], item["stalled"]), (2, "no_jobs"))
+        line = self.cli("status")
+        self.assertIn("no indexing job is left for them", line)
+        self.assertIn("`memoryking semantic rebuild --project p`", line)
+        ((level, _, detail),) = self.findings()
+        self.assertEqual(level, "warn")
+        self.assertIn("semantic rebuild --project p", detail)
+        self.assertIn("being built again", self.cli("semantic", "rebuild", "--project", "p"))
+        while loop.tick():
+            pass
+        item = self.partition()
+        self.assertEqual((item["records_indexed"], item["percent_indexed"]), (6, 100))
+        self.assertEqual(self.findings()[0][0], "ok")
 
 
 class LoopTests(DaemonCase):

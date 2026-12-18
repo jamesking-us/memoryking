@@ -4,9 +4,17 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 ## Unreleased
 
+### An upgraded installation catches up without splitting memory
+
 - `memoryking setup codex` (and `setup grok-build`) on an installation that already has a MemoryKing MCP entry, written by hand or by an older setup, now keeps the store, credential and project that entry uses instead of creating a second store and splitting memory in two. It says so in its summary and its dry run, adds only what is missing (hooks, scheduled backups, the semantic-search model when it is on) and leaves the entry as it is; it refuses, and says why, an entry whose store is gone or belongs to another profile. The summary also says whether the exact tokenizer is installed and how to add it.
 - After an upgrade the service rebuilds a word index left in an older format by itself when it starts, so `memoryking reindex` is no longer needed; meanwhile `grep` answers by reading the records the rebuild has not reached, with a note, instead of failing with `lexical_index_not_current`.
 - `memoryking doctor --host codex` shows Codex's hooks and memory tools and checks they use one store, and `--replay-hooks` replays two Codex sessions through the installed hooks (also with `doctor --replay-hooks` alone when only Codex has hooks). The store's `doctor` lists each host's hooks and warns about a host with the memory tools but no hooks.
+
+### The meaning index finishes, and its status tells the truth
+
+- Semantic indexing no longer stops part way on records the indexer may not read. A record held for review stopped every claim that reached it, so nothing after it was indexed; an agent's notes private to the agent (readers that leave out the owner credential the daemon indexes with) were passed over but kept their jobs waiting for ever, which held the index's progress back and, once 1,000 had gathered, stopped new records from being planned at all. Both left jobs waiting with no attempt and nothing in the log: the shape of a field report where indexing stopped at 1,337 of 2,295 records, reproduced on an upgraded store with an agent's private notes. Such a record is now withheld: found by keywords only, counted apart, and indexed once a hold is released or by a worker that may read it. The rest of the backlog finishes on its own.
+- `memoryking status` and `memoryking semantic status` give the share of the project's records that have a vector (it said 5% when more than half had one), the records the indexer may not read, and the records that failed. The time left is given only while the daemon is indexing, and counts the projects indexed before this one; a stopped index no longer says "about 29 s left".
+- An index that cannot progress says so, on the `Semantic` line and in `memoryking doctor`, with the step that repairs it: `stalled: no indexing job is left for them`, or `stalled: the daemon has indexed nothing for N min` with the error of its last claim. The new `memoryking semantic rebuild --project P` builds a project's index again from its records.
 
 ## 0.8.0 (2026-12-16)
 

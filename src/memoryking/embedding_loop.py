@@ -50,6 +50,11 @@ class EmbeddingLoop:
         self.completed = 0
         self.enabled_at = 0.0
         self.enable_lock = threading.Lock()
+        self.principal: str | None = None  # the credential's principal, once a client knows it
+        # What `status` reads to tell an index that is not moving: when the loop started, and
+        # the error the last claim of each project failed with (none once one succeeds).
+        store._embedding_started = None
+        store._embedding_paused = {}
 
     @property
     def clients(self) -> dict[str, Any]:
@@ -59,6 +64,7 @@ class EmbeddingLoop:
         return clients
 
     def start(self) -> None:
+        self.store._embedding_started = monotonic()
         for thread in self.threads:
             thread.start()
 
@@ -84,7 +90,7 @@ class EmbeddingLoop:
 
         with self.store.lock:
             return Embeddings(self.store).has_work(
-                project, self.provider.fingerprint, self.store.clock.utc_ms()
+                project, self.provider.fingerprint, self.store.clock.utc_ms(), self.principal
             )
 
     def enable_new_projects(self) -> None:
@@ -129,6 +135,7 @@ class EmbeddingLoop:
 
         if project not in self.clients:
             self.clients[project] = LocalClient(self.socket, self.credential_file, project)
+            self.principal = self.clients[project].binding[2]
         return self.clients[project]
 
     def tick(self) -> int:
@@ -153,9 +160,11 @@ class EmbeddingLoop:
                         )
                         break
                     done += max(1, result.get("count", 0))
+                self.store._embedding_paused.pop(project, None)
             except LocalError as exc:
                 if exc.code in {"history_changed", "context_changed"}:
                     self.clients.pop(project, None)
+                self.store._embedding_paused[project] = exc.code
                 event("embeddings", "paused", project=project, error=exc.code)
             except OSError as exc:
                 failure("embeddings", exc, project=project)

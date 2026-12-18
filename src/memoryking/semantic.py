@@ -146,12 +146,11 @@ def fingerprint_of(name: str = MODEL) -> str:
     return fingerprint(model_manifest(name))
 
 
-def configure(socket: Any, token: str, project: str, state: str) -> dict[str, Any]:
-    """Create, enable or disable the project's semantic partition for the default model."""
+def partition_caller(socket: Any, token: str, project: str) -> Any:
+    """A function that sends one embedding command for the project's partition."""
     from memoryking.adapters.local_client import request
 
     context = request(socket, token, "context", {"project": project})
-    fp = fingerprint_of()
 
     def call(action: str, extra: dict[str, Any], key: str | None = None) -> Any:
         command: dict[str, Any] = {
@@ -163,6 +162,31 @@ def configure(socket: Any, token: str, project: str, state: str) -> dict[str, An
         if key:
             command["key"] = key
         return request(socket, token, "embedding", {"command": command})
+
+    return call
+
+
+def rebuild(socket: Any, token: str, project: str) -> dict[str, Any]:
+    """Build the project's semantic index again, for the default model.
+
+    A new generation of the partition: its jobs and vectors are dropped and every record is
+    planned again, so an index that cannot progress (`status` says `stalled`) starts over. Search
+    uses keywords for whatever is not yet indexed again, as on the first indexing."""
+    call = partition_caller(socket, token, project)
+    fp = fingerprint_of()
+    generation = int(call("status", {"fingerprint": fp})["generation"])
+    result: dict[str, Any] = call(
+        "configure",
+        {"model": MODEL, "state": "experimental", "expected_generation": generation},
+        key=f"rebuild-{generation}-{hashlib.sha256(f'{project}|{fp}'.encode()).hexdigest()[:16]}",
+    )
+    return result
+
+
+def configure(socket: Any, token: str, project: str, state: str) -> dict[str, Any]:
+    """Create, enable or disable the project's semantic partition for the default model."""
+    call = partition_caller(socket, token, project)
+    fp = fingerprint_of()
 
     try:
         current = call("status", {"fingerprint": fp})
