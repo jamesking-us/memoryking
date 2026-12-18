@@ -785,11 +785,13 @@ def doctor(
                         f"{tenant}: {state}, still on the previous configuration (lexical-v1) with "
                         f"{remaining} observations to rewrite; {done}"
                         + (
-                            "run `memoryking reindex`; "
+                            "the daemon starts the rebuild by itself when it starts (or run "
+                            "`memoryking reindex`); "
                             if state == "legacy"
                             else "`memoryking reindex --wait` shows progress; "
                         )
-                        + "the daemon finishes it in batches and captures keep working",
+                        + "the daemon finishes it in batches, and captures and `grep` keep "
+                        "working meanwhile",
                     )
         except sqlite3.Error as exc:
             record("fail", "schema", f"cannot read {database}: {type(exc).__name__}")
@@ -1399,12 +1401,14 @@ def main() -> int:
         action="store_true",
         help="Run the MemoryKing hooks in Claude Code's settings as Claude Code does on Windows "
         "(Git Bash and PowerShell), replaying two sessions; report pass or fail per step. "
-        "With --host grok-build, the hooks Grok Build runs, then recall through the memory tools",
+        "With --host codex, the hooks Codex runs (also used when only Codex has hooks here); "
+        "with --host grok-build, the hooks Grok Build runs, then recall through the memory tools",
     )
     doc.add_argument(
         "--host",
-        choices=("grok-build",),
-        help="grok-build: check Grok Build's hooks, MCP entry and rule (and what `grok inspect` "
+        choices=("codex", "grok-build"),
+        help="codex: check Codex's hooks and MCP entry, and that both use the same store; "
+        "grok-build: check Grok Build's hooks, MCP entry and rule (and what `grok inspect` "
         "reports) instead of the store",
     )
     doc.add_argument(
@@ -2236,6 +2240,9 @@ def main() -> int:
                 args.backup_every,
                 reranker_model=args.reranker_model,
             )
+            from memoryking.hook_check import host_findings
+
+            findings += host_findings(Path.home(), Path.cwd())
             width = max(len(name) for _, name, _ in findings)
             for level, name, detail in findings:
                 print(f"{level.upper():<5} {name.ljust(width)}  {detail}")
