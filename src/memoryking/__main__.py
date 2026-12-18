@@ -88,6 +88,43 @@ def lexical_line(lexical: dict[str, Any]) -> str:
     return line + f". {lexical.get('action', '')}"
 
 
+def semantic_stall_text(item: dict[str, Any]) -> str:
+    """Why a project's index cannot progress, and the step that repairs it ("" when it can)."""
+    stalled = item.get("stalled")
+    if stalled == "no_jobs":
+        return (
+            "stalled: no indexing job is left for them; "
+            f"`memoryking semantic rebuild --project {item['project']}` builds the index again"
+        )
+    if stalled == "no_progress":
+        error = f", and its last claim failed with {item['error']}" if item.get("error") else ""
+        return (
+            f"stalled: the daemon has indexed nothing for {duration(item['idle_seconds'] * 1000)}"
+            f"{error}; restart it (`memoryking stop`, and the next command starts it), then "
+            f"`memoryking semantic rebuild --project {item['project']}` if it stays stalled"
+        )
+    return ""
+
+
+def semantic_settled_text(item: dict[str, Any], brief: bool = False) -> str:
+    """The records the index leaves to keyword search, and why ("" when there are none)."""
+    parts = []
+    if item.get("records_withheld"):
+        parts.append(
+            f"{item['records_withheld']:,} not readable by the indexer, found by keywords only"
+            if brief
+            else f"{item['records_withheld']:,} records the indexer may not read, private to "
+            "other principals or held for review, are found by keywords only (a record is "
+            "indexed once its hold is released)"
+        )
+    if item.get("records_failed"):
+        parts.append(
+            f"{item['records_failed']:,} failed to index; "
+            f"`memoryking semantic rebuild --project {item['project']}` tries them again"
+        )
+    return "; ".join(parts)
+
+
 def semantic_line(semantic: dict[str, Any]) -> str:
     """One line for the semantic index: the model, and how far each project has got."""
     if not semantic.get("loaded"):
@@ -109,14 +146,47 @@ def semantic_line(semantic: dict[str, Any]) -> str:
         )
         if item.get("records_left"):
             text += f" ({item['records_left']:,} of {item['records']:,} records left"
-            if "estimated_seconds" in item:
+            stall = semantic_stall_text(item)
+            if stall:
+                text += ", " + stall
+            elif "estimated_seconds" in item:
                 text += (
                     f", about {duration(item['estimated_seconds'] * 1000)} at "
                     f"{item['records_per_minute'] / 60:.1f} a second"
                 )
             text += ")"
+        settled = semantic_settled_text(item, brief=True)
+        if settled:
+            text += f" ({settled})"
         parts.append(text)
     return f"{semantic.get('model')}: " + ("; ".join(parts) if parts else "no project enabled yet")
+
+
+def semantic_findings(semantic: dict[str, Any]) -> list[tuple[str, str, str]]:
+    """`doctor`'s view of the semantic index: one finding per enabled project of the loaded
+    model, a warning with the repair step when it cannot progress or leaves records out."""
+    findings = []
+    for item in semantic.get("partitions", []):
+        if not item["current_model"] or item["state"] != "experimental":
+            continue
+        share = (
+            f"{item['project']}: {item['records_indexed']:,} of {item['records']:,} records "
+            f"indexed ({item['percent_indexed']}%)"
+        )
+        stall, settled = semantic_stall_text(item), semantic_settled_text(item)
+        if stall:
+            findings.append(
+                ("warn", "semantic index", f"{share}, {item['records_left']:,} left; {stall}")
+            )
+        elif settled:
+            findings.append(("warn", "semantic index", f"{share}; {settled}"))
+        elif item.get("records_left"):
+            findings.append(
+                ("ok", "semantic index", f"{share}; indexing, {item['records_left']:,} left")
+            )
+        else:
+            findings.append(("ok", "semantic index", share))
+    return findings
 
 
 def lexical_total(database: Path, tenant: str) -> int:
@@ -895,6 +965,8 @@ def doctor(
             else:
                 record("ok", "capacity", "all resources under 80 percent")
             record("ok" if frontier == result["position"] else "warn", "daemon", detail)
+            for finding in semantic_findings(result.get("semantic", {})):
+                record(*finding)
         except LocalError as exc:
             record("fail", "daemon", f"status request failed: {exc.code}")
         except OSError as exc:
@@ -1039,6 +1111,13 @@ def semantic_command(args: Any) -> int:
             raise LocalError("project_required")
         semantic_configure(args, token, project, "disabled")
         say(f"Semantic search is off for project {project}; its vectors are kept until reindexed.")
+        return 0
+    if args.semantic_command == "rebuild":
+        if not project:
+            raise LocalError("project_required")
+        semantic.rebuild(args.socket, token, project)
+        say(f"The semantic index of project {project} is being built again from its records.")
+        say("Search uses keywords for what is not yet indexed; `memoryking status` shows progress.")
         return 0
     problem = semantic.runtime_problem()
     if problem is not None:
@@ -1576,6 +1655,7 @@ def main() -> int:
     for name, text in (
         ("enable", "Install and verify the pinned model, then turn semantic search on"),
         ("disable", "Turn semantic search off for a project"),
+        ("rebuild", "Build a project's semantic index again, when status says it is stalled"),
         ("status", "Show the semantic index"),
     ):
         item = sem_commands.add_parser(name, help=text)
@@ -1584,7 +1664,8 @@ def main() -> int:
         if name != "status":
             item.add_argument(
                 "--project",
-                help="Project to switch (enable: default every project; disable: required)",
+                help="Project to switch (enable: default every project; disable and rebuild: "
+                "required, or MEMORYKING_PROJECT)",
             )
     cap = commands.add_parser("capture", help="Save one observation from text, a file or stdin")
     cap.add_argument("--socket", type=Path)

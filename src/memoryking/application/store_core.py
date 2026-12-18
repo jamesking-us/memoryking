@@ -183,6 +183,33 @@ class _Followed:
         self.artifacts: set[str] = set()
 
 
+# An index with records left and work queued that has completed nothing for this long, while
+# the daemon's loop runs, is reported as not progressing.
+STALL_SECONDS = 300
+
+
+def semantic_stall(store: Any, project: str, queued: bool, now: float) -> dict[str, Any]:
+    """Why a project's index with records left cannot progress, or nothing when it can.
+
+    `no_jobs`: records have no vector and no job will give them one (nothing in flight and
+    nothing left to plan), so only a rebuild of the index reaches them. `no_progress`: work is
+    queued but the daemon's loop has completed nothing for `STALL_SECONDS`, with the error its
+    last claim of the project failed with, when there was one."""
+    if not queued:
+        return {"stalled": "no_jobs"}
+    started = store._embedding_started
+    if started is None:
+        return {}  # no indexing loop in this process (an external worker indexes, or a test)
+    last = max(started, store._embedding_mark or started)
+    result: dict[str, Any] = {}
+    if now - last >= STALL_SECONDS:
+        result = {"stalled": "no_progress", "idle_seconds": int(now - last)}
+    error = (store._embedding_paused or {}).get(project)
+    if error and result:
+        result["error"] = error
+    return result
+
+
 class StoreCore:
     """What every backend shares; the attributes below are supplied by the backend."""
 
@@ -222,6 +249,8 @@ class StoreCore:
     _lexical_rate: float | None = None  # observations per second over recent rebuild batches
     _embedding_rate: float | None = None  # records per second the semantic indexer completes
     _embedding_mark: float | None = None  # when it last completed a record
+    _embedding_started: float | None = None  # when the daemon's indexing loop started
+    _embedding_paused: dict[str, str] | None = None  # project: error of its last failed claim
     _last_summary_scan = 0
 
     # The operator's egress policy; None means the local recorder is the only provider.
@@ -1760,49 +1789,87 @@ class StoreCore:
 
     def _semantic(self, tenant: str, position: int) -> dict[str, Any]:
         """The semantic index per project: whether a model is loaded, how far indexing has
-        got and how many vectors it holds. Counts only; no text."""
+        got and how many vectors it holds, and whether it can get further. Counts only; no text.
+
+        The share indexed is of the project's live records, by whether each has a vector in the
+        current generation; a record the indexer may not read (withheld) or could not index
+        (failed) is counted apart, so `records_left` is the work still to do. An index with
+        records left that cannot progress says so in `stalled` (see `semantic_stall`)."""
         model = getattr(self.embedder, "name", None)
+        now = time.monotonic()
         partitions = []
         for row in self.db.execute(
-            "SELECT project,fingerprint,state,frontier,generation FROM embedding_partitions WHERE tenant=? AND incarnation=? ORDER BY project,fingerprint",
+            "SELECT project,fingerprint,state,frontier,scheduled,generation FROM embedding_partitions WHERE tenant=? AND incarnation=? ORDER BY project,fingerprint",
             (tenant, self.incarnation),
         ).fetchall():
-            vectors = int(
-                self.db.execute(
-                    "SELECT count(*) FROM embedding_vectors WHERE tenant=? AND project=? AND fingerprint=? AND generation=?",
-                    (tenant, row["project"], row["fingerprint"], row["generation"]),
-                ).fetchone()[0]
+            key = (tenant, row["project"], row["fingerprint"], row["generation"])
+
+            def count(statement: str, values: tuple[Any, ...] = key) -> int:
+                return int(self.db.execute(statement, values).fetchone()[0])
+
+            vectors = count(
+                "SELECT count(*) FROM embedding_vectors WHERE tenant=? AND project=? AND fingerprint=? AND generation=?"
             )
+            total = count(
+                "SELECT count(*) FROM observations WHERE tenant=? AND project=? AND deleted=0",
+                (tenant, row["project"]),
+            )
+            indexed = min(
+                total,
+                count(
+                    "SELECT count(*) FROM embedding_vectors WHERE tenant=? AND project=? AND fingerprint=? AND generation=? AND kind='observation' AND part=0"
+                )
+                + count(
+                    "SELECT count(*) FROM embedding_items WHERE tenant=? AND project=? AND fingerprint=? AND generation=?"
+                ),
+            )
+            settled = {
+                state: count(
+                    "SELECT count(DISTINCT j.observation) FROM embedding_jobs j WHERE j.tenant=? AND j.project=? AND j.fingerprint=? AND j.generation=? AND j.state=? "
+                    "AND NOT EXISTS(SELECT 1 FROM embedding_vectors v WHERE v.tenant=j.tenant AND v.project=j.project AND v.fingerprint=j.fingerprint AND v.generation=j.generation AND v.kind='observation' AND v.subject=j.observation AND v.part=0)",
+                    (*key, state),
+                )
+                for state in ("withheld", "dead")
+            }
+            left = max(0, total - indexed - settled["withheld"] - settled["dead"])
             current = self.embedder is not None and row["fingerprint"] == self.embedder.fingerprint
-            item = {
+            item: dict[str, Any] = {
                 "project": row["project"],
                 "state": row["state"],
                 "current_model": current,
                 "vectors": vectors,
                 "indexed_position": row["frontier"],
-                "percent_indexed": 100
-                if row["frontier"] >= position
-                else int(100 * row["frontier"] / max(1, position)),
+                "percent_indexed": 100 if indexed >= total else indexed * 100 // total,
             }
-            if row["state"] == "experimental" and row["frontier"] < position:
-                total = int(
-                    self.db.execute(
-                        "SELECT count(*) FROM observations WHERE tenant=? AND project=? AND deleted=0",
-                        (tenant, row["project"]),
-                    ).fetchone()[0]
-                )
-                done = int(
-                    self.db.execute(
-                        "SELECT count(*) FROM embedding_vectors WHERE tenant=? AND project=? AND fingerprint=? AND generation=? AND kind='observation'",
-                        (tenant, row["project"], row["fingerprint"], row["generation"]),
-                    ).fetchone()[0]
-                )
-                left = max(0, total - done)
-                item.update(records=total, records_indexed=min(done, total), records_left=left)
-                if left and self._embedding_rate:
-                    item["records_per_minute"] = int(self._embedding_rate * 60)
-                    item["estimated_seconds"] = int(left / self._embedding_rate) + 1
+            if row["state"] == "experimental":
+                item.update(records=total, records_indexed=indexed)
+                if settled["withheld"]:
+                    item["records_withheld"] = settled["withheld"]
+                if settled["dead"]:
+                    item["records_failed"] = settled["dead"]
+                if left:
+                    item["records_left"] = left
+                    # Work a claim could still do: a job in flight, or an event not yet planned.
+                    queued = row["scheduled"] < position or (
+                        count(
+                            "SELECT count(*) FROM embedding_jobs WHERE tenant=? AND project=? AND fingerprint=? AND generation=? AND state IN ('pending','leased')"
+                        )
+                        > 0
+                    )
+                    item.update(semantic_stall(self, row["project"], queued, now))
             partitions.append(item)
+        # The loop indexes projects one after another in name order, so a project's time left
+        # includes the projects before it; and only a speed measured in the last minute is one.
+        if self._embedding_rate and self._embedding_mark and now - self._embedding_mark < 60:
+            ahead = 0
+            for item in partitions:
+                # With a model loaded here, the loop indexes the partitions of that model only.
+                waiting = self.embedder is not None and not item["current_model"]
+                if not item.get("records_left") or waiting or "stalled" in item:
+                    continue
+                ahead += item["records_left"]
+                item["records_per_minute"] = int(self._embedding_rate * 60)
+                item["estimated_seconds"] = int(ahead / self._embedding_rate) + 1
         result: dict[str, Any] = {
             "model": model,
             "loaded": self.embedder is not None,
