@@ -6,10 +6,12 @@ ordered result for a mixed corpus, so the two engines must agree exactly.
 
 import json
 import unittest
+from unittest.mock import patch
 
 import test_knowledge as knowledge
 import test_postgres_parity as pg
 
+from memoryking.adapters import retrieval as retrieval_module
 from memoryking.adapters.retrieval import Retrieval
 from memoryking.application import lexical_index
 from memoryking.domain.briefing import CONFIGURATION, LEGACY_CONFIGURATION
@@ -218,9 +220,22 @@ class LexicalCases:
 
     def test_a_question_about_something_never_recorded_finds_no_relevant_memory(self):
         """A question whose words the store holds are all general (at least a fifth of the
-        project's records hold each) and whose other words no record holds is about something
-        never recorded: records that share only its general words do not pass the relevance
-        floor, and the briefing says nothing relevant was found."""
+        project's records hold each, and more records than a briefing takes as candidates)
+        and whose other words no record holds is about something never recorded: records
+        that share only its general words do not pass the relevance floor, and the briefing
+        says nothing relevant was found. This project is small, so the test lowers the
+        minimum of records a general word needs; with the default it has no floor."""
+        with patch.object(retrieval_module, "GENERAL_MIN_RECORDS", 32):
+            self.never_recorded()
+        # In a project of 42 records a word missing from all of them says little: no floor.
+        self.assertEqual(
+            "partial",
+            self.brief("Did we decide on a Kubernetes autoscaling policy for the workers?")[
+                "status"
+            ],
+        )
+
+    def never_recorded(self):
         for number in range(40):
             other = " ".join(f"item{number}x{k}" for k in range(8))  # no two alike
             self.capture(f"g{number}", f"We decided the policy for the workers: {other}.")
