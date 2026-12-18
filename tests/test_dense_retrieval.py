@@ -351,6 +351,78 @@ class DenseCases:
             self.complete_e(job, vector=(vectors[job["observation"]] + [0] * 384)[:384])
         return config, {v: k for k, v in ids.items()}
 
+    def test_under_the_relevance_floor_only_a_record_close_in_meaning_passes(self):
+        """A question about something no record names in its words: a semantic neighbour
+        passes the relevance floor only when it is at least FLOOR_SIMILARITY_PPM similar to
+        the question, so a nearest neighbour does not stand in for an answer."""
+        question = "Did we decide on a Kubernetes autoscaling policy for the workers?"
+
+        def capture(name, text):
+            return self.store.capture(
+                self.owner,
+                self.ns,
+                name,
+                {
+                    "version": 1,
+                    "project": "p",
+                    "source": "fixture",
+                    "source_event": name,
+                    "text": text,
+                    "readers": None,
+                    "classification": "internal",
+                    "observed_at_ms": 1,
+                },
+            )["observation"]
+
+        general = [
+            capture(f"g{n}", f"We decided the policy for the workers, item {n}.") for n in range(6)
+        ]
+        close = capture("close", "The job runners grow and shrink with the queue depth.")
+        vectors = {close: [800000, 600000], general[0]: [700000, 714143]}
+        config = self.configure()
+        for _ in range(16):
+            job = self.claim_e(config)
+            if job["job"] is None:
+                break
+            vector = vectors.get(job["observation"], [0, 0, 1000000])
+            self.complete_e(job, vector=(vector + [0] * 384)[:384])
+
+        def ask():
+            return self.run_r(
+                args=self.brief_args(
+                    query=question,
+                    dense={
+                        "fingerprint": config["fingerprint"],
+                        "query_hash": canonical_hash(question),
+                        "vector": [1000000] + [0] * 383,
+                    },
+                )
+            )
+
+        # In this small project the question's other words are general only with a lower
+        # minimum of records.
+        with patch.object(retrieval_module, "GENERAL_MIN_RECORDS", 2):
+            found = ask()
+            self.assertEqual([g["reference"] for g in found["guidance"]], [close])
+            self.assertEqual(found["guidance"][0]["selection_reason"], "semantic_similarity")
+            stage = next(
+                s
+                for s in self.receipt(found)["diagnostics"]["trace"]
+                if s["stage"] == "lexical"
+            )
+            self.assertEqual(stage["relevance_floor"], "unmatched_with_general_words_v1")
+            self.assertEqual(stage["floor_similarity_ppm"], retrieval_module.FLOOR_SIMILARITY_PPM)
+            self.assertEqual(stage["passed_relevance_floor"], 1)
+            # nothing close enough: no relevant memory, though semantic neighbours exist
+            with patch.object(retrieval_module, "FLOOR_SIMILARITY_PPM", 850_000):
+                none = ask()
+            self.assertEqual(none["status"], "no_relevant_memory")
+            self.assertEqual(none["guidance"], [])
+        # without the floor every semantic neighbour may be ranked, as before
+        ranked = [g["reference"] for g in ask()["guidance"]]
+        self.assertIn(close, ranked)
+        self.assertIn(general[1], ranked)
+
     def ranked_names(self, config, names, **extra):
         """What a text briefing selected, best first (the receipt lists it in rank order)."""
         result = self.run_r(args=self.dense_args(config, format="text", **extra))
