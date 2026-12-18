@@ -942,6 +942,13 @@ class Retrieval:
                     if any("relevance_floor" in t for t in trace)
                     else "no_literal_overlap"
                 )
+                unrecorded = next(
+                    (t["unrecorded_words"] for t in trace if t.get("unrecorded_words")), None
+                )
+                if unrecorded:
+                    # The words no readable record holds, so the reader can ask again in
+                    # other words when the subject was recorded differently.
+                    base["coverage"]["unrecorded_words"] = unrecorded
             else:
                 # Literal overlap is useful evidence, not a held-out task-coverage calibration.
                 base["status"] = "partial"
@@ -2051,6 +2058,7 @@ class Retrieval:
                     {
                         "relevance_floor": "unmatched_with_general_words_v1",
                         "below_relevance_floor": below_floor,
+                        "unrecorded_words": sorted({w for t in floor or [] for w in t.words}),
                     }
                     if floor_on
                     else {}

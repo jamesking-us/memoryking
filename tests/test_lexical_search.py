@@ -241,6 +241,12 @@ class LexicalCases:
             "Did we decide on a Kubernetes autoscaling policy for the workers?", format="text"
         )
         self.assertIn("No relevant memory", text["text"])
+        # it names the words no record holds and how to look further, since a subject
+        # recorded in other words is not found by these
+        self.assertEqual(["autoscaling", "kubernetes"], trace["unrecorded_words"])
+        self.assertEqual(["autoscaling", "kubernetes"], packet["coverage"]["unrecorded_words"])
+        self.assertIn("holds `autoscaling`, `kubernetes`", text["text"])
+        self.assertIn("`grep`", text["text"])
         # a word the store holds that is not general turns the floor off
         self.assertEqual(staging, self.refs(self.brief("Which cluster runs Kubernetes?"))[0])
         self.assertEqual(

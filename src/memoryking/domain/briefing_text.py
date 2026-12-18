@@ -317,6 +317,13 @@ def _reference(packet: dict[str, Any]) -> int:
     return as_of if isinstance(as_of, int) else evaluated if isinstance(evaluated, int) else 0
 
 
+def _unrecorded(packet: dict[str, Any]) -> str:
+    """The question's words no readable record holds, when the relevance floor applied."""
+    coverage = packet.get("coverage")
+    words = coverage.get("unrecorded_words") if isinstance(coverage, dict) else None
+    return ", ".join(f"`{w}`" for w in words[:5]) if words else ""
+
+
 def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list[dict[str, Any]]]:
     """`dates`: add the section of dates or counts the wording of the question asks for."""
     lines: list[str] = []
@@ -459,6 +466,16 @@ def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list
                 else "No relevant memory under current permissions.",
             ]
         )
+        unrecorded = _unrecorded(packet)
+        if unrecorded and not drafts:
+            lines.extend(
+                [
+                    "",
+                    f"_No record you may read holds {unrecorded}, and the question's other words"
+                    " are too common to choose by. If the subject may be recorded in other"
+                    " words, ask again with them, or search lines with `grep`._",
+                ]
+            )
     if drafts:
         lines.extend(
             [
