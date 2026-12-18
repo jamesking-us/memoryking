@@ -111,9 +111,20 @@ TERM_ROWS = 4096  # matches of one query word read for candidate selection (newe
 SELECT_ROWS = 16384  # matches read for candidate selection in all, the rarest words first
 # The relevance floor of a briefing that names no floor of its own: a word that at least this
 # share of a project's records hold (and at least GENERAL_MIN_RECORDS of them) is general, and
-# a record that holds only general words of the query is not shown for it.
+# a record that holds only general words of the query is not shown for it. In a project of a
+# few hundred records a word missing from all of them says little (an everyday word such as
+# "write" or "load" may simply not have come up), so a word is general only when more records
+# hold it than a briefing takes as candidates; with 32 the floor set aside records that the
+# long-history benchmark's careful queries needed (measured, see docs/design.md).
 GENERAL_SHARE = 0.2
-GENERAL_MIN_RECORDS = 32
+GENERAL_MIN_RECORDS = 256
+# With semantic search on, a record passes the relevance floor by meaning when its similarity
+# to the question is at least this (cosine, in millionths). Set above the closest record to any
+# question about something never recorded on the synthetic store of short notes (0.72 with the
+# default model), so a nearest neighbour never stands in for an answer; a lower similarity is
+# no evidence that a record is about the question. A model whose similarities run lower is
+# only stricter.
+FLOOR_SIMILARITY_PPM = 750_000
 INDEX_CHARS_PER_WORD = 12  # characters of index text per counted word, about (stems and stop words)
 FOLD_WINDOW = 64  # ranked items compared for repeats (a comparison is quadratic)
 HEAD_WINDOW = 64  # ranked items compared for near-identical statements
@@ -922,18 +933,27 @@ class Retrieval:
             )
             if knowledge["status"] != "complete":
                 base["warnings"].append("optional_eligibility_incomplete")
+            floored = next((t for t in trace if "relevance_floor" in t), None)
             if (
-                not any(t.get("visible_candidates", 0) for t in trace)
                 # Under the relevance floor only a record that holds a word no visible record
-                # holds passes, so a full window of which none passed means none could.
-                and not any(
-                    t.get("candidate_limit_reached", False) and "relevance_floor" not in t
-                    for t in trace
+                # holds, or one close in meaning, passes, so a full window of which none passed
+                # means none could; a semantic neighbour below the floor does not count. With
+                # semantic search asked for, only a ready index answers so: one still being
+                # built may hold the record.
+                (
+                    not floored["passed_relevance_floor"]
+                    and (
+                        "dense" not in args
+                        or any(t.get("availability") == "ready" for t in trace)
+                    )
+                    if floored is not None
+                    else not any(t.get("visible_candidates", 0) for t in trace)
+                    and not any(t.get("candidate_limit_reached", False) for t in trace)
+                    and "dense" not in args
                 )
                 and not base["constraints"]
                 and knowledge["status"] == "complete"
                 and not missing
-                and "dense" not in args
                 and not drafted
             ):
                 base["status"] = "no_relevant_memory"
@@ -1375,7 +1395,8 @@ class Retrieval:
         project's records (and by at least GENERAL_MIN_RECORDS). A word most records hold
         says little about what one is about, so such a question is about something never
         recorded, and a record passes only if it holds one of the unmatched words (a
-        reviewed claim can). It applies to a briefing that names no floor of its own
+        reviewed claim can) or, with semantic search on, is at least FLOOR_SIMILARITY_PPM
+        similar to the question. It applies to a briefing that names no floor of its own
         (`min_score_ppm`, which the prompt hook names) and asks no exact match or file."""
         if (
             not qterms
@@ -1566,6 +1587,12 @@ class Retrieval:
         )
         floor_on = floor is not None
 
+        def close(similarity: int | None) -> bool:
+            """Whether a record passes the relevance floor by meaning: its similarity to the
+            question (semantic search) is at least FLOOR_SIMILARITY_PPM. Without the floor
+            every semantic neighbour may be ranked, as before."""
+            return similarity is not None and (not floor_on or similarity >= FLOOR_SIMILARITY_PPM)
+
         def relevant(text: str) -> bool:
             """The relevance floor: whether the text holds a word of the query that no record
             the reader may see holds (a reviewed claim can). When the floor applies, the
@@ -1654,7 +1681,7 @@ class Retrieval:
         for key_id, item in by_id.items():
             if not asked(item["body"]["text"]):
                 continue
-            if key_id not in claim_dense and not relevant(item["body"]["text"]):
+            if not close(claim_dense.get(key_id)) and not relevant(item["body"]["text"]):
                 below_floor += 1
                 continue
             score = scorer(item["body"]["text"])
@@ -1762,7 +1789,7 @@ class Retrieval:
                         )
                         for value, text in zip(passage_scores, folded, strict=True)
                     ]
-            if observation not in dense_scores and not anchor_hits and not relevant(full):
+            if not close(dense_scores.get(observation)) and not anchor_hits and not relevant(full):
                 below_floor += 1
                 continue
             first, last = quote(full, parts, passage_scores, quoted) if parts else (0, len(full))
@@ -2058,7 +2085,13 @@ class Retrieval:
                     {
                         "relevance_floor": "unmatched_with_general_words_v1",
                         "below_relevance_floor": below_floor,
+                        "passed_relevance_floor": len(ranked),
                         "unrecorded_words": sorted({w for t in floor or [] for w in t.words}),
+                        **(
+                            {"floor_similarity_ppm": FLOOR_SIMILARITY_PPM}
+                            if "dense" in args
+                            else {}
+                        ),
                     }
                     if floor_on
                     else {}
