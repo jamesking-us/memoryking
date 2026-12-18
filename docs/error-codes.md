@@ -332,6 +332,16 @@ cannot drift from what the service says. Codes are grouped by their first word.
 | --- | --- |
 | `exclusive_gate_required` | This operation needs the exclusive tenant gate, not a release-only store. |
 
+## existing
+
+| Code | What to do |
+| --- | --- |
+| `existing_credential_unusable` | The credential of the host's memoryking MCP entry does not work for its project (see `credential`); issue one with `memoryking credential issue`. |
+| `existing_entry_differs` | The host's memoryking MCP entry uses another project or store (see `project`, `asked`); run setup without that option to keep it, or remove the entry first. |
+| `existing_entry_other_profile` | The host's memoryking MCP entry uses another profile's store or credential (see `entry`); run setup with that --profile, or remove the entry first. |
+| `existing_entry_unresolved` | Setup cannot tell which store the host's memoryking MCP entry uses (see `entry`); point it at one store's socket and credential, or delete it and run setup again. |
+| `existing_store_missing` | The host's memoryking MCP entry names a store, profile or credential that is not there (see `entry`); restore it, or delete the entry and run setup again. |
+
 ## experience
 
 | Code | What to do |
