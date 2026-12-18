@@ -12,7 +12,8 @@ terms and to order candidate searches, and no packet or trace carries a term's c
 * rebuilding - a `reindex` is rewriting rows in batches; statistics are partial and are
                not used for ranking yet (briefings keep the previous ranking meanwhile)
 * legacy    - rows were indexed as raw text before this format; they stay searchable by
-               exact token and briefings keep the previous ranking until `reindex`
+               exact token and briefings keep the previous ranking until the rebuild, which
+               the daemon starts by itself (`reindex` starts it at once)
 
 A tenant with no row that already holds observations is legacy; one without observations
 is current. While rebuilding, `cursor` is the position of the last observation rewritten
@@ -51,6 +52,19 @@ def state(db: Any, tenant: str) -> tuple[str, int]:
         return str(row[0]), int(row[1])
     held = db.execute("SELECT 1 FROM observations WHERE tenant=? LIMIT 1", (tenant,)).fetchone()
     return (LEGACY, 0) if held is not None else (CURRENT, 0)
+
+
+def unfinished(db: Any) -> bool:
+    """True when some tenant's index is not current: a rebuild under way, or rows still in the
+    format of an older version (a tenant with observations and no state row is legacy)."""
+    row = db.execute(
+        "SELECT 1 FROM lexical_state WHERE state<>? UNION ALL "
+        "SELECT 1 FROM tenants t WHERE NOT EXISTS "
+        "(SELECT 1 FROM lexical_state s WHERE s.tenant=t.tenant) "
+        "AND EXISTS (SELECT 1 FROM observations o WHERE o.tenant=t.tenant)",
+        (CURRENT,),
+    ).fetchone()
+    return row is not None
 
 
 def ensure(db: Any, tenant: str) -> None:
@@ -206,7 +220,8 @@ def describe(
         if counts:
             result.update(progress(db, tenant, rate))
         result["action"] = (
-            "run `memoryking reindex` to rebuild the lexical index; the daemon finishes it in batches"
+            "the daemon starts the rebuild by itself when it starts and finishes it in batches; "
+            "`memoryking reindex` starts it at once"
             if current == LEGACY
             else "rebuilding in batches; `memoryking reindex --wait` shows progress"
         )

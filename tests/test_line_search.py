@@ -18,6 +18,7 @@ from memoryking.adapters.inspection import Inspection
 from memoryking.adapters.knowledge_store import Knowledge
 from memoryking.adapters.line_search import index_words, lines_of, pattern
 from memoryking.adapters.retrieval import Retrieval
+from memoryking.application import lexical_index
 from memoryking.domain.local import LocalError
 
 CONVERSATION = (
@@ -421,12 +422,79 @@ class LineSearchCases:
         with self.assertRaises(LocalError):
             self.retrieve("replay", {"receipt": page["receipt"]}, credential=reader)
 
-    def test_an_index_in_an_older_format_is_refused_with_what_to_do(self):
-        self.cap("a", "Anything at all.")
+    def make_legacy(self):
+        """The shape an upgrade from an older version leaves: rows hold the raw text, no
+        statistics and no state row (as `test_lexical_search` makes it)."""
         tenant = self.store.db.execute("SELECT tenant FROM tenants").fetchone()[0]
-        self.store.db.execute("UPDATE lexical_state SET state='legacy' WHERE tenant=?", (tenant,))
-        with self.assertRaisesRegex(LocalError, "lexical_index_not_current"):
-            self.grep("anything")
+        rows = self.store.db.execute(
+            "SELECT id,blob FROM observations WHERE tenant=? AND deleted=0", (tenant,)
+        ).fetchall()
+        for row in rows:
+            raw = lexical_index.blob_text(self.store.blobs, row, tenant)
+            self.store.db.execute(
+                "UPDATE lexical SET text=? WHERE tenant=? AND id=?", (raw, tenant, row[0])
+            )
+        for table in ("lexical_terms", "lexical_projects", "lexical_state"):
+            self.store.db.execute(f"DELETE FROM {table} WHERE tenant=?", (tenant,))
+        return tenant
+
+    def test_an_index_in_an_older_format_is_answered_from_the_records_with_a_note(self):
+        reader = self.store.grant(self.owner, "reader", "p", ["read"])
+        first = self.cap("a", "The payment_retry worker backs off 250 ms.")["observation"]
+        self.cap("b", "Unrelated note about hiring.")
+        self.cap("c", "The payment_retry secret is x.", readers=["owner"])
+        tenant = self.make_legacy()
+        self.assertEqual("legacy", lexical_index.state(self.store.db, tenant)[0])
+        page = self.grep("payment_ret", "250")
+        self.assertEqual([first], self.references(page))
+        self.assertEqual("legacy", page["lexical_index"])
+        self.assertIn("lexical_index_rebuilding", page["warnings"])
+        self.assertEqual("complete", page["status"])
+        # The same authorization as ever: a record the reader may not read is never matched.
+        theirs = self.grep("payment_retry", credential=reader, format="text")
+        self.assertEqual(theirs["matched"], {"lines": 1, "records": 1})
+        self.assertNotIn("secret", json.dumps(theirs))
+        self.assertIn("The word index is being rebuilt", theirs["text"])
+        # A receipt replays the page exactly.
+        replayed = self.retrieve("replay", {"receipt": page["receipt"]})
+        self.assertEqual(replayed, page)
+        self.assertEqual("no_match", self.grep("hiring", "payment")["status"])
+
+    def test_a_rebuild_under_way_finds_rewritten_and_later_records_alike(self):
+        refs = [
+            self.cap(f"n{n}", f"Note {n}: the delimiter_char is ;")["observation"] for n in range(4)
+        ]
+        tenant = self.make_legacy()
+        original = lexical_index.BATCH_DOCUMENTS
+        lexical_index.BATCH_DOCUMENTS = 2
+        try:
+            with self.store.transaction():
+                lexical_index.begin(self.store.db, tenant)
+            self.store.rebuild_lexical(wall_ms=0)  # clears the old statistics
+            self.store.rebuild_lexical(wall_ms=0)  # rewrites the first two records
+        finally:
+            lexical_index.BATCH_DOCUMENTS = original
+        state, cursor = lexical_index.state(self.store.db, tenant)
+        self.assertEqual(("rebuilding", True), (state, cursor > 0))
+        fresh = self.cap("late", "Captured mid-rebuild: the delimiter_char is a tab.")[
+            "observation"
+        ]
+        page = self.grep("delimiter_ch")
+        self.assertEqual(sorted([*refs, fresh]), sorted(self.references(page)))
+        self.assertEqual("rebuilding", page["lexical_index"])
+        self.assertTrue(self.store.rebuild_lexical(wall_ms=60_000))
+        done = self.grep("delimiter_ch")
+        self.assertEqual(sorted([*refs, fresh]), sorted(self.references(done)))
+        self.assertNotIn("lexical_index", done)
+        self.assertNotIn("lexical_index_rebuilding", done["warnings"])
+
+    def test_the_rebuild_of_an_upgraded_index_starts_by_itself(self):
+        self.cap("a", "The payment_retry worker backs off 250 ms.")
+        tenant = self.make_legacy()
+        self.assertTrue(lexical_index.unfinished(self.store.db))
+        self.assertTrue(self.store.rebuild_lexical(wall_ms=60_000))
+        self.assertEqual("current", lexical_index.state(self.store.db, tenant)[0])
+        self.assertFalse(lexical_index.unfinished(self.store.db))
 
 
 class LineRulesTests(unittest.TestCase):

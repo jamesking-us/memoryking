@@ -1469,13 +1469,10 @@ class StoreCore:
         """
         now = self.clock.utc_ms()
         if self._lexical_pending is None:
+            # Once per process: a rebuild to finish, or an upgraded store's index still in an
+            # older format, which `rebuild_lexical` then starts as `reindex` would.
             with self.lock:
-                self._lexical_pending = (
-                    self.db.execute(
-                        "SELECT 1 FROM lexical_state WHERE state='rebuilding' LIMIT 1"
-                    ).fetchone()
-                    is not None
-                )
+                self._lexical_pending = lexical_index.unfinished(self.db)
         if self._lexical_pending:
             self.rebuild_lexical()
         if not self._layout_done:
@@ -1937,8 +1934,7 @@ class StoreCore:
         with self.transaction() as decision:
             who = self._auth(credential, "admin", "*", decision.evaluated_ms)
             tenant = who["tenant"]
-            self._begin_projection_reset(tenant)
-            lexical_index.begin(self.db, tenant)
+            self._begin_rebuild(tenant)
             small = (
                 self.db.execute(
                     "SELECT count(*) FROM (SELECT 1 FROM observations WHERE tenant=? AND deleted=0 LIMIT ?) AS found",
@@ -1954,29 +1950,41 @@ class StoreCore:
             result = lexical_index.describe(self.db, tenant, self._lexical_rate, counts=False)
         return result
 
+    def _begin_rebuild(self, tenant: str) -> None:
+        """What `reindex` starts, inside the caller's transaction: the projection generation
+        moves on and the lexical index is marked as rebuilding."""
+        self._begin_projection_reset(tenant)
+        lexical_index.begin(self.db, tenant)
+
     def rebuild_lexical(
         self, tenant: str | None = None, wall_ms: int = 1500, step_ms: int = lexical_index.STEP_MS
     ) -> bool:
         """Advance any unfinished lexical rebuild by whole batches until the wall budget is
-        spent; True when no tenant in scope has work left. Each batch is its own transaction."""
+        spent; True when no tenant in scope has work left. Each batch is its own transaction.
+
+        A tenant whose index is still in an older version's format (`legacy`, an upgraded
+        store) has its rebuild started here, exactly as `reindex` starts it, so an upgrade
+        needs no command: the serving daemon calls this between requests once it has seen
+        such a tenant at start, and the shared service on every housekeeping pass."""
         started = time.monotonic()
         scope = tenant or self.tenant
         while True:
+            begun = False
             with self.transaction():
                 names = (
                     [scope]
                     if scope
                     else [r[0] for r in self.db.execute("SELECT tenant FROM tenants").fetchall()]
                 )
-                pending = [
-                    name
-                    for name in names
-                    if lexical_index.state(self.db, name)[0] == lexical_index.REBUILDING
-                ]
+                states = {name: lexical_index.state(self.db, name)[0] for name in names}
+                pending = [name for name in names if states[name] != lexical_index.CURRENT]
                 if not pending:
                     self._lexical_pending = False
                     return True
                 name = pending[0]
+                if states[name] == lexical_index.LEGACY:
+                    self._begin_rebuild(name)
+                    begun = True
                 batch_started = time.monotonic()
                 counted: dict[str, int] = {"documents": 0}
                 lexical_index.step(
@@ -1987,6 +1995,8 @@ class StoreCore:
                     reset=lambda low, high, n=name: self._reset_jobs(n, low, high),
                     stats=counted,
                 )
+            if begun:
+                self._expose()
             took = time.monotonic() - batch_started
             if counted["documents"] and took > 0:
                 sample = counted["documents"] / took

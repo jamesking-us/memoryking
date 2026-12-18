@@ -15,6 +15,13 @@ reader's own retirement request hides it; `_visible` re-checks deletion, hold, g
 and only then is its text read and split into lines. A record the reader may not read is never
 read, matched or counted.
 
+While the index is rebuilt. An upgraded store's index is rewritten into the current format by the
+service itself, in batches (`lexical_index`); rows not rewritten yet are in an older format the
+prefix search cannot rely on. Meanwhile the records the rebuild has reached are still found through
+the index, and every later record is read whole and its lines checked the same way, under the same
+authorization and bounds; the reply says so (`lexical_index`, warning `lexical_index_rebuilding`)
+and its `searched` counts are then of the records it had to read.
+
 What a match is. Every word or phrase of `words` must occur on the line, and one of `any_words`
 when given, compared without case, literally (no patterns), each starting at the start of a word
 (`delim` finds `delimiter`, `limiter` does not); spaces in a phrase match any run of spaces. A
@@ -200,8 +207,11 @@ def query(
     groups = expression(words, any_words)
     if not groups:
         raise LocalError("grep_word_required")
-    if lexical_index.state(db, tenant)[0] != lexical_index.CURRENT:
-        raise LocalError("lexical_index_not_current")
+    # While the index is rebuilt (after an upgrade) rows not yet rewritten are in the older
+    # format, which the prefix search cannot rely on: those records are read whole instead.
+    index_state, cursor = lexical_index.state(db, tenant)
+    rebuilding = index_state != lexical_index.CURRENT
+    rewritten = cursor if index_state == lexical_index.REBUILDING else -1
     required = [pattern(w) for w in words]
     optional = [pattern(w) for w in any_words]
     # A word's first literal piece must be in a line before its pattern is tried: a substring
@@ -222,23 +232,31 @@ def query(
     direction = "DESC" if newest else "ASC"
     found: list[tuple[int, int, str, str]] = []
     capped = False
+    words_filter = (
+        "o.id IN(SELECT id FROM lexical WHERE tenant=? AND " + s.dialect.lexical_boolean() + ")"
+    )
+    words_args: tuple[Any, ...] = (tenant, s.dialect.lexical_prefixes(groups))
+    if rebuilding:
+        # Rewritten rows through the index, every later one read; none rewritten yet: all read.
+        words_filter = (
+            f"((o.position<=? AND {words_filter}) OR o.position>?)" if rewritten >= 0 else "1=1"
+        )
+        words_args = (rewritten, *words_args, rewritten) if rewritten >= 0 else ()
     for project in projects:
         rows = db.execute(
             retrieval.SCOPE.replace(
                 "SELECT o.id,o.position", "SELECT o.id,o.position,o.observed_at_ms"
             )
             + when
-            + "o.id IN(SELECT id FROM lexical WHERE tenant=? AND "
-            + s.dialect.lexical_boolean()
-            + f") ORDER BY o.observed_at_ms {direction},o.position {direction},o.id {direction} LIMIT ?",
+            + words_filter
+            + f" ORDER BY o.observed_at_ms {direction},o.position {direction},o.id {direction} LIMIT ?",
             (
                 tenant,
                 project,
                 recorded,
                 who["principal"],
                 *bounds,
-                tenant,
-                s.dialect.lexical_prefixes(groups),
+                *words_args,
                 most + 1,
             ),
         ).fetchall()
@@ -366,7 +384,9 @@ def query(
             "provider_usage": "unknown",
         },
         "warnings": ["untrusted_evidence", "host_and_protocol_tokens_excluded"]
-        + (["token_estimate_no_exact_guarantee"] if usage["counting"] != "exact" else []),
+        + (["token_estimate_no_exact_guarantee"] if usage["counting"] != "exact" else [])
+        + (["lexical_index_rebuilding"] if rebuilding else []),
+        **({"lexical_index": index_state} if rebuilding else {}),
         "words": words,
         **({"any_words": any_words} if any_words else {}),
         "order": "newest" if newest else "oldest",
@@ -473,6 +493,7 @@ def query(
                 "searched",
                 "shown",
                 "next_offset",
+                "lexical_index",
             )
             if k in packet
         }
@@ -508,6 +529,7 @@ def query(
         "searched": packet["searched"],
         "shown": packet["shown"],
         "duration_ms": max(0, s.clock.monotonic_ms() - started),
+        **({"lexical_index": index_state} if rebuilding else {}),
     }
     return raw, diag, [{"kind": "observation", "id": d} for d in deps]
 
@@ -605,11 +627,19 @@ def render_text(packet: dict[str, Any]) -> str:
             f"{floor}{rest} more lines matched and are not shown: ask again with the same words"
             f" and `offset` {packet['next_offset']}, or add a word to narrow."
         )
+    rebuilding = packet.get("lexical_index") is not None
     if searched.get("at_least") or not searched.get("complete", True):
         follow.append(
             f"The search stopped after {searched['records']} of {floor}{searched['of']} records"
-            " that hold the words (its time or size limit, or the `max_records` asked), so the"
+            + (" it had to read" if rebuilding else " that hold the words")
+            + " (its time or size limit, or the `max_records` asked), so the"
             " counts are floors: add a word or a time range to narrow."
+        )
+    if rebuilding:
+        follow.append(
+            "The word index is being rebuilt after an upgrade (the service does it by itself),"
+            " so this search read the records themselves; it is complete within the limits"
+            " above, and faster once the rebuild finishes."
         )
     if follow:
         lines.extend(["", "_" + " ".join(follow) + "_"])
