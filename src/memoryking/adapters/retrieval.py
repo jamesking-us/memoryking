@@ -943,8 +943,7 @@ class Retrieval:
                 (
                     not floored["passed_relevance_floor"]
                     and (
-                        "dense" not in args
-                        or any(t.get("availability") == "ready" for t in trace)
+                        "dense" not in args or any(t.get("availability") == "ready" for t in trace)
                     )
                     if floored is not None
                     else not any(t.get("visible_candidates", 0) for t in trace)

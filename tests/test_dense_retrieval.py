@@ -406,9 +406,7 @@ class DenseCases:
             self.assertEqual([g["reference"] for g in found["guidance"]], [close])
             self.assertEqual(found["guidance"][0]["selection_reason"], "semantic_similarity")
             stage = next(
-                s
-                for s in self.receipt(found)["diagnostics"]["trace"]
-                if s["stage"] == "lexical"
+                s for s in self.receipt(found)["diagnostics"]["trace"] if s["stage"] == "lexical"
             )
             self.assertEqual(stage["relevance_floor"], "unmatched_with_general_words_v1")
             self.assertEqual(stage["floor_similarity_ppm"], retrieval_module.FLOOR_SIMILARITY_PPM)
