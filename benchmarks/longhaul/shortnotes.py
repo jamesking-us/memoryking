@@ -1123,8 +1123,12 @@ def resumed(client: Any) -> dict[str, Any]:
     """The lean `resume` of the seed's task at its default budget: its status, its size, and
     what it left out for the budget, if anything."""
     from memoryking import lean
+    from memoryking.domain.local import LocalError
 
-    result = _ask(client, "resume", {"task": TASK})
+    try:
+        result = _ask(client, "resume", {"task": TASK})
+    except LocalError as exc:  # a store seeded before the task was added has none
+        return {"status": exc.code, "budget": RESUME_BUDGET, "left_out": {}, "text": ""}
     text = lean.present("resume", result)
     left = result.get("omitted_for_budget") or {}
     return {
@@ -1242,6 +1246,9 @@ def render(summary: dict[str, Any]) -> str:
             f"(never-discussed {a['mean_chars_never']})\n" + "\n".join(parts)
         )
     for r in summary.get("resume", []):
+        if "tokens" not in r:
+            out.append(f"resume: {r['status']}")
+            continue
         left = ", ".join(f"{k} {v}" for k, v in r["left_out"].items()) or "nothing"
         out.append(
             f"resume: {r['status']}, {r['tokens']} tokens of {r['budget']}"
