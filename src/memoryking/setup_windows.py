@@ -658,7 +658,8 @@ def remove_empty_folders(dry: bool) -> None:
 
 def run(args: Any) -> int:
     if args.host != "claude-code":
-        raise LocalError("host_unsupported")
+        # Codex, Grok Build and the generic host are set up inside WSL2, not from Windows.
+        raise LocalError("windows_host_unsupported")
     home = Path.home()
     cwd = (args.cwd or Path.cwd()).resolve()
     files = WindowsRecord(args.dry_run)

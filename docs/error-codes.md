@@ -1184,4 +1184,10 @@ cannot drift from what the service says. Codes are grouped by their first word.
 | --- | --- |
 | `waiver_decision_required` | A waived criterion must record who decided and why. |
 
+## windows
+
+| Code | What to do |
+| --- | --- |
+| `windows_host_unsupported` | On Windows, `memoryking setup` covers Claude Code only. Run Codex, Grok Build or another host inside WSL2 and set it up there with `memoryking setup HOST`. |
+
 [Back to the reference](reference.md#troubleshooting)
