@@ -2272,3 +2272,48 @@ No Claude Code session and no provider call was made. The scratch distro, contai
 **For the Linux side:** the example digest in `docs/deployment.md`, with the image digest above.
 
 The scratch container, volumes, environment and profile are removed. The real settings file, the real WSL2 store and the real `memoryking` container and volumes are as they were.
+
+### 2026-12-19 06:06 UTC: Windows checks of `3216592` (0.9.0): all passed; not tagged yet, the date is the owner's call
+
+Commit `321659288299737f99c3c015eca314909d043e0f`, the head of `main`. Before the start: no `v0.9.0` tag, PyPI's latest 0.8.0.
+
+**The date.** The changelog heading says 2026-12-18. On the owner's machine it is still 18 December in the evening; in UTC it is already 19 December. I have asked the owner whether to publish with the date as it stands, and I do not tag before the answer.
+
+**Build in WSL2: both hashes equal the Linux side's.** Fresh clone with `git -c core.autocrlf=false clone`, ordinary user, fresh contributor environment, Python 3.12.14, build 1.6.1, setuptools 84.2.1, wheel 0.48.0, source date epoch 1797604901, not dirty:
+
+- `e20993d9b8d0b2f063d346bf68ebdec2b99eb599dfb8c8fb62636c2a9b26fa28  memoryking-0.9.0-py3-none-any.whl`
+- `e0c00ffaa7a0106cf75c3cd863341b1af5de87b124a04a584150dd0796c414f4  memoryking-0.9.0.tar.gz`
+
+**mypy:** passed, no issues in 164 source files.
+
+The WSL2 wheel was `<wheel>` in every check. Scratch distro and scratch container `mk-check`, scratch Windows profile throughout.
+
+| Check | Result |
+| --- | --- |
+| 1, WSL2 relay | passed: exit 0, 1,909 tests, `OK (skipped=1538)`, last line `the real-relay tests ran against wsl:mk-check`, both `WindowsPerFolderRelayTests` ok, no `store_extras_mismatch` |
+| 2, Docker relay | passed: exit 0, 1,909 tests, `OK (skipped=1539)`, last line `the real-relay tests ran against docker:mk-check`, no `store_extras_mismatch` |
+| 3, documentation examples | passed: 11 documents, 7 executable examples, 23 not applicable on Windows, no `Example failed` |
+| 4, dry run | passed: settings hash unchanged, nothing on the store side |
+| 5, setup | passed: 27 s, `with the tokenizers extra`, one backup, `version 0.9.0 on both sides` |
+| 6, second run and wording | passed: every file `unchanged`, `the same build as` the wheel; without `--wheel`: `a local build (not from the package index), kept as it is` |
+| 7, two repositories | passed: told in `app\sub`; the session in `beta` did not know; a new session in `app` answered "kiwi backoff"; `folders` lists `app` and `beta` as `[created]` |
+| 8, path forms | passed: upper case and `X:\app` (subst) are project `app` and answered from its memory, no new entry; the 289-character folder's hooks work when run by hand (session-start 430 ms, prompt 654 ms), and `claude.exe` itself cannot start in that folder ("The directory name is invalid"), as before; the share got its own project `app-375a09`, the stated limit |
+| 9, folders from Windows | passed: `origin: pointed`, `beta -> app [pointed]`, `removed: True`, second remove `folder_unknown` (exit 2) |
+| 10, time through the relay | passed: session start, known folder 458, 452, 447, 442, 450 ms; new folder 636 ms first, then 453, 442, 441, 455; prompt hook, known folder 506, 603, 507, 504, 503 ms; new folder 679 ms with empty output, then 506, 517 |
+| 11, Docker | passed: volumes `mk-check-data, mk-check-control, mk-check-home` only, 15.9 s the first time, 4.7 s after `docker rm -f mk-check`, the backup kept |
+| 12, refused backup directories | passed: `/backups`, `D:\backups` and `/mnt/d/memoryking` each stop with `backup_dir_unsupported`, exit 2, settings unchanged; scratch container and volumes removed, the real ones still there |
+| 13, a revoked agent | passed: revoked on all six projects it held, no `agent` row left; a session in a new folder got no briefing, `folder_project_unavailable` on stderr, no new folder listed; setup afterwards granted the agent again |
+| 14, older Claude Code and the shells | passed from Windows PowerShell 5.1 and from Git Bash in the string form (a stand-in `claude` 2.1.300 at setup), `hooks replay: pass` |
+| 15, doctor | passed: 18 checks, 0 failed, no backup warning |
+| 16, remove | passed: `hook cursors removed: 14 file(s)`, the store-side line, `Test-Path` False, settings hash as before setup, the registration removed, `store control backups` still listed |
+| 17, a file of yours is kept | passed: `1 other file(s) there kept`, `notes.txt` still there, settings hash as before |
+
+**Codex (step 2.3).** Codex is installed (codex-cli 0.63.0). `memoryking setup codex --backend wsl:mk-check --wheel <wheel>` in the scratch profile stops with `host_unsupported`, exit 2, and so does its dry run: setup with a Windows back end is written for Claude Code only. This is the same code as in 0.8.0, not a new fault, and not one of the 17 checks. `memoryking doctor --host codex` then printed `hooks: none found; run \`memoryking setup codex\` (it keeps an existing MCP entry's store)`, `MCP bridge: not found`, `next step: memoryking setup codex`, exit 1. So on Windows the doctor's next step for Codex names a command that setup refuses there. The real Codex configuration was not touched (same hash before and after).
+
+**Sessions.** Seven real Claude Code sessions (three for check 7, three for check 8, one for check 13), each one short prompt. Four earlier starts failed at sign-in before any model call, because the terminal sign-in on the machine had expired; the owner signed in again. No other model or provider call.
+
+**Claude Code version.** Checks 1 to 6, 10 to 12, 14 and 15 ran with Claude Code 2.1.330. It updated itself to 2.1.352 during the round, so checks 7, 8, 9, 13, 16 and 17 ran with 2.1.352.
+
+**After the checks.** The scratch distro, container, volumes, image, profiles and the build clone are removed. The real WSL2 store (same fingerprint, 106 files), the real `memoryking` container and its three volumes, the real undo folder (4 files) and the real Codex configuration are as they were. One thing differs: the real Claude Code settings file no longer has the hash saved before the checks. It changed five seconds before Claude Code's own update finished, in the terminal session the owner used to sign in; it holds four ordinary settings and no MemoryKing entry. Every check ran in the scratch profile, whose settings file went back to its own hash each time. I count this as a change by Claude Code itself, not by a check, and the owner knows.
+
+Nothing is tagged, uploaded, pushed, signed or released.
