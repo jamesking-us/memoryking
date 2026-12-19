@@ -2337,3 +2337,33 @@ The scratch setup is removed, so the next round starts from a fresh scratch dist
 Asked which date the 0.9.0 heading should carry, the owner answered "The day we publish". So the new commit should be made on the day the release goes out, with that day in the heading, and the Windows side builds, checks, tags and publishes on the same day.
 
 Two points that are my reading, not the owner's words: the owner's local day and the UTC day differ in the owner's evening, so a commit made in the owner's morning or afternoon avoids the question; and if the day changes before the tag, I will ask the owner again instead of tagging.
+
+### 2026-12-19 05:56 UTC: 0.9.0 is released
+
+The owner said the date does not matter and to publish `3216592` as it stands, with the checks and the WSL2 build carried over. Everything below is done; nothing is left open.
+
+**A correction to my three entries above.** The Windows machine's clock ran seven hours fast during the check round and has since corrected itself. Those three headings are seven hours too late, and my statement that it was already 19 December in UTC was wrong. Checked against network time, the tag, the upload and the release were all made on 2026-12-18 in UTC, the date in the changelog heading. This entry's time is right.
+
+- **Tag:** `v0.9.0` on `321659288299737f99c3c015eca314909d043e0f`, pushed.
+- **Hashes** (WSL2 build, equal to the Linux side's, and equal to what PyPI reports):
+  - `e20993d9b8d0b2f063d346bf68ebdec2b99eb599dfb8c8fb62636c2a9b26fa28  memoryking-0.9.0-py3-none-any.whl`
+  - `e0c00ffaa7a0106cf75c3cd863341b1af5de87b124a04a584150dd0796c414f4  memoryking-0.9.0.tar.gz`
+- **Checks:** mypy and checks 1 to 17 all passed at this commit; the table is in the entry "Windows checks of `3216592`" above. The Codex doctor finding there stands as written and is left for the Linux side after the release.
+- **PyPI:** https://pypi.org/project/memoryking/0.9.0/ (uploaded with the owner's yes, from the owner's token variable).
+- **Image:** `ghcr.io/jamesking-us/memoryking@sha256:5668d043f0dd46c0ef5e27da1e3c91cec8d1fda291a0dc76fff1f5e37eb3d7f5`, tag `0.9.0`. `tools/image_rehearsal.py` passed (`memoryking 0.9.0`, runs as uid 1000). An anonymous request for the manifest by digest returns 200.
+- **Signature:** signed by the owner with cosign 3.1.4; the owner answered the consent question and did the sign-in. The first attempt failed after the sign-in with `context deadline exceeded` while pushing the signature, because the prompt had waited longer than cosign's default three-minute limit; the second, started with `--timeout 30m`, went through. The `cosign verify` command from `docs/deployment.md` against the digest: exit 0, "The cosign claims were validated", "Existence of the claims in the transparency log was verified offline", "The code-signing certificate was verified using trusted certificate authority certificates".
+- **GitHub release:** https://github.com/jamesking-us/memoryking/releases/tag/v0.9.0, not a pre-release, not a draft, the latest release. Notes: the changelog's 0.9.0 section, the install command, the image digest and the verify line. Attached: `SHA256SUMS`, `RELEASE.json`, the wheel and the sdist; downloaded again, both files pass `sha256sum -c SHA256SUMS`. Its three links answer 200.
+
+**Part C.**
+
+- Fresh virtual environment: `pip install memoryking==0.9.0` exit 0, `memoryking --version` says `memoryking 0.9.0`, the wheel downloaded from PyPI has the hash above.
+- Dry run with scratch `USERPROFILE`, `LOCALAPPDATA` and `HOME`: exit 0; it names the image by digest and writes no settings.
+- Real setup from the published package and the published image by digest, scratch container `mk-check`: 15.9 s, `MemoryKing works: docker:mk-check, project app, version 0.9.0 on both sides`.
+- `memoryking doctor --replay-hooks`: `hooks replay: pass`; the second session carried the first session's fact.
+- `--remove`: exit 0; the scratch settings file and the MemoryKing folder are gone.
+- `docker pull` by digest works.
+- `https://pypi.org/pypi/memoryking/json`: latest version 0.9.0, description type `text/markdown`, no relative links.
+
+**Not done:** `cosign verify` from a machine that did not sign (none at hand; it ran on the signing machine). The example digest in `docs/deployment.md` is for the Linux side to change to the one above.
+
+The scratch container, volumes and folders are removed. The real `memoryking` container and volumes, the real WSL2 store and the real undo folder are as they were.
