@@ -659,6 +659,53 @@ class CredentialSummaryTests(unittest.TestCase):
         self.assertTrue(say["credential"].startswith("would "), say["credential"])
 
 
+class OtherHostsOnWindowsTests(unittest.TestCase):
+    """Setup with a Windows back end covers Claude Code only. Codex and Grok Build are set
+    up inside WSL2, and doctor names that step on Windows instead of a setup it refuses."""
+
+    def test_setup_refuses_another_host_and_says_where_to_set_it_up(self) -> None:
+        from types import SimpleNamespace
+
+        from memoryking.domain.hints import hint
+
+        for host in ("codex", "grok-build", "generic"):
+            with self.assertRaisesRegex(LocalError, "windows_host_unsupported"):
+                setup_windows.run(SimpleNamespace(host=host))
+        self.assertIn("inside WSL2", hint("windows_host_unsupported"))
+
+    def test_doctor_names_wsl2_for_codex_and_grok_build_on_windows(self) -> None:
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            empty = Path(tmp)
+            out = io.StringIO()
+            with (
+                mock.patch.dict(os.environ, {"CODEX_HOME": str(empty / "codex")}),
+                mock.patch.object(Path, "cwd", return_value=empty),
+                mock.patch.object(Path, "home", return_value=empty),
+                mock.patch.object(hook_check, "on_windows", return_value=True),
+                contextlib.redirect_stdout(out),
+            ):
+                codex = hook_check.codex_doctor(SimpleNamespace(replay_hooks=False))
+                grok = hook_check.grok_doctor(SimpleNamespace(replay_hooks=False))
+            self.assertEqual((1, 1), (codex, grok))
+            text = out.getvalue()
+            self.assertIn(
+                "next step: on Windows, setup covers Claude Code only: run Codex inside WSL2 "
+                "and `memoryking setup codex` there",
+                text,
+            )
+            self.assertIn(
+                "run Grok Build inside WSL2 and `memoryking setup grok-build` there", text
+            )
+            self.assertNotIn("next step: memoryking setup", text)
+        # elsewhere the step is the setup itself
+        with mock.patch.object(hook_check, "on_windows", return_value=False):
+            self.assertEqual(
+                "memoryking setup codex", hook_check.setup_for("codex", "memoryking setup codex")
+            )
+
+
 class DockerVolumeNameTests(unittest.TestCase):
     """A container's volumes follow its name; the default container keeps the names it had."""
 

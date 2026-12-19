@@ -41,6 +41,24 @@ PROMPT_DEADLINE = 1.5
 
 Command = str | list[str]  # a shell string, or the shell-free form's argv
 
+HOST_NAMES = {"codex": "Codex", "grok-build": "Grok Build"}
+
+
+def on_windows() -> bool:
+    return os.name == "nt"
+
+
+def setup_for(host: str, elsewhere: str) -> str:
+    """The setup step doctor names for Codex or Grok Build. On Windows, setup covers Claude
+    Code only (its hooks reach the store through the relay) and refuses other hosts, so the
+    step there is to run the host inside WSL2 and set it up on that side."""
+    if on_windows():
+        return (
+            f"on Windows, setup covers Claude Code only: run {HOST_NAMES[host]} inside WSL2 "
+            f"and `memoryking setup {host}` there"
+        )
+    return elsewhere
+
 
 def commands(settings: Path) -> dict[str, Command]:
     """The MemoryKing hook command for each kind, from a Claude Code settings file: the
@@ -590,7 +608,10 @@ def grok_doctor(args: Any) -> int:
     bridge = grok_bridge(bridge_at) if bridge_at else None
     if args.replay_hooks:
         if hooks_at is None:
-            print("FAIL: no MemoryKing hooks found; run `memoryking setup grok-build` first")
+            print(
+                "FAIL: no MemoryKing hooks found; "
+                + setup_for("grok-build", "run `memoryking setup grok-build` first")
+            )
             return 1
         ok, lines = grok_replay(hooks_at, bridge)
         print("\n".join(lines))
@@ -613,7 +634,7 @@ def grok_doctor(args: Any) -> int:
     print(
         f"hooks: {', '.join(sorted(found))} in {hooks_at}"
         if hooks_at
-        else "hooks: none found; run `memoryking setup grok-build`"
+        else "hooks: none found; " + setup_for("grok-build", "run `memoryking setup grok-build`")
     )
     print(f"MCP bridge: {shlex_join(bridge)} in {bridge_at}" if bridge else "MCP bridge: not found")
     print(
@@ -629,7 +650,7 @@ def grok_doctor(args: Any) -> int:
     for line in grok_inspect():
         print(line)
     if hooks_at is None or bridge is None:
-        print("next step: memoryking setup grok-build")
+        print("next step: " + setup_for("grok-build", "memoryking setup grok-build"))
         return 1
     print("next step: `memoryking doctor --host grok-build --replay-hooks` replays two sessions")
     return 0
@@ -816,7 +837,10 @@ def codex_doctor(args: Any) -> int:
     bridge = grok_bridge(config_file)
     if args.replay_hooks:
         if hooks_at is None:
-            print("FAIL: no MemoryKing hooks found; run `memoryking setup codex` first")
+            print(
+                "FAIL: no MemoryKing hooks found; "
+                + setup_for("codex", "run `memoryking setup codex` first")
+            )
             return 1
         ok, lines = codex_replay(hooks_at)
         print("\n".join(lines))
@@ -826,7 +850,10 @@ def codex_doctor(args: Any) -> int:
     print(
         f"hooks: {', '.join(sorted(found))} in {hooks_at}"
         if hooks_at
-        else "hooks: none found; run `memoryking setup codex` (it keeps an existing MCP entry's store)"
+        else "hooks: none found; "
+        + setup_for(
+            "codex", "run `memoryking setup codex` (it keeps an existing MCP entry's store)"
+        )
     )
     print(
         f"MCP bridge: {shlex_join(bridge)} in {config_file}" if bridge else "MCP bridge: not found"
@@ -835,7 +862,7 @@ def codex_doctor(args: Any) -> int:
     for line in checked:
         print(line)
     if hooks_at is None or bridge is None or any(line.startswith("FAIL") for line in checked):
-        print("next step: memoryking setup codex")
+        print("next step: " + setup_for("codex", "memoryking setup codex"))
         return 1
     print("next step: `memoryking doctor --host codex --replay-hooks` replays two sessions")
     return 0
@@ -866,8 +893,11 @@ def host_findings(home: Path, cwd: Path) -> list[tuple[str, str, str]]:
                 "warn",
                 "codex hooks",
                 f"the memory tools are in {codex_config} but there are no MemoryKing hooks, so "
-                "sessions are neither briefed nor saved by themselves; `memoryking setup codex` "
-                "adds them and keeps the store that entry uses",
+                "sessions are neither briefed nor saved by themselves; "
+                + setup_for(
+                    "codex",
+                    "`memoryking setup codex` adds them and keeps the store that entry uses",
+                ),
             )
         )
     grok_files, grok_configs = grok_places(cwd)
@@ -882,7 +912,7 @@ def host_findings(home: Path, cwd: Path) -> list[tuple[str, str, str]]:
                 "warn",
                 "grok hooks",
                 f"the memory tools are in {grok_configs[0]} but there are no MemoryKing hooks; "
-                "`memoryking setup grok-build` adds them",
+                + setup_for("grok-build", "`memoryking setup grok-build` adds them"),
             )
         )
     return findings
