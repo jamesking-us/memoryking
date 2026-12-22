@@ -28,13 +28,22 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path, PurePosixPath, PureWindowsPath
 from types import SimpleNamespace
 from typing import Any
 from unittest import mock
 
-from memoryking import __version__, folders, hook_cli, relay_client, setup_host, setup_windows
+from memoryking import (
+    __version__,
+    folders,
+    hook_check,
+    hook_cli,
+    relay_client,
+    setup_host,
+    setup_windows,
+)
 from memoryking.adapters import platform_support
 from memoryking.domain.local import LocalError
 
@@ -993,6 +1002,193 @@ class DryRunAndRemovalTests(unittest.TestCase):
         self.assertFalse(settings.exists())
         # the store side keeps the store, its record and its backups
         self.assertIn(r"c:\users\ann\src\app", self.store.projects())
+
+
+@POSIX_STORE
+class ExistingEntryTests(unittest.TestCase):
+    """Claude Code on Windows already has a MemoryKing entry: setup reads it there and the store
+    side goes on with the store it uses. The entries are written as Claude Code writes them."""
+
+    def setUp(self) -> None:
+        temp = tempfile.TemporaryDirectory(prefix="mk-we-", dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        self.store = StoreSide(root)
+        self.addCleanup(self.stop)
+        self.windows = WindowsSide(root, self.store)
+        self.app = make_repo(self.windows.root / "src" / "App")
+        self.data = self.store.home / "mk"
+        self.windows.__enter__()
+        self.addCleanup(self.windows.__exit__, None, None, None)
+        self.file = self.windows.root / ".claude.json"
+        self.settings = self.windows.root / ".claude" / "settings.json"
+
+    def stop(self) -> None:
+        for name in ("default", "work"):
+            self.store.mk("--profile", name, "stop", check=False)
+
+    def old_store(self) -> None:
+        """A store made by hand on the store side: no profile, hooks or backups."""
+        store, control = self.data / "store", self.data / "control"
+        self.store.mk("init", "--store", str(store), "--control", str(control))
+        words = ["-m", "memoryking", "serve", "--store", str(store), "--control", str(control)]
+        serving = subprocess.Popen(
+            self.store.argv(SPEC, None, *words),
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        try:
+            deadline = time.monotonic() + 30
+            while not (store / "service.sock").exists() and time.monotonic() < deadline:
+                time.sleep(0.05)
+            self.store.mk(
+                *("credential", "issue", "agent", "--socket", str(store / "service.sock")),
+                *("--credential", str(control / "owner.credential"), "--project", "demo"),
+                *("--capabilities", "capture,read", "--output", str(control / "agent.credential")),
+            )
+        finally:
+            serving.terminate()
+            serving.wait(30)
+
+    def direct(self) -> dict[str, Any]:
+        """Registered by hand to run in WSL2, from an older guide's command."""
+        words = ["-d", "Ubuntu", "--exec", "/home/ann/venv/bin/python", "-m"]
+        words += ["memoryking.adapters.stdio", "--socket", str(self.data / "store/service.sock")]
+        words += ["--credential", str(self.data / "control/agent.credential")]
+        return {"type": "stdio", "command": "wsl.exe", "args": [*words, "--project", "demo"]}
+
+    @staticmethod
+    def relayed(profile: str, *more: str, spec: str = SPEC) -> dict[str, Any]:
+        words = ["-m", "memoryking", "mcp", "--relay", spec, "--relay-profile", profile]
+        return {"type": "stdio", "command": "C:\\py\\python.exe", "args": [*words, *more]}
+
+    def record(
+        self, user: dict[str, Any] | None = None, projects: dict[str, Any] | None = None
+    ) -> bytes:
+        data: dict[str, Any] = {
+            "projects": {k: {"mcpServers": {"memoryking": v}} for k, v in (projects or {}).items()}
+        }
+        if user is not None:
+            data["mcpServers"] = {"memoryking": user}
+        self.file.write_text(json.dumps(data))
+        return self.file.read_bytes()
+
+    def stores(self) -> list[Path]:
+        found = self.store.home.rglob("store.sqlite")
+        return [p.parent for p in found if "backups" not in p.parts]
+
+    def words(self) -> list[str]:
+        return self.windows.hook_words("session-start")
+
+    def test_a_folders_entry_that_runs_in_wsl_is_adopted_with_one_store(self):
+        self.old_store()
+        original = self.record(None, {"C:/Users/Ann/src/App": self.direct()})
+        _, dry = self.windows.setup(self.app, dry_run=True)
+        self.assertIn("existing installation: found a MemoryKing MCP entry", dry)
+        self.assertIn(str(self.data / "store/service.sock"), dry)
+        self.assertFalse(self.settings.exists())
+        self.assertFalse((self.store.home / ".memoryking").exists())
+
+        code, done = self.windows.setup(self.app)
+        self.assertEqual(0, code)
+        self.assertIn(f"its store {self.data / 'store'}", done)
+        self.assertIn("project demo", done.splitlines()[-1])
+        self.assertIn("--scope user", done)  # the tools in every other folder
+        self.assertEqual([self.data / "store"], self.stores())
+        self.assertEqual(original, self.file.read_bytes())
+        self.assertEqual("default-agent", self.words()[self.words().index("--relay-profile") + 1])
+        self.assertNotIn("--project", self.words())
+        record = json.loads((self.data / "control/folders.json").read_text())["folders"]
+        self.assertEqual("demo", record[self.windows.key(self.app)]["project"])
+        self.assertEqual(0, self.windows.hook("session-start", self.app)[0])
+
+        before = self.settings.read_bytes()
+        _, again = self.windows.setup(self.app)
+        self.assertIn("unchanged", again)
+        self.assertEqual(before, self.settings.read_bytes())
+        self.assertEqual([self.data / "store"], self.stores())
+        with mock.patch.object(Path, "cwd", return_value=self.app):
+            compared = "".join(hook_check.relay_store(SPEC, "default-agent"))
+        self.assertIn("the hooks use one store", compared)
+        _, gone = self.windows.setup(self.app, remove=True)
+        self.assertIn("was not written by this setup", gone)
+        self.assertEqual(original, self.file.read_bytes())
+        self.assertFalse(self.settings.exists())
+
+    def test_a_users_entry_keeps_its_profile_and_project(self):
+        self.store.mk("--profile", "work", "setup", "generic", "--project", "demo")
+        original = self.record(self.relayed("work-agent", "--project", "demo"))
+        code, done = self.windows.setup(self.app)
+        self.assertEqual(0, code)
+        self.assertIn("(profile work)", done)
+        self.assertIn("left as it is; it differs", done)  # its Python is not this one
+        self.assertNotIn("--register to have it done", done)
+        self.assertEqual("work-agent", self.words()[self.words().index("--relay-profile") + 1])
+        self.assertEqual("demo", self.words()[self.words().index("--project") + 1])
+        self.assertEqual([self.store.home / ".memoryking/work/store"], self.stores())
+        self.assertEqual(original, self.file.read_bytes())
+
+    def test_another_folders_entry_says_which_store_is_in_use(self):
+        self.old_store()
+        self.record(None, {"C:/Users/Ann/src/Old": self.direct()})
+        with mock.patch.object(folders, "exists_here", return_value=True):
+            self.windows.setup(self.app)
+        self.assertEqual([self.data / "store"], self.stores())
+        record = json.loads((self.data / "control/folders.json").read_text())["folders"]
+        self.assertEqual(
+            {"c:\\users\\ann\\src\\old": "demo", self.windows.key(self.app): "app"},
+            {k: v["project"] for k, v in record.items()},
+        )
+
+    def refused(self, code: str, **values: Any) -> LocalError:
+        with self.assertRaises(LocalError) as caught:
+            self.windows.setup(self.app, **values)
+        self.assertEqual(code, caught.exception.code)
+        self.assertFalse(self.settings.exists())
+        return caught.exception
+
+    def test_each_refusal_comes_from_the_store_side_with_what_it_found(self):
+        self.record(self.relayed("nobody-agent", "--per-folder"))
+        gone = self.refused("existing_store_missing")
+        self.assertEqual("nobody-agent", gone.detail["profile"])
+        self.assertIn(".claude.json", gone.detail["entry"])
+        self.assertEqual([], self.stores())
+        self.record(self.relayed("x-agent", "--project", "demo", spec="wsl:Debian"))
+        other = self.refused("existing_entry_differs")
+        self.assertEqual("wsl:Debian", other.detail["backend"])
+        self.record(self.relayed("x-agent", "--project", "demo"))
+        self.refused("existing_entry_differs", project="elsewhere")
+        self.old_store()
+        broken = self.direct()
+        broken["args"][-3] = "relative.credential"
+        self.record(broken)
+        self.refused("existing_entry_unresolved")
+
+    def test_the_entry_chooses_the_back_end_when_none_is_named(self):
+        self.record(self.relayed("nobody-agent", "--per-folder"))
+        with mock.patch.object(setup_windows, "choose", return_value=("wsl", "Ubuntu", [])) as seen:
+            self.refused("existing_store_missing")
+        seen.assert_called_once_with(SPEC)
+
+    def test_what_cannot_be_read_is_said_with_the_store_first(self):
+        self.file.write_text("{broken")
+        _, printed = self.windows.setup(self.app, dry_run=True)
+        note = next(line for line in printed.splitlines() if line.startswith("note: "))
+        self.assertIn("could not be read as JSON", note)
+        self.assertIn("~/.memoryking/default/store on wsl:Ubuntu", note)
+
+    def test_doctor_tells_two_stores_apart(self):
+        self.store.mk("--profile", "work", "setup", "generic", "--project", "demo")
+        self.store.mk("setup", "generic", "--project", "demo")
+        self.record(self.relayed("work-agent", "--project", "demo"))
+        with mock.patch.object(Path, "cwd", return_value=self.app):
+            split = "".join(hook_check.relay_store(SPEC, "default-agent"))
+            self.assertIn("FAIL store", split)
+            self.assertIn("memory is split in two", split)
+            self.record(self.relayed("work-agent", "--project", "demo", spec="docker:mk"))
+            self.assertIn("FAIL store", "".join(hook_check.relay_store(SPEC, "default-agent")))
+            self.file.unlink()
+            self.assertIn("no memoryking entry", hook_check.relay_store(SPEC, "default-agent")[0])
 
 
 if __name__ == "__main__":

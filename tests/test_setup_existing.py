@@ -48,8 +48,9 @@ class BridgeOptionsTests(unittest.TestCase):
         self.assertIsNone(bridge_options("npx", ["some-memory-server", "mcp"]))
 
 
-@unittest.skipUnless(LOCAL_STORE_SUPPORTED, "the POSIX setup with its store and daemon")
-class ExistingInstallationTests(unittest.TestCase):
+class OldInstallation(unittest.TestCase):
+    """A home of its own with a store made by hand (also for `test_setup_claude`); no tests."""
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(dir="/tmp", prefix="mk-old-")
         self.home = Path(self.temp.name)
@@ -63,6 +64,7 @@ class ExistingInstallationTests(unittest.TestCase):
         self.env.pop("PYTHONPATH", None)
         self.env.pop("CODEX_HOME", None)
         self.env.pop("GROK_HOME", None)
+        self.env.pop("CLAUDE_CONFIG_DIR", None)
         self.data = self.home / "mk"
         self.store, self.control = self.data / "store", self.data / "control"
         self.socket = self.store / "service.sock"
@@ -89,10 +91,10 @@ class ExistingInstallationTests(unittest.TestCase):
             self.assertEqual(0, done.returncode, done.stdout + done.stderr)
         return done
 
-    def old_installation(self, entry=None, config=None):
-        """A store made by hand with records, its index in the older format, an agent
-        credential with fewer capabilities than the memory tools use now, and the Codex entry
-        an older guide gave. Nothing else: no profile, hooks or backups."""
+    def old_store(self):
+        """A store made by hand with records, its index in the older format, and an agent
+        credential with fewer capabilities than the memory tools use now. Nothing else: no
+        profile, hooks or backups."""
         self.mk("init", "--store", str(self.store), "--control", str(self.control))
         serving = subprocess.Popen(
             [sys.executable, "-m", "memoryking", "serve", "--store", str(self.store),
@@ -120,6 +122,10 @@ class ExistingInstallationTests(unittest.TestCase):
                 db.execute("UPDATE lexical SET text=? WHERE id=?", (text, ident))
             for table in ("lexical_terms", "lexical_projects", "lexical_state"):
                 db.execute(f"DELETE FROM {table}")
+
+    def old_installation(self, entry=None, config=None):
+        """`old_store`, and the Codex entry an older guide gave."""
+        self.old_store()
         config = config or self.codex
         config.parent.mkdir(parents=True)
         args = entry or [
@@ -139,6 +145,9 @@ class ExistingInstallationTests(unittest.TestCase):
             row = db.execute("SELECT state FROM lexical_state").fetchone()
         return row[0] if row else "legacy"
 
+
+@unittest.skipUnless(LOCAL_STORE_SUPPORTED, "the POSIX setup with its store and daemon")
+class ExistingInstallationTests(OldInstallation):
     def test_one_setup_upgrades_it_with_one_store_and_grep_works_without_a_reindex(self):
         original = self.old_installation()
         self.assertEqual("legacy", self.lexical_state())

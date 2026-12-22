@@ -4,6 +4,9 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 ## Unreleased
 
+- `memoryking setup claude-code` now finds a MemoryKing entry Claude Code already has (for every folder, for one folder, or in `.mcp.json`) and keeps its store, credential and project instead of creating a second store, as `setup codex` does since 0.9.0, also on Windows. An entry for one folder keeps its project for that folder while other folders get their own. The entry is never rewritten, setup refuses rather than guess when the store is gone or two entries disagree, and it says so before creating anything when Claude Code's file cannot be read.
+- `memoryking doctor --host claude-code` checks that Claude Code's memory tools and hooks use one store and, with `--replay-hooks`, replays two sessions on macOS and Linux too; the store's own `doctor` warns about memory tools without hooks or on another store, and `doctor` on Windows compares them as well.
+- Setup that refuses an existing entry's credential now reports `existing_credential_unusable`; the underlying reason had taken the code's place.
 - On Windows, `memoryking setup codex` (or `grok-build`) now refuses with `windows_host_unsupported`, whose hint says to run the host inside WSL2 and set it up there, and `memoryking doctor --host codex` (or `--host grok-build`) names that step instead of a setup that Windows refuses.
 - The deployment guide's example image digest is 0.9.0's, and the release steps start `cosign sign` with `--timeout 30m`, since a sign-in that waits longer than cosign's three-minute limit fails.
 

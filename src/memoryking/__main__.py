@@ -1438,6 +1438,9 @@ def main() -> int:
     )
     # The store side of a per-folder Windows setup: the folder it ran in, as an encoded key.
     setup.add_argument("--windows-folder", help=argparse.SUPPRESS)
+    # And the MemoryKing entries Claude Code has on the Windows side (`setup_claude.encode`).
+    setup.add_argument("--windows-entries", help=argparse.SUPPRESS)
+    setup.add_argument("--default-data-dir", action="store_true", help=argparse.SUPPRESS)
     setup.add_argument(
         "--user-environment",
         action="store_true",
@@ -1485,8 +1488,9 @@ def main() -> int:
     )
     doc.add_argument(
         "--host",
-        choices=("codex", "grok-build"),
-        help="codex: check Codex's hooks and MCP entry, and that both use the same store; "
+        choices=("claude-code", "codex", "grok-build"),
+        help="claude-code or codex: check the host's hooks and MCP entry, and that both use the "
+        "same store; "
         "grok-build: check Grok Build's hooks, MCP entry and rule (and what `grok inspect` "
         "reports) instead of the store",
     )
