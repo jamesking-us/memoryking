@@ -6,8 +6,8 @@ lean tools need, registers the lean MCP bridge where the host's configuration is
 this repository documents, and installs the session hooks under the same principal. For a
 host whose format is not documented here the exact command is printed instead of written.
 
-When the host's file already has a MemoryKing bridge entry (an earlier setup's, or one written by
-hand), setup goes on with the store, profile, credential and project it uses and adds only what is
+When the host already has a MemoryKing bridge entry (an earlier setup's, or one written by hand;
+for Claude Code, in any of its scopes: `setup_claude`), setup goes on with the store, profile, credential and project it uses and adds only what is
 missing, or refuses and says why (`setup_existing`): it never creates a second store beside it.
 
 Every file this command edits is remembered (its original bytes and what was written), so
@@ -30,7 +30,15 @@ import time
 from pathlib import Path
 from typing import Any
 
-from memoryking import daemon, folders, host_hooks, profiles, session_bindings, setup_existing
+from memoryking import (
+    daemon,
+    folders,
+    host_hooks,
+    profiles,
+    session_bindings,
+    setup_claude,
+    setup_existing,
+)
 from memoryking.adapters.local_files import atomic, private_dir
 from memoryking.adapters.local_ipc import request
 from memoryking.adapters.local_store import LocalStore
@@ -490,21 +498,37 @@ def ensure_credential(
 
 
 def ensure_folder(
-    profile: dict[str, Any], args: Any, path: Path, folder: Path | str, say: dict[str, str]
+    profile: dict[str, Any],
+    args: Any,
+    path: Path,
+    folder: Path | str,
+    say: dict[str, str],
+    points: list[tuple[str, str]] | None = None,
 ) -> str:
     """Per-folder setup: record when the agent's access ends, then connect this folder first
     (the owner's grant of the agent on its project, as for every later folder). Returns the
-    folder's project."""
+    folder's project. `points` are folders whose own MCP entry names a project: each keeps that
+    one, so its tools and its hooks use the same, unless the record already has another."""
     expires = int(time.time() * 1000) + duration_ms(args.expires) if args.expires else None
     record = folders.Folders(Path(profile["control"]), Path(profile["socket"]), args.principal)
     record.configure(expires)
+    kept = ""
+    for one, named in points or []:
+        had = record.lookup(one)
+        if had is None:
+            record.project_for(one, project=named, revive=True)
+        if had in (None, named):
+            kept += f". {one} keeps project {named}, which its own MCP entry names"
+        else:
+            kept += (
+                f". {one} is recorded as project {had}, but its own MCP entry names {named}: "
+                f"`memoryking folders point {one} {named}` makes its hooks use that one too"
+            )
     project = record.project_for(folder, revive=True)
     written = bool(record.token) and not has_same_token(path, record.token)
     if written:
         atomic(path, record.token.encode())
-    ending = (
-        f"; it is granted on a project when a folder is first opened. {folder} is project {project}"
-    )
+    ending = f"; it is granted on a project when a folder is first opened. {folder} is project {project}{kept}"
     if written:
         say["credential"] = (
             f"issued {path.name} ({', '.join(NEEDED)}; "
@@ -569,15 +593,25 @@ def run(args: Any) -> int:
         return remove(args, files, home, cwd)
     say: dict[str, str] = {}
     store_only = getattr(args, "store_only", False)
-    existing = None if store_only else existing_installation(args, home, cwd, config)
+    existing, unread = existing_installation(args, home, cwd, config, store_only)
+    if unread:
+        # Said before anything is made: a store beside one that is in use would split memory.
+        at = existing.store if existing is not None else planned_store(args, home, name, config)
+        say["existing"] = unread_line(unread, str(at), args.dry_run)
+        if not store_only:
+            print(f"note: {say['existing']}", flush=True)
     if existing is not None:
         name, agent_profile = existing.name, existing.agent_profile
         args.project = existing.project
-        if not existing.managed or name != (args.profile or "default"):
+        if existing.registers or not existing.managed or name != (args.profile or "default"):
             # (setup's own block on the profile asked for is simply the earlier setup)
-            say["existing"] = existing.line(args.dry_run)
+            say["existing"] = existing.line(args.dry_run) + (
+                f" ({say['existing']})" if unread else ""
+            )
     if store_only:
-        refuse_foreign_filesystem(args.data_dir or home / ".memoryking" / name)
+        refuse_foreign_filesystem(
+            existing.store if existing is not None else args.data_dir or home / ".memoryking" / name
+        )
         if args.backup_dir is not None and not getattr(args, "no_backups", False):
             # A Windows user's natural choice, /mnt/d/..., keeps no owner-only modes: the
             # daemon would refuse it at its first backup; say so now instead.
@@ -593,7 +627,8 @@ def run(args: Any) -> int:
     credential = (
         existing.credential if existing is not None else control / f"{args.principal}.credential"
     )
-    if not args.dry_run and agent_profile != name:
+
+    def save_agent_profile() -> None:
         known = profiles.load(config)
         # Settings of the agent profile setup does not manage (an adopted one's) are kept.
         wanted = {k: v for k, v in known.get(agent_profile, {}).items() if k not in BACKUP_FIELDS}
@@ -614,6 +649,9 @@ def run(args: Any) -> int:
         wanted.update({f: profile[f] for f in BACKUP_FIELDS if f in profile})
         if known.get(agent_profile) != wanted:
             profiles.save(agent_profile, wanted, config)
+
+    if not args.dry_run and agent_profile != name:
+        save_agent_profile()
     store_line = say["store"]
     if args.dry_run:
         say["store"] = store_line + ("; would start the daemon" if created else "")
@@ -650,6 +688,15 @@ def run(args: Any) -> int:
         )
     per_folder = args.project is None
     project = args.project
+    if existing is not None and (existing.registers or per_folder) and not args.dry_run:
+        # A grant is made to a principal, and the record of folders finds the credential by the
+        # principal's name: the adopted entry's agent, whatever `--principal` says.
+        args.principal = agent_principal(profile, existing, args.principal)
+        by_name = control / f"{args.principal}.credential"
+        if existing.registers and by_name != credential:
+            credential = by_name
+            if agent_profile != name:
+                save_agent_profile()
     if per_folder:
         folder: Path | str
         if store_only:
@@ -664,9 +711,12 @@ def run(args: Any) -> int:
                 f"would issue {credential.name}: {', '.join(NEEDED)}, granted on a project of "
                 f"its own for each folder when it is first opened; {folder} first"
             )
+            for one, named in existing.points if existing is not None else []:
+                say["credential"] += f"; {one} would keep project {named}"
         else:
-            project = ensure_folder(profile, args, credential, folder, say)
-    elif existing is not None and not existing.managed:
+            points = existing.points if existing is not None else []
+            project = ensure_folder(profile, args, credential, folder, say, points)
+    elif existing is not None and not existing.managed and not existing.registers:
         adopt_credential(profile, args, credential, args.dry_run, say)
     else:
         ensure_credential(profile, args, credential, args.dry_run, say)
@@ -677,18 +727,31 @@ def run(args: Any) -> int:
         reply = {"agent_profile": agent_profile, "store": profile["store"], "say": say}
         if per_folder:
             reply["project"] = project
+        if existing is not None:
+            reply["profile"] = name
+            reply["existing"] = {
+                "place": existing.place,
+                "managed": existing.managed,
+                "registers": existing.registers,
+                "project": existing.project,
+            }
         print(json.dumps(reply))
         return 0
+    printed: list[str]
     command = bridge_command(
         agent_profile, args.project, args.binding, getattr(args, "scope", "user") == "project"
     )
-    if existing is not None and not existing.managed:
+    if args.host == "claude-code" and existing is not None and not existing.registers:
+        say["mcp"], printed = claude_kept(
+            args, existing.place, existing.managed, home, cwd, command
+        )
+    elif existing is not None and not existing.managed and not existing.registers:
         # The entry was written by hand or by an older version: it is left exactly as it is.
         say["mcp"] = (
             f"existing entry kept, not written: [mcp_servers.memoryking] in {existing.path} "
             "already uses this store and credential, and the hooks use the same"
         )
-        printed: list[str] = []
+        printed = []
     else:
         say["mcp"], printed = register(args, files, home, command, cwd)
     if args.host == "grok-build":
@@ -724,19 +787,102 @@ def run(args: Any) -> int:
 
 
 def existing_installation(
-    args: Any, home: Path, cwd: Path, config: Path
-) -> setup_existing.Existing | None:
+    args: Any, home: Path, cwd: Path, config: Path, store_only: bool = False
+) -> tuple[setup_existing.Existing | None, list[str]]:
     """The store, profile, credential and project an existing MemoryKing MCP entry of this
-    host uses (`setup_existing.find`); None for a host whose entry setup does not read."""
+    host uses (`setup_existing.find`, `setup_claude.adopt`), None when there is none or the host's
+    entry is not one setup reads; and what could not be read, in words."""
+    explicit = args.profile is not None
+    if store_only:
+        # The store side of a Windows setup: the entries were read there.
+        encoded = getattr(args, "windows_entries", None)
+        if not encoded:
+            return None, []
+        found, args.scope = setup_claude.decode(encoded)
+        return (
+            setup_claude.adopt(args, found, config, home, explicit_profile=explicit),
+            found.unread,
+        )
+    if args.host == "claude-code":
+        found = setup_claude.read(home, cwd)
+        return (
+            setup_claude.adopt(args, found, config, home, explicit_profile=explicit),
+            found.unread,
+        )
     if args.host == "codex":
         path, begin = host_hooks.codex_dir(home) / "config.toml", CODEX_BEGIN
     elif args.host == "grok-build":
         path, begin = grok_config(args, home, cwd), GROK_BEGIN
     else:
-        return None
+        return None, []
     if not path.exists():
-        return None
-    return setup_existing.find(args, path, begin, config, explicit_profile=args.profile is not None)
+        return None, []
+    return setup_existing.find(args, path, begin, config, explicit_profile=explicit), []
+
+
+def planned_store(args: Any, home: Path, name: str, config: Path) -> Path:
+    """The store a setup with no entry to follow uses: the profile's, or the one it creates."""
+    known = profiles.load(config)
+    if name in known:
+        return Path(known[name]["store"])
+    return Path((args.data_dir or home / ".memoryking" / name).resolve()) / "store"
+
+
+def unread_line(unread: list[str], store: str, dry: bool) -> str:
+    return (
+        f"not all of Claude Code's MCP entries could be followed: {'; '.join(unread)}. If the "
+        f"memory tools registered there use another store than {store}, which this setup "
+        f"{'would use' if dry else 'uses'} (and creates when it is not there), memory is split in "
+        "two: `memoryking setup claude-code --remove` takes the hooks out again, and `memoryking "
+        "doctor --host claude-code` compares the stores"
+    )
+
+
+def agent_principal(profile: dict[str, Any], existing: setup_existing.Existing, wanted: str) -> str:
+    """Whose credential the adopted one is. The entry's project tells, through the daemon; an
+    entry with a project per folder names its credential after the principal."""
+    path = existing.credential
+    if not path.is_file():  # an agent of setup's own, not issued yet
+        return wanted
+    if existing.entry_project is None:
+        return path.stem
+    try:
+        token = path.read_text(encoding="utf-8").strip()
+        context = request(
+            Path(profile["socket"]), token, "context", {"project": existing.entry_project}
+        )
+    except LocalError as exc:
+        raise LocalError(
+            "existing_credential_unusable",
+            detail={
+                "credential": str(path),
+                "project": existing.entry_project,
+                "reason": exc.code,
+            },
+        ) from None
+    return str(context["principal"])
+
+
+def claude_kept(
+    args: Any, place: str, managed: bool, home: Path, cwd: Path, command: list[str]
+) -> tuple[str, list[str]]:
+    """What the summary says of a Claude Code entry that stays as it is, which every one does:
+    `claude mcp add-json` refuses a name it has, and setup never edits Claude Code's files."""
+    if not managed:
+        return (
+            f"existing entry kept, not written: `memoryking` in {place} already uses this store "
+            "and credential, and the hooks use the same"
+        ), []
+    windows = os.name == "nt" or folders.WINDOWS
+    found = setup_claude.read(home, cwd, windows)
+    if any(e and e.place == place and e.command == command for e in (*found.here, found.user)):
+        return f"already registered in {place}, unchanged", []
+    scope = place.rsplit(" (", 1)[1].split(" ")[0]
+    return (
+        f"already registered in {place}, left as it is; it differs from the command this setup "
+        f"would register (another Python or other options). To replace it, run `claude mcp remove "
+        f"memoryking -s {scope}` and then the command below"
+    ), [shlex.join(claude_add(args, command))]
 
 
 def adopt_credential(
@@ -759,7 +905,7 @@ def adopt_credential(
     except LocalError as exc:
         raise LocalError(
             "existing_credential_unusable",
-            detail={"credential": str(path), "project": args.project, "error": exc.code},
+            detail={"credential": str(path), "project": args.project, "reason": exc.code},
         ) from None
     missing = sorted(set(NEEDED) - set(context.get("capabilities", [])))
     if not missing:
@@ -929,6 +1075,24 @@ def register(
     ]
 
 
+def claude_leftovers(args: Any, home: Path, cwd: Path) -> list[str]:
+    """What `--remove` says of the MCP entry: how to unregister setup's, and that one written
+    another way was never setup's and stays."""
+    advice = f"run `claude mcp remove memoryking -s {claude_scope(args)}` to unregister the bridge"
+    try:
+        found = setup_claude.read(home, cwd, folders.WINDOWS)
+    except LocalError:
+        return ["the MCP entry in Claude Code was not written by setup and is kept"]
+    entries = [e for e in (*found.here, found.user) if e is not None]
+    kept = [
+        f"MCP entry kept: {e.place} was not written by this setup" for e in entries if not e.ours
+    ]
+    wanted = claude_scope(args)
+    if any(e.scope == wanted and not e.ours for e in entries):
+        return kept
+    return [*kept, advice]
+
+
 def remove(args: Any, files: Files, home: Path, cwd: Path) -> int:
     done: list[str] = []
 
@@ -964,9 +1128,7 @@ def remove(args: Any, files: Files, home: Path, cwd: Path) -> int:
         undo(grok_rule_path(args, home, cwd), lambda text: None, "rule")
         undo(grok_config(args, home, cwd), grok_without, "MCP bridge")
     if args.host == "claude-code":
-        done.append(
-            f"run `claude mcp remove memoryking -s {claude_scope(args)}` to unregister the bridge"
-        )
+        done += claude_leftovers(args, home, cwd)
     files.save_removal()
     prefix = "[dry run] " if args.dry_run else ""
     print("\n".join(prefix + line for line in done))

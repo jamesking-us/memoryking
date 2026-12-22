@@ -13,6 +13,9 @@ Windows runs the agent-side tools but not the store. One run:
    and names its profile; without `--project` it also records the folder setup ran in
    (resolved here, `folders.session_key`) and makes and grants its project there, with the
    owner credential of that side, as `folders` does for every later folder;
+   A MemoryKing entry Claude Code already has here (`setup_claude`) goes with it: it chooses the
+   back end when `--backend` does not, and the store side goes on with the store, profile,
+   credential and project it uses, or refuses, instead of making a second store;
 4. writes Claude Code's hooks and MCP bridge here, reaching the store through
    `memoryking relay --profile AGENT_PROFILE`: no store-side path, credential or secret is
    written on this side, and the hook strings read the same in Git Bash and PowerShell;
@@ -46,6 +49,7 @@ from memoryking import (
     host_hooks,
     relay_client,
     semantic,
+    setup_claude,
     setup_host,
 )
 from memoryking.adapters import platform_support
@@ -375,12 +379,19 @@ def backups_line(kind: str, name: str, args: Any, said: str | None) -> str:
 
 
 def store(
-    kind: str, name: str, args: Any, say: dict[str, str], key: str | None = None
-) -> tuple[str, str | None]:
-    """Run the ordinary setup on the store side in --store-only mode; the agent profile.
+    kind: str,
+    name: str,
+    args: Any,
+    say: dict[str, str],
+    key: str | None = None,
+    found: setup_claude.Found | None = None,
+) -> dict[str, Any]:
+    """Run the ordinary setup on the store side in --store-only mode; its reply, with at least
+    the agent profile and the project.
 
     `key`, for a setup without `--project`, is the Windows key of the folder setup ran in:
-    the store side records it and makes and grants its project, as setup does on POSIX."""
+    the store side records it and makes and grants its project, as setup does on POSIX. `found`
+    is what Claude Code has registered here; the store side adopts what it uses, or refuses."""
     command = ["-m", "memoryking"]
     if args.profile:
         command += ["--profile", args.profile]
@@ -391,7 +402,7 @@ def store(
         command += ["--windows-folder", folders.encode_key(key)]
     command += ["--store-only", "--principal", args.principal]
     if kind == "docker":
-        command += ["--data-dir", CONTAINER_DATA]
+        command += ["--data-dir", CONTAINER_DATA, "--default-data-dir"]
     elif args.data_dir is not None:
         command += ["--data-dir", Path(args.data_dir).as_posix()]
     if args.expires:
@@ -403,7 +414,18 @@ def store(
     backup_dir = store_backup_dir(kind, args, name)
     if backup_dir is not None:
         command += ["--backup-dir", backup_dir]
+    choice = None
+    if found is not None and (choice := setup_claude.choose(found, args.scope, args.project)):
+        command += ["--windows-entries", setup_claude.encode(found, args.scope)]
     if args.dry_run:
+        if choice is not None:
+            words = choice.entry.args
+            uses = " ".join(w for w in words if w != "--per-folder") or "its own store"
+            say["existing"] = (
+                f"found a MemoryKing MCP entry in {choice.entry.place}: setup would use the store "
+                f"it names on {kind}:{name} ({uses}) and create none; the store side checks it "
+                "first and refuses if it is not there or belongs to another profile"
+            )
         say["store"] = (
             f"would create or reuse the store on the store side ({kind}:{name}), start its "
             "daemon and issue the agent credential"
@@ -424,7 +446,20 @@ def store(
             else "the store side would download, verify and enable the local model if it has "
             "none. " + semantic.consent()
         )
-        return (args.profile or "default") + "-agent", args.project
+        agent = (args.profile or "default") + "-agent"
+        reply: dict[str, Any] = {"agent_profile": agent, "project": args.project}
+        if choice is not None:
+            named = choice.entry.options.store_profile
+            reply.update(
+                agent_profile=named if named and named.endswith("-agent") else agent,
+                existing={
+                    "place": choice.entry.place,
+                    "managed": choice.entry.ours,
+                    "registers": choice.registers,
+                    "project": choice.project,
+                },
+            )
+        return reply
     if not args.no_semantic:
         # The store side prints this too, but its output is captured here: say it first.
         print(
@@ -434,8 +469,12 @@ def store(
         )
     result = last_json(quiet(on_store_side(kind, name, *command), timeout=1800))
     if "error" in result:
-        raise LocalError(str(result["error"]), detail={"backend": f"{kind}:{name}"})
+        told = {k: v for k, v in result.items() if k not in ("error", "hint", "retry")}
+        raise LocalError(str(result["error"]), detail={"backend": f"{kind}:{name}", **told})
     said = result.get("say", {})
+    if "existing" in said:
+        unread = f" ({say['existing']})" if "existing" in say else ""
+        say["existing"] = f"{said['existing']} (on the store side, {kind}:{name}){unread}"
     say["store"] = f"{said.get('store', 'ready')} ({kind}:{name})"
     say["credential"] = said.get("credential", "issued on the store side")
     say["semantic"] = said.get(
@@ -446,8 +485,7 @@ def store(
         "`memoryking semantic enable` retries", "running this same setup command again retries"
     )
     say["backups"] = backups_line(kind, name, args, str(said.get("backups", "not reported")))
-    project = result.get("project", args.project)
-    return str(result["agent_profile"]), None if project is None else str(project)
+    return {**result, "project": result.get("project", args.project)}
 
 
 # The first Claude Code seen on Windows to run a hook's `command` with its `args` and no
@@ -690,17 +728,37 @@ def run(args: Any) -> int:
             + "."
         )
         return code
-    kind, name, seen = choose(args.backend)
+    # What Claude Code has registered here, read before anything is chosen or installed.
+    found = setup_claude.read(home, cwd, windows=True)
+    followed = setup_claude.backend(found, args.scope, args.project)
+    kind, name, seen = choose(args.backend or (followed[1] if followed else None))
     spec = f"{kind}:{name}"
+    if followed and not setup_claude.same_backend(followed[1], spec):
+        raise LocalError(
+            "existing_entry_differs",
+            detail={"entry": followed[0], "backend": followed[1], "asked": spec},
+        )
+    found = setup_claude.for_backend(found, spec)
     # Without --project each folder is its own project: this one's key, resolved here.
     key = folders.session_key(cwd) if args.project is None else None
     if key is not None and not folders.is_windows_key(key):
         raise LocalError("per_folder_unsupported")
     store_backup_dir(kind, args, name)  # a backup directory the store side cannot use stops here
     say: dict[str, str] = {"semantic": "not changed on the store side"}
+    if found.unread:
+        base = CONTAINER_DATA if kind == "docker" else f"~/.memoryking/{args.profile or 'default'}"
+        base = Path(args.data_dir).as_posix() if args.data_dir and kind == "wsl" else base
+        say["existing"] = setup_host.unread_line(
+            found.unread, f"{base}/store on {spec}", args.dry_run
+        )
+        print(f"note: {say['existing']}", flush=True)
     print("found: " + ("; ".join(seen) if seen else "nothing") + f"; using {spec}")
     install(kind, name, args, say)
-    agent, project = store(kind, name, args, say, key)
+    reply = store(kind, name, args, say, key, found)
+    agent, project = str(reply["agent_profile"]), reply["project"]
+    existing = reply.get("existing")
+    if existing is not None:
+        args.project = existing["project"]  # None: a project per folder
     python = platform_support.shell_program_path(sys.executable)
     relay = ["--relay", spec, "--relay-profile", agent]
     command = [sys.executable, "-m", "memoryking", "mcp", *relay]
@@ -708,13 +766,23 @@ def run(args: Any) -> int:
     command += ["--profile", "lean"]
     for pair in args.binding:
         command += ["--binding", pair]
-    say["mcp"], printed = setup_host.register(args, files, home, command, cwd)
+    if existing is not None and not existing["registers"]:
+        say["mcp"], printed = setup_host.claude_kept(
+            args, existing["place"], existing["managed"], home, cwd, command
+        )
+    else:
+        say["mcp"], printed = setup_host.register(args, files, home, command, cwd)
     if printed:
         # Windows PowerShell 5.1 drops the inner quotes of a JSON argument; print the command
         # as Command Prompt reads it (also what `--register` runs, with no shell at all).
         add = setup_host.claude_add(args, command)
         printed = [
-            "In Command Prompt (or run setup again with --register to have it done):",
+            "In Command Prompt"
+            + (
+                " (or run setup again with --register to have it done):"
+                if existing is None or existing["registers"]
+                else ":"
+            ),
             subprocess.list2cmdline(add),
         ]
     if args.no_hooks:
@@ -755,7 +823,7 @@ def run(args: Any) -> int:
         text = json.dumps(result["config"], indent=2) + "\n"
         say["hooks"] = f"{files.write(path, text)} {path}; {form}"
         say["hooks"] += setup_host.turn_note(args)
-    owner = args.profile or "default"
+    owner = str(reply.get("profile") or args.profile or "default")
     typed = f"MEMORYKING_RELAY={spec} and MEMORYKING_RELAY_PROFILE={owner}"
     if getattr(args, "user_environment", False):
         changed = files.set_environment(dict(zip(ENVIRONMENT, (spec, owner), strict=True)))
