@@ -118,8 +118,8 @@ LONG_PLACES = 32
 LONG_INDEX_CHARS = 9000  # index text of about six passages (words and stems)
 # Share of a record's score that is how much of the question its best single sentence holds; the
 # rest is its word score over the whole text (or its best passage). The sentence counts twice
-# the bag of words: the best of half, two thirds and three quarters on the long-history checks
-# (development seeds; see docs/design.md).
+# the bag of words: on the development seeds of the long-history checks two thirds and three
+# quarters did about equally well and half a little worse (see docs/design.md).
 SENTENCE_SHARE_PPM = 666_667
 SELECT_ROWS = 16384  # matches read for candidate selection in all, the rarest words first
 # The relevance floor of a briefing that names no floor of its own: a word that at least this
@@ -146,8 +146,8 @@ HEAD_WINDOW = 64  # ranked items compared for near-identical statements
 SIMILAR_AT = 0.6  # word overlap (Jaccard) from which two items count as the same statement
 SIMILAR_CAP = 2  # near-identical statements that keep their rank before the rest follow
 # Best matches that keep their rank whatever they repeat, in a text briefing that names neither
-# count nor floor: a note that changes a value says nearly what the note it changes says. The best of 0, 4, 8 and 12
-# on the long-history checks.
+# count nor floor: a note that changes a value says nearly what the note it changes says. On the
+# development seeds of the long-history checks 8 and 12 did about equally well, 0 and 4 worse.
 LEAD_KEPT = 8
 SPREAD_BAND = 0.7  # share of the best remaining score from which items count as near-equal
 SPREAD_SHARE = 0.5  # share of an item's own words that is new from which it adds all it can

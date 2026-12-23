@@ -279,7 +279,6 @@ class LexicalCases:
         question's words here, would have made its general words look particular."""
         for number in range(12):
             self.capture(f"g{number}", f"We decided the policy for the workers (item{number}).")
-        reader = self.store.grant(self.owner, "reader", "q", ["read"])
         for number in range(80):
             self.capture(f"h{number}", f"Hidden hiring plan {number}.", readers=["someone_else"])
         question = "Did we decide on a Kubernetes policy for the workers?"
@@ -287,7 +286,7 @@ class LexicalCases:
             patch.object(retrieval_module, "GENERAL_MIN_RECORDS", 12),
             patch.object(retrieval_module, "TERM_ROWS", 5),  # counted, not only read
         ):
-            packet = self.brief(question, reader)
+            packet = self.brief(question)
         self.assertEqual("no_relevant_memory", packet["status"])
         self.assertEqual(["kubernetes"], packet["coverage"]["unrecorded_words"])
 
