@@ -950,6 +950,36 @@ class PassageCases(LexicalCases):
         self.assertTrue(set(different) <= set(refs), refs)
         self.assertLessEqual(len(set(crowd) & set(refs)), 3)
 
+    def test_the_best_matches_of_a_text_briefing_keep_their_rank_whatever_they_repeat(self):
+        """A note that changes a value says nearly what the note it changes says; moved behind
+        everything else as a repeat, the current value fell off the page."""
+        for n, word in enumerate(["caret", "pipe", "tilde", "tab", "comma"]):
+            self.capture(
+                f"c{n}", f"The orders export, column delimiter: {word} (settled in the team call)."
+            )
+        current = self.capture(
+            "now", "The orders export, column delimiter: hash (settled in the team call)."
+        )
+        for n in range(20):
+            self.capture(f"d{n}", f"The orders export of item{n}x went to partner{n}y fine.")
+
+        def rank(**extra):
+            packet = self.brief("orders export column delimiter hash", **extra)
+            chosen = [i["reference"] for i in self.receipt(packet)["selected"]]
+            return [i for i, reference in enumerate(chosen) if reference in crowd]
+
+        crowd = {
+            row[0]
+            for row in self.store.db.execute(
+                "SELECT id FROM observations WHERE source_event LIKE 'c%' OR id=?", (current,)
+            ).fetchall()
+        }
+        self.assertEqual([0, 1, 2, 3, 4, 5], rank(format="text"))
+        # a list of a named count is spread as before
+        self.assertNotEqual([0, 1, 2, 3, 4, 5], rank(top_k=20))
+        with mock.patch.object(retrieval, "LEAD_KEPT", 0):
+            self.assertNotEqual([0, 1, 2, 3, 4, 5], rank(format="text"))
+
     def test_a_short_list_with_no_crowd_keeps_the_order_of_the_scores(self):
         self.capture("a", "Orders export: the column delimiter is a pipe, settled in the call.")
         self.capture("b", "The orders export column delimiter was discussed in the weekly sync.")
@@ -977,9 +1007,9 @@ class PassageCases(LexicalCases):
         seen = []
         spread = Retrieval._spread
 
-        def spy(entries, need, count, structured=False):
+        def spy(entries, need, count, structured=False, lead=0):
             seen.append(structured)
-            return spread(entries, need, count, structured)
+            return spread(entries, need, count, structured, lead)
 
         with mock.patch.object(Retrieval, "_spread", staticmethod(spy)):
             structured = self.brief("orders export settled", top_k=8)

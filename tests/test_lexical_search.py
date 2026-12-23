@@ -220,7 +220,7 @@ class LexicalCases:
 
     def test_a_question_about_something_never_recorded_finds_no_relevant_memory(self):
         """A question whose words the store holds are all general (at least a fifth of the
-        project's records hold each, and more records than a briefing takes as candidates)
+        records the reader may see hold each, and more records than a briefing takes as candidates)
         and whose other words no record holds is about something never recorded: records
         that share only its general words do not pass the relevance floor, and the briefing
         says nothing relevant was found. This project is small, so the test lowers the
@@ -230,7 +230,7 @@ class LexicalCases:
         # In a project of 42 records a word missing from all of them says little: no floor.
         self.assertEqual(
             "partial",
-            self.brief("Did we decide on a Kubernetes autoscaling policy for the workers?")[
+            self.brief("What Kubernetes autoscaling policy did we decide for the workers?")[
                 "status"
             ],
         )
@@ -272,6 +272,76 @@ class LexicalCases:
         # a caller that names its own floor (the prompt hook) is not given this one
         named = self.brief("Kubernetes policy for the workers", min_score_ppm=1, top_k=8)
         self.assertEqual(8, len(named["guidance"]))
+
+    def test_the_floor_counts_only_records_the_reader_may_see(self):
+        """Whether a word is general is counted over the reader's own records, not over the
+        project's statistics: records hidden from the reader, which hold none of the
+        question's words here, would have made its general words look particular."""
+        for number in range(12):
+            self.capture(f"g{number}", f"We decided the policy for the workers (item{number}).")
+        reader = self.store.grant(self.owner, "reader", "q", ["read"])
+        for number in range(80):
+            self.capture(f"h{number}", f"Hidden hiring plan {number}.", readers=["someone_else"])
+        question = "Did we decide on a Kubernetes policy for the workers?"
+        with (
+            patch.object(retrieval_module, "GENERAL_MIN_RECORDS", 12),
+            patch.object(retrieval_module, "TERM_ROWS", 5),  # counted, not only read
+        ):
+            packet = self.brief(question, reader)
+        self.assertEqual("no_relevant_memory", packet["status"])
+        self.assertEqual(["kubernetes"], packet["coverage"]["unrecorded_words"])
+
+    def test_a_missing_word_that_only_shapes_the_question_sets_no_floor(self):
+        for number in range(12):
+            self.capture(f"g{number}", f"We decided the policy for the workers (item{number}).")
+        with patch.object(retrieval_module, "GENERAL_MIN_RECORDS", 12):
+            packet = self.brief("How many policies have we decided for the workers so far?")
+            self.assertEqual("partial", packet["status"])
+            self.assertNotIn("relevance_floor", self.lexical_trace(packet))
+            # beside a missing word that does name something it is not named either
+            packet = self.brief("How many Kubernetes policies have we decided so far?")
+        self.assertEqual("no_relevant_memory", packet["status"])
+        self.assertEqual(["kubernetes"], packet["coverage"]["unrecorded_words"])
+
+    def test_a_note_about_the_question_outranks_one_that_scatters_its_words(self):
+        """The words of the question in one sentence say more than the same words in unrelated
+        sentences, which score alike as a bag of words (here the scattered note is newer, and
+        wins a tie)."""
+        about = self.capture(
+            "about", "The invoice export runs at night. Lunch was late. Tests are green."
+        )
+        self.capture(
+            "scattered", "The invoice is late. Export tests are green. Lunch runs at night."
+        )
+        for number in range(6):
+            self.capture(f"n{number}", f"Unrelated note {number} about the release schedule.")
+        packet = self.brief("invoice export night")
+        self.assertEqual(about, self.refs(packet)[0])
+        scores = [g["lexical_score_ppm"] for g in packet["guidance"]]
+        self.assertGreater(scores[0], scores[1])
+        # a briefing that names its own floor keeps the word score that floor was set on
+        named = self.brief("invoice export night", min_score_ppm=1)
+        scores = [g["lexical_score_ppm"] for g in named["guidance"]]
+        self.assertEqual(scores[0], scores[1])
+
+    def test_a_fact_deep_inside_a_long_note_is_a_candidate(self):
+        """The candidate order knows a record's whole length, so a long note whose one sentence
+        answers the question weighs less than hundreds of short notes that hold some of its
+        words; places among the candidates are kept for the best of the long ones."""
+        filler = " ".join(f"Item{n}a item{n}b item{n}c went well." for n in range(400))
+        long = self.capture(
+            "long", f"{filler} We now keep the audit logs for ninety days. {filler}"
+        )
+        for number in range(90):
+            self.capture(f"a{number}", f"Keep the audit list tidy ({number}).")
+            self.capture(f"b{number}", f"The audit logs moved ({number}).")
+            self.capture(f"c{number}", f"Keep the logs tidy ({number}).")
+        packet = self.brief("How long do we keep audit logs?")
+        self.assertEqual(long, self.refs(packet)[0])
+        self.assertIn("ninety days", packet["guidance"][0]["text"])
+        with patch.object(retrieval_module, "LONG_PLACES", 0):
+            before = self.brief("How long do we keep the audit logs?")
+        self.assertNotIn(long, self.refs(before))
 
     def test_equal_scores_order_newest_first_so_a_correction_beats_the_stale_fact(self):
         stale = self.capture("old", "The gateway timeout is thirty seconds.", observed=10)
@@ -545,14 +615,14 @@ class LexicalCases:
         labels = {self.capture(key, text): key for key, text in docs.items()}
         # One literal result for both engines: labels with their scores in millionths.
         expected = {
-            "src/app/main.py": [("main", 1000000), ("path", 356662)],
-            "payments.retry_charge()": [("main", 1000000), ("ticket", 300728)],
+            "src/app/main.py": [("main", 1000000), ("path", 563714)],
+            "payments.retry_charge()": [("main", 1000000), ("ticket", 481616)],
             "PAY-142": [("ticket", 1000000)],
-            "retry charge customer": [("prose", 457665), ("ticket", 318054), ("main", 251303)],
-            "src app": [("path", 505942), ("main", 401929)],
-            "timeouts api example": [("error", 440140)],
+            "retry charge customer": [("prose", 685888), ("ticket", 522846), ("main", 500595)],
+            "src app": [("path", 835314), ("main", 800643)],
+            "timeouts api example": [("error", 813380)],
             "HTTP 503": [("error", 1000000)],
-            "double charges": [("prose", 485506), ("ticket", 413120)],
+            "double charges": [("prose", 761835), ("ticket", 737706)],
         }
         for query, result in expected.items():
             packet = self.brief(query)

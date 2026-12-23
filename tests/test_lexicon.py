@@ -7,6 +7,7 @@ from memoryking.domain.lexicon import (
     STOP,
     Corpus,
     analyze,
+    best_sentence,
     index_terms,
     index_text,
     plain_text,
@@ -140,6 +141,25 @@ class ScoreTests(unittest.TestCase):
         both = score(terms, "alpha beta", Corpus())
         one = score(terms, "alpha gamma", Corpus())
         self.assertGreater(both, one)
+
+    def test_the_best_sentence_is_the_one_that_holds_the_most_of_the_question(self):
+        corpus = Corpus(10, 200, {STEM_MARK + "invoic": 2, STEM_MARK + "export": 2})
+        terms = query_terms("invoice export quuxlet")
+        together = best_sentence(terms, "Lunch was late. The invoice export runs.", corpus)
+        apart = best_sentence(terms, "The invoice was late. The export runs.", corpus)
+        self.assertEqual(1_000_000, together)  # a word nothing holds is no evidence against it
+        self.assertEqual(500_000, apart)
+        # another form of a word counts less than the word, a line ends a sentence, and where
+        # in a long text the sentence stands does not matter
+        self.assertEqual(800_000, best_sentence(terms, "invoices exported", corpus))
+        self.assertEqual(500_000, best_sentence(terms, "the invoice\nthe export", corpus))
+        deep = "Nothing to see. " * 500 + "The invoice export runs. " + "Nothing. " * 500
+        self.assertEqual(1_000_000, best_sentence(terms, deep, corpus))
+        # a run without any sentence end is read in pieces, not as one sentence
+        run = "invoice " + "word " * 200 + "export"
+        self.assertEqual(500_000, best_sentence(terms, run, corpus))
+        self.assertEqual(0, best_sentence(terms, "nothing of it", corpus))
+        self.assertEqual(0, best_sentence([], "invoice", corpus))
 
 
 if __name__ == "__main__":
