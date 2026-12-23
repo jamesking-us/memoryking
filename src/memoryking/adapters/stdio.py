@@ -215,7 +215,7 @@ def relayed_client(args: argparse.Namespace) -> Callable[[], LocalClient]:
     return client
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--socket", type=Path, help="Default: the store profile's socket")
     parser.add_argument("--credential", type=Path, help="Default: the store profile's credential")
@@ -271,7 +271,11 @@ def main(argv: list[str] | None = None) -> int:
         "--store-profile",
         help="Named store profile whose `bindings` apply (default MEMORYKING_PROFILE)",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         name = args.store_profile or os.environ.get("MEMORYKING_PROFILE")
         if args.per_folder == bool(args.project):

@@ -42,6 +42,61 @@ Authoritative contracts:
 
 `@memoryking/contracts` supplies generated TypeScript declarations and Node runtime validators. It is built/packed locally, not published to npm, and is not a TypeScript transport SDK. Python exposes `load_strict`, `validate_contract`, `canonical_bytes` and `canonical_hash`. Canonical JSON is limited to 1 MiB/depth 64 with safe integral numbers and deterministic keys; validation does not authenticate a caller.
 
+## Compatibility
+
+Version 1.0 makes the promise below; until then a release may still change any of this, and the [changelog](../CHANGELOG.md) says so when one does. What is not named here is internal, whatever it is called in the code.
+
+**Stable** means that what worked keeps working in every later 1.x release. Something may be added (a command, an option, an argument, a result field, an error code), so ignore what you do not know. Nothing is removed or renamed, no field changes its type, nothing optional becomes required, and no accepted value or range is narrowed. **Experimental** means that it may change or go in any minor release, with a changelog entry. **Internal** means that it may change in any release without one.
+
+### What is stable
+
+| Surface | What you can rely on | What may change |
+| --- | --- | --- |
+| Command line: `memoryking`, `memoryking mcp`, `memoryking-hook` | Commands, options, arguments and their accepted values, except those named experimental below. Write options in full: an abbreviation (`--proj`) works today but is not covered, because a new option can make it ambiguous. | Defaults such as budgets and time limits, with a changelog entry. The wording of `--help`. |
+| Output of a command | The JSON a command prints, with `--json` or always (`capture`, `init`, `backup`, `restore`, `gc`, `credential issue`, `request` and others): fields and types. Refusals: `{"error", "hint"}` as JSON on stderr. | Text is for people and may change in any release, including the text of `status`, `doctor`, `setup`, `recall` and `grep`. The entries of a map of counts (`capacity`, `jobs`, `by_status`). |
+| Exit codes | `0`: done. `1`: it ran and something is wrong (`doctor` with a failed check, `vault import` with files skipped, `semantic enable` that could not enable), or the MCP bridge could not start. `2`: refused, or the command line was not understood. | The hook's own exit codes, until 1.0. |
+| Lean memory tools (`memoryking mcp`, the default) | Tool names, their arguments and limits; a reply is one text; a refusal is a JSON object with `error` and `hint`. | Descriptions and the wording and layout of a reply: a model reads them. A program uses `--json` or the full tools. |
+| Full memory tools (`--profile full`) | The same, and the fields of the JSON results. | A receipt's `diagnostics`, which explain how a briefing was put together. |
+| Commands in a host's files | Every hook and MCP bridge command line that `memoryking setup` or `hooks install` of any release wrote, and the bridge lines the guides gave before `setup` existed. They are accepted for all of 1.x, with no deprecation. | What a new `setup` run writes. What a hook adds to a session is text for a model. |
+| Protocol | The requests of [`retrieval-v1`](../contracts/retrieval-v1.schema.json), [`working-v1`](../contracts/working-v1.schema.json) (plans included) and [`handoff-v1`](../contracts/handoff-v1.schema.json), sent with `memoryking request` or the Python client. A receipt is replayed byte for byte while it is retained. | A change that breaks one becomes a `v2` beside it. |
+| Error codes | A [code](error-codes.md) keeps its name and meaning. | The hint. Which code a new check answers with. A code of an experimental feature goes with it. |
+| Python client | `memoryking.client` (`connect`, `MemoryKing`, the async clients), `memoryking.sdk.LocalClient`, `memoryking.shared_sdk.SharedClient`, their results in `memoryking.memory_api`, and `memoryking.domain.local.LocalError` with its `code`: arguments and fields. `python -m memoryking`, `python -m memoryking.hook_cli`, `python -m memoryking.adapters.stdio` and `pytest -p memoryking.pytest_plugin` start. | The contents of `.raw` beyond the protocol above. The methods named experimental below. |
+| Profile file (`~/.memoryking/config.toml`) and capabilities | A field or capability name keeps its meaning. | |
+| Environment variables | `MEMORYKING_PROFILE`, `MEMORYKING_CONFIG`, `MEMORYKING_SOCKET`, `MEMORYKING_CREDENTIAL`, `MEMORYKING_PROJECT`, `MEMORYKING_BINDINGS`, `MEMORYKING_MODELS`, `MEMORYKING_EMBEDDING_THREADS`, `MEMORYKING_SEMANTIC`, `MEMORYKING_RELAY`, `MEMORYKING_RELAY_PROFILE`, `MEMORYKING_RELAY_PYTHON`, `MEMORYKING_PROMPT_HOOK`, `MEMORYKING_TURN_HOOK`, `MEMORYKING_HOOK_LINES`, `MEMORYKING_HOOK_THIRD_PARTY`, `MEMORYKING_USER_PREFERENCES`; for the shared client `MEMORYKING_URL`, `MEMORYKING_TENANT`, `MEMORYKING_CA_FILE`. | Variables of the tests and tools. |
+| Container image of the local service | The entry point (`python -m memoryking`), the default `serve` command, the volumes `/data` and `/control`, the store in `/data/store` and `/control/store`, models in `/data/models`, the unprivileged user. | The base image and the Python version in it. |
+
+### What is experimental
+
+- **Commands:** `consolidate`, `draft-proposals`, `egress-audit`, `unreviewed`, and `embeddings` (use `semantic`). **Options:** `--egress-policy`, `--provider` and `--model` wherever they appear, and the `--consolidate-...` options of `serve`; also the egress policy file.
+- **Protocols:** embedding, processing, experience (procedures, outcomes, ranking), inference, knowledge, repository, inspection and viewer, and the Python client's methods for them (`embedding`, `processing`, `experience`, `inference_status`, `knowledge`, `repository`, `inspection`, `atlas`, `user`, `user_project`). The commands `review`, `pin`, `trust`, `health`, `influence` and `user`, which use some of them, are stable, and so are the arguments of `memory_feedback`.
+- **The shared PostgreSQL service:** `memoryking-shared`, its HTTP routes, its image and Compose file. It has not been qualified in production. Its database and archives are still upgraded as described below.
+- **Integrations:** `memoryking.integrations`, because each follows a framework that changes, `memoryking.memory_tool`, `memoryking.providers`, `memoryking.harness_context` and the reference agent.
+- **TypeScript:** `@memoryking/client`, until it is published; `@memoryking/contracts` stays internal.
+- **The dashboard's agent endpoint** (`POST /api/v1/retrieval`) as a way in; the commands it carries are `retrieval-v1`. Metric names. The file layout of a Markdown vault.
+
+Internal: the dashboard's pages and its other routes, `memoryking relay` and what the two sides of a relay say to each other, the socket's own framing, the worker and migration programs, every Python module not named above, and the files inside a store, a control directory and a backup. Read and change those only through the commands. A client, a relay and the service they talk to must be the same version; after an upgrade stop the service once, and on Windows run setup again, which upgrades both sides.
+
+### Older stores and backups
+
+- **A store** made by any release from 0.1.0a1 on is opened by a later release, which brings it to its own format when the service starts, in one step, with no release in between. **A backup** made by any of them is restored by a later release, with the control directory it belongs to. A 1.x release reads every store and backup an earlier 1.x or 0.x release wrote, and 2.0 will read what 1.x wrote.
+- This is what the code accepts (SQLite formats 1 to 22, local backup formats 1 to 14, PostgreSQL schemas 1 to 17 and shared archive formats 1 to 14). The evidence that it works release by release is the upgrade test over every tagged release (roadmap [P14-1](roadmap.md#phase-14-after-090-before-10)), and its table governs: where it names something a release's store cannot do, that is the exception to this statement.
+- **Going back is not supported.** An older release refuses a store in a newer format (`schema_unsupported`). Take a backup before an upgrade; to go back, restore it with the older release and the control directory as it was then. A patch release never changes the format, so within one minor version you can go back.
+- A restore issues a new owner credential and retires the others, as [Backup and recovery](deployment.md#backup-and-recovery) describes.
+
+### Versions and deprecation
+
+- **Patch** (1.2.3 to 1.2.4): fixes. No stable surface changes, no store format changes.
+- **Minor** (1.2 to 1.3): additions, new defaults, changes to what is experimental, a new store format that is reached by upgrading, and the end of support for a Python version that no longer gets security fixes.
+- **Major** (1.x to 2.0): the only release that may remove or change something stable, and only what was deprecated before.
+- **Deprecated** means that it still works and has a replacement. It keeps working for the rest of the major version and for at least six months after the release that deprecated it. You are told in three places: a **Deprecated** section of that release's changelog, this page, and a line on stderr when a command uses it (for a tool argument, its description says so). A hook never prints such a line, because a host may show it or give it to a model.
+- **The exception** is a security fix that cannot keep the old behavior. It may come in any release, and the changelog says what breaks.
+
+Nothing is deprecated today.
+
+### What checks this
+
+`tests/test_compatibility.py` runs with the other tests. It compares the commands and options, the tools' arguments, the full tools' results, the JSON of the commands (from one disposable store), the protocol requests, error codes, environment variables, profile fields, image settings and Python client with a committed record, `tests/fixtures/compatibility/surfaces.json`, and fails on a change this page rules out; additions pass. It also gives the current parsers every hook and bridge command line that each tagged release's own setup writes (`host_commands.json` beside it). It checks form, not meaning: that a field still says what it said is held by each feature's own tests. It sees the result fields that its one store produces, and it does not run `stop`, `hooks install` or `dashboard open`. [Contributing](../CONTRIBUTING.md#compatibility) says how to change the record on purpose.
+
 ## Feature behavior
 
 **Knowledge.** Observations can be recalled without a model. Claims remain proposals until reviewed. Acceptance, quarantine, deprecation, attestation and partial replacement are explicit versioned actions. Constraint resolution is complete within its bounds and blocks on ambiguity, missing essential evidence or unknown applicability.

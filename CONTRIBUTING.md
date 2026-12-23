@@ -51,6 +51,12 @@ Add runnable examples to [the example manifest](docs/developer-examples.json). `
 
 Keep the README short and approachable. Put user detail in the five guides it links to. Describe what is actually implemented, including unavailable optional channels and known limits; do not copy internal development diaries into the product documentation.
 
+## Compatibility
+
+The reference says [what stays compatible](docs/reference.md#compatibility), and `tests/test_compatibility.py` holds it. An addition needs nothing. When the test reports a break, keep the old form working. Only for a break the statement allows (before 1.0, in a major release, or something moved to experimental on that page) run `.venv/bin/python tools/compatibility.py --update --allow-incompatible`, which prints each break it records, and say it in the changelog in the same commit. What is experimental is listed once in `tools/compatibility.py` and must be named on the reference page.
+
+A field that a reply holds only in some cases is held only if the script in `tools/compatibility.py` (`Session`) makes that case happen: extend it with a new command or result. Each release adds its own surfaces and the commands its setup writes; the [release steps](docs/deployment.md#publishing-a-release) say when.
+
 ## Distribution
 
 MemoryKing is licensed under the Apache License, Version 2.0 (`LICENSE`), with third-party notices in `NOTICE`; the bundled tokenizer vocabulary keeps its own MIT notice at `src/memoryking/adapters/tokenizers/LICENSE`. Both files ship inside the wheel's `dist-info/licenses`, and `tools/check_wheel.py` fails if they are missing. Contributions are accepted under the same licence.
