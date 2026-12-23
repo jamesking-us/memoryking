@@ -22,6 +22,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shlex
 import shutil
 import subprocess
@@ -31,6 +32,7 @@ from pathlib import Path
 from typing import Any
 
 from memoryking import (
+    codex_trust,
     daemon,
     folders,
     host_hooks,
@@ -131,6 +133,10 @@ class Files:
         if current == data:
             return "unchanged"
         record = self.state["files"].setdefault(str(path), {})
+        if "original" in record and current is not None and sha(current) != record["written"]:
+            # Someone else wrote to the file since (Codex keeps its hook reviews and trusted
+            # folders in `config.toml`): the first original no longer holds all that is theirs.
+            record["edited"] = True
         if "original" not in record:
             record["original"] = None if current is None else base64.b64encode(current).decode()
             record["made_dirs"] = []
@@ -166,7 +172,7 @@ class Files:
         if not path.exists():
             return "absent"
         current = path.read_bytes()
-        if record is not None and sha(current) == record["written"]:
+        if record is not None and sha(current) == record["written"] and not record.get("edited"):
             original = record["original"]
             if not self.dry:
                 if original is None:
@@ -202,6 +208,27 @@ def codex_block(command: list[str], begin: str = CODEX_BEGIN, end: str = CODEX_E
     )
 
 
+TABLE = re.compile(r"^\s*\[+\s*([^\]]*?)\s*\]")
+
+
+def inside(block: str) -> str:
+    """The tables between the markers that are not setup's. A TOML editor that keeps comments
+    writes a new table before the comment that ends the file, so when setup's block is last, what
+    Codex adds (`[hooks.state...]`, `[projects...]`) lands inside it (tried with the `toml_edit`
+    release Codex 0.180.0 uses)."""
+    kept: list[str] = []
+    ours = True
+    for line in block.splitlines(keepends=True):
+        table = TABLE.match(line)
+        if table:
+            name = table.group(1).replace('"', "").replace(" ", "")
+            ours = name == "mcp_servers.memoryking" or name.startswith("mcp_servers.memoryking.")
+        if not ours:
+            kept.append(line)
+    text = "".join(kept).strip("\n")
+    return text + "\n" if text else ""
+
+
 def codex_without(text: str, begin: str = CODEX_BEGIN, end_mark: str = CODEX_END) -> str:
     start = text.find(begin)
     if start < 0:
@@ -209,12 +236,13 @@ def codex_without(text: str, begin: str = CODEX_BEGIN, end_mark: str = CODEX_END
     end = text.find(end_mark, start)
     if end < 0:
         raise LocalError("hook_config_invalid")
+    kept = inside(text[start:end])
     end = text.find("\n", end)
     end = len(text) if end < 0 else end + 1
     before = text[:start]
-    if before.endswith("\n\n"):
+    if before.endswith("\n\n") and not kept:
         before = before[:-1]  # the blank line we added ahead of the block
-    return before + text[end:]
+    return before + kept + text[end:]
 
 
 def codex_with(text: str, block: str, begin: str = CODEX_BEGIN, end_mark: str = CODEX_END) -> str:
@@ -779,6 +807,13 @@ def run(args: Any) -> int:
                 "--no-prompt-hook, or MEMORYKING_PROMPT_HOOK=off in the host's environment)"
             )
         say["hooks"] += turn_note(args)
+        if args.host == "codex":
+            config = host_hooks.codex_dir(home) / "config.toml"
+            if args.dry_run or not codex_trust.finding(path, config)[0]:
+                say["review"] = (
+                    "Codex skips new or changed hooks until you review them, so once: "
+                    f"{codex_trust.STEP}. Until then {codex_trust.SKIPPED}"
+                )
     guarded_semantic(name, args, profile, say, project)
     say["tokenizer"] = tokenizer_line()
     files.save()
@@ -1264,6 +1299,8 @@ def summary(args: Any, say: dict[str, str], printed: list[str], files: Files) ->
         lines.append(f"{prefix}exact tokenizer: {say['tokenizer']}")
     if "rules" in say:  # Grok Build: the rule its model reads at every session start
         lines.append(f"{prefix}model instructions: {say['rules']}")
+    if "review" in say:  # Codex: the one step setup may not take for the user
+        lines.append(f"{prefix}to do in Codex: {say['review']}")
     if "environment" in say:  # Windows: the per-user relay variables
         lines.append(f"{prefix}user environment: {say['environment']}")
     which = f" --project {args.project}" if args.project else ""

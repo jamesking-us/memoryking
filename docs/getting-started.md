@@ -51,6 +51,8 @@ It also says whether the exact tokenizer is installed. Setup installs no Python 
 
 Run it again and nothing changes. `--dry-run` prints every change, including the exact file contents, without making any. `memoryking setup claude-code --remove` (with the same `--project NAME` if you used one) puts every file it edited back byte for byte (and deletes the ones it created); it keeps the store, the credential, the scheduled backups and their setting (and says so), and `memoryking --profile default stop` stops the service. Setup refuses, before creating anything, a location whose socket path would exceed the 100-byte limit (`--data-dir` chooses another).
 
+**Codex: review the hooks once.** Codex (0.129.0 and later) runs a new or changed hook only after you have reviewed it. After setup, start Codex, type `/hooks`, and trust MemoryKing's hooks there; until you do, the memory tools work but sessions are neither briefed nor saved, and Codex gives no error. `memoryking doctor --host codex` says whether that is done. Setup does not do it for you, because the decision is yours.
+
 ### An existing installation
 
 Setup is also the way to bring an older installation up to date. When Codex's or Grok Build's `config.toml` already has a `[mcp_servers.memoryking]` entry, or Claude Code a server named `memoryking`, written by an earlier setup or by hand from an older guide (`python -m memoryking.adapters.stdio --socket ... --credential ... --project ...`), setup reads it and goes on with what it uses instead of creating a new store:

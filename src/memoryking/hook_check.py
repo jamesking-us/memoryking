@@ -851,6 +851,8 @@ def codex_store(
 
 def codex_doctor(args: Any) -> int:
     """`memoryking doctor --host codex`, with or without `--replay-hooks`."""
+    from memoryking import codex_trust
+
     hook_files, config_file = codex_places(Path.cwd())
     hooks_at = next((p for p in reversed(hook_files) if p.is_file() and commands(p)), None)
     bridge = grok_bridge(config_file)
@@ -864,6 +866,9 @@ def codex_doctor(args: Any) -> int:
         ok, lines = codex_replay(hooks_at)
         print("\n".join(lines))
         print("hooks replay: " + ("pass" if ok else "FAIL"))
+        # The replay runs the hooks itself, so it passes whether or not Codex would run them.
+        reviewed, detail = codex_trust.finding(hooks_at, config_file)
+        print(("" if reviewed else "WARN ") + "review: " + detail)
         return 0 if ok else 1
     found = commands(hooks_at) if hooks_at else {}
     print(
@@ -880,6 +885,9 @@ def codex_doctor(args: Any) -> int:
     checked = codex_store(bridge, found)
     for line in checked:
         print(line)
+    if hooks_at is not None:
+        reviewed, detail = codex_trust.finding(hooks_at, config_file)
+        print(("" if reviewed else "WARN ") + "review: " + detail)
     if hooks_at is None or bridge is None or any(line.startswith("FAIL") for line in checked):
         print("next step: " + setup_for("codex", "memoryking setup codex"))
         return 1
@@ -1042,8 +1050,15 @@ def host_findings(home: Path, cwd: Path) -> list[tuple[str, str, str]]:
     codex_config = host_hooks.codex_dir(home) / "config.toml"
     codex_hooks = next((p for p in codex_files if p.is_file() and commands(p)), None)
     if codex_hooks is not None:
+        from memoryking import codex_trust
+
+        reviewed, detail = codex_trust.finding(codex_hooks, codex_config)
         findings.append(
-            ("ok", "codex hooks", f"{', '.join(sorted(commands(codex_hooks)))} in {codex_hooks}")
+            (
+                "ok" if reviewed else "warn",
+                "codex hooks",
+                f"{', '.join(sorted(commands(codex_hooks)))} in {codex_hooks}; {detail}",
+            )
         )
     elif grok_bridge(codex_config) is not None:
         findings.append(
