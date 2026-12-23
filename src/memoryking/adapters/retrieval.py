@@ -44,6 +44,7 @@ from memoryking.domain.briefing import (
     NEIGHBOUR_OF,
     budget_scope,
     counted,
+    least_budget,
     pack,
     relevance,
     term_window,
@@ -3139,6 +3140,7 @@ class Retrieval:
         )
         body, used = counted(result, count)
         if used > args["max_output_tokens"]:
+            used = least_budget(result, used, lambda packet: counted(packet, count)[1])
             result.update(status="budget_insufficient", excerpt="", minimum_required_tokens=used)
             result["usage"]["budget_compliant"] = False
             body, used = counted(result, count)

@@ -98,6 +98,18 @@ def counted(
     return text.encode(), count(text)
 
 
+def least_budget(value: dict[str, Any], used: int, cost: Callable[[dict[str, Any]], int]) -> int:
+    """The budget to name as the minimum for a packet that counted `used` tokens. The packet
+    states the budget it was given, so under a larger one, a longer number, it can count more
+    than it did: the budget named is one the packet fits when it is asked for again."""
+    while True:
+        usage = {**value["usage"], "max_output_tokens": used}
+        again = cost({**value, "usage": usage})
+        if again <= used:
+            return used
+        used = again
+
+
 def budget_scope(output: dict[str, Any]) -> str:
     """What the budget was counted against, recorded in the receipt's diagnostics."""
     if output["usage"].get("counted") == "rendered_text":
@@ -133,6 +145,7 @@ def pack(
         raw, used = counted(value, count)
         return raw, used, [], ["essential_serialization_limit"]
     if used > budget or len(raw) > 262144:
+        used = least_budget(value, used, lambda packet: counted(packet, count)[1])
         value.update(status="budget_insufficient", constraints=[], guidance=[], conflicts=[])
         value["reason"] = "essential_set_does_not_fit"
         value["minimum_required_tokens"] = used
@@ -210,6 +223,7 @@ def pack_rendered(
         raw, used = measure(value)
         return raw.encode(), used, [], ["essential_serialization_limit"]
     if used > budget or not small(raw):
+        used = least_budget(value, used, lambda packet: measure(packet)[1])
         value.update(status="budget_insufficient", constraints=[], guidance=[], conflicts=[])
         value["reason"] = "essential_set_does_not_fit"
         value["minimum_required_tokens"] = used
@@ -355,6 +369,7 @@ def pack_rendered(
         short_raw, short_used = measure(short)
         if short_used <= budget and small(short_raw):
             return short_raw.encode(), short_used, [], omitted
+        short_used = least_budget(short, short_used, lambda packet: measure(packet)[1])
         short.update(status="budget_insufficient", constraints=[], guidance=[], conflicts=[])
         short.pop("omitted_for_budget")
         short["reason"] = "essential_set_does_not_fit"
