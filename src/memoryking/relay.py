@@ -143,7 +143,7 @@ def serve(
         stdout.flush()
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="memoryking relay", description=__doc__.split("\n")[0])
     parser.add_argument("--socket", type=Path, help="The daemon's socket")
     parser.add_argument(
@@ -168,7 +168,11 @@ def main(argv: list[str] | None = None) -> int:
         default=10.0,
         help="How long --folder may wait for another process making the same project",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         restart = None
         if args.profile:

@@ -1168,17 +1168,7 @@ def semantic_command(args: Any) -> int:
     return 0
 
 
-def main() -> int:
-    platform_support.utf8_stdio()
-    if sys.argv[1:2] == ["mcp"]:
-        # The bridge has its own options; argparse would claim the ones that start with `--`.
-        from memoryking.adapters import stdio
-
-        return stdio.main(sys.argv[2:])
-    if sys.argv[1:2] == ["relay"]:
-        from memoryking import relay
-
-        return relay.main(sys.argv[2:])
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"memoryking {__version__}")
     add_global_arguments(parser)
@@ -2007,7 +1997,21 @@ def main() -> int:
     login.add_argument("--socket", type=Path)
     login.add_argument("--credential", type=Path)
     login.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    platform_support.utf8_stdio()
+    if sys.argv[1:2] == ["mcp"]:
+        # The bridge has its own options; argparse would claim the ones that start with `--`.
+        from memoryking.adapters import stdio
+
+        return stdio.main(sys.argv[2:])
+    if sys.argv[1:2] == ["relay"]:
+        from memoryking import relay
+
+        return relay.main(sys.argv[2:])
+    args = build_parser().parse_args()
     try:
         if args.command == "doctor" and (
             args.replay_hooks or args.host or not platform_support.LOCAL_STORE_SUPPORTED
@@ -2399,7 +2403,7 @@ def main() -> int:
             elif args.command == "resume":
                 print(result["text"], end="")
             else:
-                print(json.dumps({k: result[k] for k in ("task", "revision", "id") if k in result}))
+                print(json.dumps({k: result[k] for k in ("checkpoint", "revision") if k in result}))
         elif args.command == "summarize":
             result = summarize(args)
             if args.json:

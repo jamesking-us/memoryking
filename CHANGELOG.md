@@ -9,6 +9,8 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 - Setup that refuses an existing entry's credential now reports `existing_credential_unusable`; the underlying reason had taken the code's place.
 - On Windows, `memoryking setup codex` (or `grok-build`) now refuses with `windows_host_unsupported`, whose hint says to run the host inside WSL2 and set it up there, and `memoryking doctor --host codex` (or `--host grok-build`) names that step instead of a setup that Windows refuses.
 - The deployment guide's example image digest is 0.9.0's, and the release steps start `cosign sign` with `--timeout 30m`, since a sign-in that waits longer than cosign's three-minute limit fails.
+- The reference has a [compatibility statement](https://github.com/jamesking-us/memoryking/blob/main/docs/reference.md#compatibility): what stays compatible from version 1.0 (commands and options, JSON output, exit codes, the memory tools, the hook and bridge commands in a host's files, error codes, the Python client, environment variables, the container's paths), what is experimental, which older stores and backups a release reads, and how something is deprecated. A test compares each of these with a committed record, and the hook and bridge commands that every earlier release's setup wrote are checked to be accepted still.
+- `memoryking save-progress` without `--json` prints the saved checkpoint's id beside its revision; it printed the revision alone.
 
 ## 0.9.0 (2026-12-18)
 
