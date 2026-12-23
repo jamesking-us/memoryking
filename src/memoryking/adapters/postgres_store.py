@@ -174,6 +174,7 @@ class PostgresStore(StoreCore):
         self.dialect = PostgresDialect()
         self.healthy = True
         self.retrieval_cache: dict[str, Any] = {}
+        self.retrieval_scores: dict[str, Any] = {}
         self._last_housekeeping = 0
         self.counters = Metrics()
         self.timings = threading.local()

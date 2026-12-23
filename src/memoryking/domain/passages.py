@@ -34,7 +34,8 @@ ATOMIC_MAXIMUM = 2000
 TAIL = 300
 EXCERPT_BYTES = 4096
 
-_SENTENCE = re.compile(r"[.!?][\"')\]]*\s+(?=[^\sa-z])|[。！？][\"')\]]*")
+# Written to start with one set of characters, which the search can skip to.
+_SENTENCE = re.compile(r"[.!?。！？](?:(?<=[.!?])[\"')\]]*\s+(?=[^\sa-z])|(?<=[。！？])[\"')\]]*)")
 _START = re.compile(
     r"\s*(?:```|~~~|\$ |>>> |#include\b|import |from \S+ import |def |class |function |const "
     r"|let |var |return\b|if \(|for \(|while \()"
@@ -54,22 +55,36 @@ class Passage:
     end_byte: int
 
 
-def _atomic(line: str) -> bool:
+class _Signs:
+    """Which signs of code or of a path stand anywhere in a text. One that does not is not looked
+    for in each of its lines, and in most texts none does."""
+
+    __slots__ = ("operators", "call", "slash", "windows", "extension")
+
+    def __init__(self, text: str):
+        self.operators = tuple(o for o in _OPERATORS if o in text)
+        self.call = "(" in text
+        self.slash = "/" in text
+        self.windows = "\\" in text
+        self.extension = _EXTENSION.search(text) is not None
+
+
+def _atomic(line: str, signs: _Signs) -> bool:
     """Does this line look like code or a path? Cheap tests first: most lines are prose."""
     if line[0] == "\t" or line.startswith("    ") or _START.match(line):
         return True
     tail = line.rstrip()
     if tail and tail[-1] in "{};":
         return True
-    if any(operator in line for operator in _OPERATORS):
+    if signs.operators and any(operator in line for operator in signs.operators):
         return True
-    if "(" in line and _CALL.search(line):
+    if signs.call and "(" in line and _CALL.search(line):
         return True
-    if "/" in line and _SLASH.search(line):
+    if signs.slash and "/" in line and _SLASH.search(line):
         return True
-    if "\\" in line and _WINDOWS.search(line):
+    if signs.windows and "\\" in line and _WINDOWS.search(line):
         return True
-    return any(
+    return signs.extension and any(
         found.start() > 0 and (line[found.start() - 1].isalnum() or line[found.start() - 1] in "_-")
         for found in _EXTENSION.finditer(line)
     )
@@ -95,6 +110,7 @@ def _units(text: str) -> list[tuple[int, int, bool]]:
     """(start, end, ends a paragraph) spans that cover the text exactly."""
     units: list[tuple[int, int, bool]] = []
     cursor = position = 0
+    signs = _Signs(text)
     for line in text.splitlines(keepends=True):
         end = position + len(line)
         if not line.strip():
@@ -103,7 +119,7 @@ def _units(text: str) -> list[tuple[int, int, bool]]:
                 cursor = end
             position = end
             continue
-        if _atomic(line):
+        if _atomic(line, signs):
             cuts = [(cursor, end)]
             limit = ATOMIC_MAXIMUM
         else:

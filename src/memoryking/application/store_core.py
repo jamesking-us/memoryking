@@ -241,6 +241,7 @@ class StoreCore:
     counters: Any
     timings: Any
     retrieval_cache: dict[str, Any]
+    retrieval_scores: dict[str, Any]
     anchor: dict[str, Any]
     last_utc: int
     # Daemon-side policies default off; the serving backend sets them from its flags.

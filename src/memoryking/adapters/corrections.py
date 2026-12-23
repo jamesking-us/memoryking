@@ -76,7 +76,9 @@ class Corrections:
         for chunk in _chunks(ids):
             marks = ",".join("?" for _ in chunk)
             for link in self.db.execute(
-                "SELECT s.superseded,o.* FROM supersessions s JOIN observations o ON o.tenant=s.tenant AND o.id=s.replacement WHERE s.tenant=? AND s.superseded IN ("
+                # The links are read first and each replacement looked up by its key: left to
+                # choose, a store without statistics may read every observation instead.
+                "SELECT s.superseded,o.* FROM supersessions s CROSS JOIN observations o WHERE o.tenant=s.tenant AND o.id=s.replacement AND s.tenant=? AND s.superseded IN ("
                 + marks
                 + ") AND o.position<=?",
                 (tenant, *chunk, recorded),
