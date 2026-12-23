@@ -795,7 +795,17 @@ class LocalStore(StoreCore):
             return
         with self.lock:
             if self.healthy and not self.db.in_transaction:
+                self._scrub_index()
                 self.db.execute("UPDATE meta SET value='0' WHERE key='gc_pending'")
+
+    def _scrub_index(self) -> None:
+        """Leave no word of a purged record in the full-text index or the write-ahead log.
+
+        Deleting a row from the index only marks it deleted: its words stay in the index until
+        the parts that hold them are merged, and a backup would copy them. `optimize` merges
+        them all now, and the checkpoint empties the log, which still holds the older pages."""
+        self.db.execute("INSERT INTO lexical(lexical) VALUES ('optimize')")
+        self.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
 
     def _replay_operations(self) -> None:
         """Apply operations-log records the database has not applied, as the journal's are."""
@@ -840,6 +850,8 @@ class LocalStore(StoreCore):
                         removed += self.blobs.delete(tenant, digest)
                 self.blobs.sync()
             if not self.db.in_transaction:
+                if isinstance(self.db, sqlite3.Connection):
+                    self._scrub_index()
                 self.db.execute("UPDATE meta SET value='0' WHERE key='gc_pending'")
             return removed
 

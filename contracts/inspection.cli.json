@@ -210,6 +210,24 @@
         "required": [
           "project"
         ]
+      },
+      "Repeats": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "project": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,96}(?![\\s\\S])"
+          },
+          "observation": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,96}(?![\\s\\S])"
+          }
+        },
+        "required": [
+          "project",
+          "observation"
+        ]
       }
     },
     "oneOf": [
@@ -557,6 +575,32 @@
           },
           "args": {
             "$ref": "#/$defs/Health"
+          }
+        },
+        "required": [
+          "version",
+          "incarnation",
+          "action",
+          "args"
+        ]
+      },
+      {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "version": {
+            "const": 1,
+            "type": "integer"
+          },
+          "incarnation": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9_-]{1,96}(?![\\s\\S])"
+          },
+          "action": {
+            "const": "repeats"
+          },
+          "args": {
+            "$ref": "#/$defs/Repeats"
           }
         },
         "required": [

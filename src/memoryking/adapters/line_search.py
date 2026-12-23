@@ -61,7 +61,7 @@ from memoryking.adapters.token_count import counter
 from memoryking.application import lexical_index
 from memoryking.contracts.canonical import canonical_bytes
 from memoryking.domain.briefing import counted
-from memoryking.domain.briefing_text import QUOTED_LABEL, UNTRUSTED_LABEL
+from memoryking.domain.briefing_text import QUOTED_LABEL, UNTRUSTED_LABEL, inert
 from memoryking.domain.lines import day_of, fence, pattern
 from memoryking.domain.lines import fold as _fold
 from memoryking.domain.local import Decision, LocalError
@@ -544,7 +544,10 @@ def _said(line: dict[str, Any]) -> str:
         else ""
     )
     return (
-        (f"{who}: " if who else "") + str(line["text"]) + (cut if line.get("cut") else "") + again
+        (f"{who}: " if who else "")
+        + inert(str(line["text"]))
+        + (cut if line.get("cut") else "")
+        + again
     )
 
 

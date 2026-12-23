@@ -143,7 +143,7 @@ def serve(
         stdout.flush()
 
 
-def main(argv: list[str] | None = None) -> int:
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="memoryking relay", description=__doc__.split("\n")[0])
     parser.add_argument("--socket", type=Path, help="The daemon's socket")
     parser.add_argument(
@@ -168,7 +168,11 @@ def main(argv: list[str] | None = None) -> int:
         default=10.0,
         help="How long --folder may wait for another process making the same project",
     )
-    args = parser.parse_args(argv)
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
     try:
         restart = None
         if args.profile:
@@ -178,16 +182,22 @@ def main(argv: list[str] | None = None) -> int:
             args.socket = args.socket or Path(resolved["socket"])
             args.credential = args.credential or Path(resolved["credential"])
 
+            # A request that finds no service waits for a restart less than the client waits
+            # for the reply (`relay_client.REPLY_SECONDS`).
             def restart() -> object:
-                return daemon.ensure(args.profile, args.config)
+                return daemon.ensure(args.profile, args.config, seconds=10.0)
 
-            restart()
+            # This side's package was upgraded and its service was not: restart it, without
+            # keeping the client (perhaps a prompt hook) waiting for the handshake.
+            daemon.ensure(args.profile, args.config, seconds=0)
         if args.socket is None:
             raise LocalError("socket_required")
         folder = None
         if args.folder is not None:
             from memoryking import folders
+            from memoryking.adapters import local_client
 
+            local_client.restart_wait = min(local_client.restart_wait, args.folder_seconds)
             folder = folders.relayed(args.socket, args.credential, args.folder, args.folder_seconds)
         return serve(
             args.socket, args.credential, sys.stdin.buffer, sys.stdout.buffer, restart, folder

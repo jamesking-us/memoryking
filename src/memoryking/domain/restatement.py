@@ -113,6 +113,17 @@ def _frame(text: str) -> tuple[frozenset[str], frozenset[str]] | None:
     return (subject, value) if subject and value else None
 
 
+def one_word_value(text: str) -> bool:
+    """Whether a sentence is `<subject> is <value>` with a value of one content word."""
+    frame = _frame(text)
+    return frame is not None and len(frame[1]) == 1
+
+
+def marks_a_change(text: str) -> bool:
+    """Whether a sentence says in so many words that it changes something."""
+    return _MARKER.search(text) is not None
+
+
 _SPLIT = re.compile(r"(?i)\b(?:is|are|was|were|equals|uses?|to)\b|[:=]")
 
 

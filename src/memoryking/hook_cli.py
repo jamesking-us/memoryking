@@ -20,11 +20,12 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from memoryking import hook_spool, profiles
-from memoryking.adapters import platform_support
+from memoryking import hook_log, hook_spool, profiles
+from memoryking.adapters import local_client, platform_support
 from memoryking.domain.local import LocalError
 from memoryking.relay_client import connect
 
@@ -33,6 +34,19 @@ BINDING_HELP = (
     "MEMORYKING_BINDINGS and the named profile's bindings"
 )
 KINDS = ("session-start", "pre-compact", "session-end", "prompt", "turn")
+
+
+# How long a hook waits when the running service is older than this package and is restarted
+# (`daemon.ensure`), within the time its host gives it. The prompt hook asks for the restart
+# and goes on: the old service may still answer, and its own deadline ends a lookup that finds
+# neither. A session end has too little time for a restart and is not repeated, so it uses the
+# service there is and leaves the restart to the next caller.
+RESTART_WAIT: dict[str, float | None] = {
+    "session-start": 15.0,
+    "pre-compact": 5.0,
+    "prompt": 0.0,
+    "session-end": None,
+}
 
 
 TURN_OFF = "MEMORYKING_TURN_HOOK"  # set to 0, off, false or no to save nothing after each turn
@@ -118,7 +132,8 @@ def add_hook_arguments(hk: argparse.ArgumentParser) -> None:
     hk.add_argument(
         "--budget",
         type=int,
-        help="Briefing token budget; default 6000 at session start, 1200 for the prompt hook",
+        help="Briefing token budget; default 6000 at session start, 2000 for the prompt hook; "
+        "with --host codex less, so that Codex passes the text on whole",
     )
     hk.add_argument(
         "--limit",
@@ -206,7 +221,14 @@ def autostart(args: Any) -> None:
     if profile.get("autostart") and Path(args.socket) == Path(profile["socket"]):
         from memoryking import daemon
 
-        daemon.ensure(args.profile, args.config)
+        seconds: float | None = daemon.RESTART_SECONDS
+        if args.command == "hook" and not args.spool:
+            seconds = RESTART_WAIT.get(args.kind, 0)
+        notice = daemon.restart_notice(
+            daemon.ensure(args.profile, args.config, seconds=seconds), args.profile
+        )
+        if notice:
+            print(notice, file=sys.stderr)
 
 
 def foreign_host(args: argparse.Namespace, raw: str, environ: dict[str, str] | None = None) -> bool:
@@ -299,6 +321,7 @@ def run(args: argparse.Namespace) -> int:
     """The `hook` command once its connection is resolved; never fails unless --strict."""
     from memoryking import host_hooks
 
+    hook_log.note(args)
     try:
         raw = getattr(args, "stdin_text", None)
         if raw is None:
@@ -337,6 +360,10 @@ def run(args: argparse.Namespace) -> int:
             "profile": args.profile,
             "config": args.config,
         }
+        # What the host passes on whole of a hook's text, unless the command names a budget.
+        whole = host_hooks.HOST_BYTES.get(str(args.host or payload.get("host") or ""))
+        if args.budget is not None or args.lines_budget is not None:
+            whole = None
         if args.kind == "prompt":
             chosen: dict[str, Any] = {
                 key: value
@@ -350,33 +377,35 @@ def run(args: argparse.Namespace) -> int:
                 )
                 if value is not None
             }
-            sys.stdout.write(
-                host_hooks.prompt(
-                    payload,
-                    binding=args.binding,
-                    host=args.host,
-                    tools=args.tools,
-                    **chosen,
-                    **where,
-                )
+            text = host_hooks.prompt(
+                payload,
+                binding=args.binding,
+                host=args.host,
+                tools=args.tools,
+                max_bytes=whole,
+                **chosen,
+                **where,
             )
+            hook_log.note(chars=len(text))
+            sys.stdout.write(text)
         elif args.kind == "session-start" and args.host == "grok":
             # Grok Build does not give this output to its model: the hook only restarts the
             # captures a killed hook left behind (after `run`, as for every host).
             pass
         elif args.kind == "session-start":
-            sys.stdout.write(
-                host_hooks.session_start(
-                    payload,
-                    query=args.query,
-                    task=args.task,
-                    budget=args.budget or 6000,
-                    binding=args.binding,
-                    tools=args.tools,
-                    host=args.host,
-                    **where,
-                )
+            text = host_hooks.session_start(
+                payload,
+                query=args.query,
+                task=args.task,
+                budget=args.budget or 6000,
+                binding=args.binding,
+                tools=args.tools,
+                host=args.host,
+                max_bytes=whole,
+                **where,
             )
+            hook_log.note(chars=len(text))
+            sys.stdout.write(text)
         else:
             timing: dict[str, Any] = {}
             if args.kind == "turn" and args.background:
@@ -407,6 +436,7 @@ def run(args: argparse.Namespace) -> int:
                 hook_spool.hand_off(args, words)
     except (LocalError, OSError, ValueError, KeyError) as exc:
         code = exc.code if isinstance(exc, LocalError) else type(exc).__name__
+        hook_log.note(code=code)
         print(f"memoryking hook {args.kind}: {code}", file=sys.stderr)
         if args.strict:
             return 1
@@ -432,21 +462,43 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    words = list(sys.argv[1:] if argv is None else argv)
-    at = words.index("hook") + 1 if "hook" in words else len(words)
-    if words[at : at + 1] != ["turn"]:
-        return _main(argv)
-    # A host reads exit code 2 from a hook run at the end of a turn as "do not stop, go on" (the
-    # reason being the hook's stderr): the after-turn hook never exits with it, not even for a
-    # command line it cannot parse. Its errors are on stderr and it exits 0, or 1 with --strict.
+def command_word(words: list[str]) -> str | None:
+    """The command of a `memoryking` command line: its first word after the options that come
+    before the command, each of which takes a value."""
+    at = 0
+    while at < len(words):
+        word = words[at]
+        if not word.startswith("-"):
+            return word
+        at += 1 if "=" in word or word in ("-h", "--help", "--version") else 2
+    return None
+
+
+def never_two(run_it: Callable[[], int], words: list[str]) -> int:
+    """Run a hook and never return exit code 2, whatever went wrong.
+
+    A host reads exit code 2 from a hook as "stop, do not do this", with the hook's stderr as
+    the reason: Claude Code's hooks reference says it blocks the user's prompt
+    (`UserPromptSubmit`), blocks a compaction (`PreCompact`) and keeps a turn going (`Stop`).
+    A memory hook never decides any of that. A store that is gone, an unknown profile or a
+    command line it cannot parse is reported on stderr, and the hook exits 0, or 1 with
+    `--strict`. How long the run took and the code it failed with go into the hooks' log
+    (`hook_log`)."""
+    started = time.monotonic()
     try:
-        status = _main(argv)
+        status = run_it()
     except SystemExit as exc:
-        status = exc.code if isinstance(exc.code, int) else 1
+        status = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    finally:
+        hook_log.finish(started)
     if status == 2:
         return 1 if "--strict" in words else 0
     return status
+
+
+def main(argv: list[str] | None = None) -> int:
+    words = list(sys.argv[1:] if argv is None else argv)
+    return never_two(lambda: _main(argv), words)
 
 
 def _main(argv: list[str] | None = None) -> int:
@@ -464,17 +516,23 @@ def _main(argv: list[str] | None = None) -> int:
             args.stdin_text = "" if sys.stdin.isatty() else platform_support.read_stdin_text()
             if silent(args, args.stdin_text, words):
                 return 0
+        hook_log.note(args)
         if args.relay:
             attach_relay(args)
         else:
             if hook_spool.eligible(args) and hook_spool.hand_off(args, words):
                 return 0  # a worker does the capture; see `hook_spool`
+            if args.kind == "turn" and not args.spool:
+                # Nor for a restart: a request then finds no service, and the text is stored by
+                # the next save hook.
+                local_client.restart_wait = 5.0 if args.background else 0.0
             if args.kind != "turn" or args.spool:
                 # A turn's capture done here has a second at most: it does not wait for a
                 # daemon to start, and leaves what it could not store to the next save hook.
                 autostart(args)
     except LocalError as exc:
         # Exactly what `memoryking hook` reports when the connection cannot be resolved.
+        hook_log.note(code=exc.code)
         from memoryking import daemon
         from memoryking.domain.hints import hint
 
@@ -487,6 +545,7 @@ def _main(argv: list[str] | None = None) -> int:
         from memoryking.domain.hints import hint
 
         code = "local_io_or_configuration_error"
+        hook_log.note(code=code)
         print(json.dumps({"error": code, "hint": hint(code)}), file=sys.stderr)
         return 2
     if args.spool:

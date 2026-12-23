@@ -14,8 +14,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from memoryking import __version__, daemon, hook_cli, profiles, session_bindings
-from memoryking.adapters import platform_support
+from memoryking import __version__, daemon, hook_cli, hook_log, profiles, session_bindings
+from memoryking.adapters import local_client, platform_support
 from memoryking.adapters.dashboard import Dashboard
 from memoryking.adapters.local_embeddings import MODEL
 from memoryking.adapters.local_files import atomic, private_dir
@@ -254,6 +254,8 @@ def render_status(result: dict[str, Any], version: str) -> str:
             )
             flag = "  warning" if value.get("warning") else ""
             lines.append(f"  {name:<20}{shown:>22}  {bar(used, limit)}{flag}")
+    if result.get("service"):
+        lines.append(f"Service    {daemon.service_line(result['service'])}")
     if result.get("daemon"):
         info = result["daemon"]
         lines.append(
@@ -784,8 +786,11 @@ def doctor(
     backup_every: str | None = None,
     *,
     reranker_model: Path | None = None,
+    codes: dict[str, str] | None = None,
+    profile: str | None = None,
 ) -> list[tuple[str, str, str]]:
-    """Health checks an operator can run while the daemon is up. Each is (level, name, detail)."""
+    """Health checks an operator can run while the daemon is up. Each is (level, name, detail).
+    `codes` receives, by check name, the error code of each one that met an error."""
     import sqlite3
 
     from memoryking.adapters.local_files import Control, private_dir
@@ -793,8 +798,10 @@ def doctor(
 
     findings: list[tuple[str, str, str]] = []
 
-    def record(level: str, name: str, detail: str) -> None:
+    def record(level: str, name: str, detail: str, code: str | None = None) -> None:
         findings.append((level, name, detail))
+        if codes is not None and code is not None:
+            codes[name] = code
 
     if sys.version_info[:2] in {(3, 12), (3, 13)}:
         record("ok", "python", sys.version.split()[0])
@@ -806,14 +813,24 @@ def doctor(
             record("ok", label + " directory", f"{path} is owner-private")
         except (LocalError, OSError) as exc:
             code = exc.code if isinstance(exc, LocalError) else type(exc).__name__
-            record("fail", label + " directory", f"{path}: {code}; chmod 700 and check ownership")
+            record(
+                "fail",
+                label + " directory",
+                f"{path}: {code}; chmod 700 and check ownership",
+                code,
+            )
     try:
         from memoryking.adapters.local_store import paths
 
         paths(store, control)
         record("ok", "directory layout", "store and control are independent")
     except LocalError as exc:
-        record("fail", "directory layout", f"{exc.code}; neither directory may contain the other")
+        record(
+            "fail",
+            "directory layout",
+            f"{exc.code}; neither directory may contain the other",
+            exc.code,
+        )
     sock = socket or store / "service.sock"
     if len(os.fsencode(sock)) > 100:
         record("fail", "socket path", f"{len(os.fsencode(sock))} bytes; must fit in 100")
@@ -821,6 +838,11 @@ def doctor(
         record("ok", "socket", f"{sock} present")
     else:
         record("warn", "socket", f"{sock} absent; is `memoryking serve` running?")
+    if platform_support.LOCAL_STORE_SUPPORTED and len(os.fsencode(sock)) <= 100:
+        running = daemon.describe(store, sock, profile)
+        if running["state"] != "stopped":
+            settled = running["state"] in ("current", "unknown")
+            record("ok" if settled else "warn", "service", daemon.service_line(running))
     database = store / "store.sqlite"
     if database.exists():
         try:
@@ -882,11 +904,12 @@ def doctor(
                 "clock, so every request fails with clock_untrusted until the clock reaches it "
                 "(a clock that jumped forward and was corrected leaves this); see the deployment "
                 "guide, Clock recovery",
+                "clock_untrusted",
             )
         else:
             record("ok", "clock", "system clock is at or after the latest recorded time")
     except LocalError as exc:
-        record("fail", "journal", f"{exc.code}; stay offline and use the recovery guide")
+        record("fail", "journal", f"{exc.code}; stay offline and use the recovery guide", exc.code)
     except OSError as exc:
         record("fail", "journal", f"{type(exc).__name__} reading {control}")
     try:
@@ -922,6 +945,7 @@ def doctor(
                 "fail",
                 "embedding model",
                 f"{embedding_model}: {code}; run `python -m memoryking.model_install --destination DIR`",
+                code,
             )
     else:
         from memoryking import semantic
@@ -951,6 +975,7 @@ def doctor(
                 "fail",
                 "reranker model",
                 f"{reranker_model}: {code}; run `python -m memoryking.model_install --model reranker --destination DIR`",
+                code,
             )
     from memoryking.backups import check as backup_check
 
@@ -970,7 +995,7 @@ def doctor(
             for finding in semantic_findings(result.get("semantic", {})):
                 record(*finding)
         except LocalError as exc:
-            record("fail", "daemon", f"status request failed: {exc.code}")
+            record("fail", "daemon", f"status request failed: {exc.code}", exc.code)
         except OSError as exc:
             record("fail", "daemon", f"socket unreachable: {type(exc).__name__}")
     return findings
@@ -1168,17 +1193,7 @@ def semantic_command(args: Any) -> int:
     return 0
 
 
-def main() -> int:
-    platform_support.utf8_stdio()
-    if sys.argv[1:2] == ["mcp"]:
-        # The bridge has its own options; argparse would claim the ones that start with `--`.
-        from memoryking.adapters import stdio
-
-        return stdio.main(sys.argv[2:])
-    if sys.argv[1:2] == ["relay"]:
-        from memoryking import relay
-
-        return relay.main(sys.argv[2:])
+def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"memoryking {__version__}")
     add_global_arguments(parser)
@@ -1217,6 +1232,8 @@ def main() -> int:
                 help="Name this deployment for the instance lease; set it on every process of a multi-host deployment (default: derived from the control directory)",
             )
         if name == "serve":
+            # Set by the on-demand start alone (`daemon.start_command`), never by a person.
+            cmd.add_argument(daemon.ON_DEMAND, action="store_true", help=argparse.SUPPRESS)
             cmd.add_argument(
                 "--dashboard-port",
                 type=int,
@@ -1438,6 +1455,9 @@ def main() -> int:
     )
     # The store side of a per-folder Windows setup: the folder it ran in, as an encoded key.
     setup.add_argument("--windows-folder", help=argparse.SUPPRESS)
+    # And the MemoryKing entries Claude Code has on the Windows side (`setup_claude.encode`).
+    setup.add_argument("--windows-entries", help=argparse.SUPPRESS)
+    setup.add_argument("--default-data-dir", action="store_true", help=argparse.SUPPRESS)
     setup.add_argument(
         "--user-environment",
         action="store_true",
@@ -1485,8 +1505,9 @@ def main() -> int:
     )
     doc.add_argument(
         "--host",
-        choices=("codex", "grok-build"),
-        help="codex: check Codex's hooks and MCP entry, and that both use the same store; "
+        choices=("claude-code", "codex", "grok-build"),
+        help="claude-code or codex: check the host's hooks and MCP entry, and that both use the "
+        "same store; "
         "grok-build: check Grok Build's hooks, MCP entry and rule (and what `grok inspect` "
         "reports) instead of the store",
     )
@@ -1496,6 +1517,24 @@ def main() -> int:
         help="Claude Code settings file whose hooks to check; default ~/.claude/settings.json",
     )
     doc.add_argument("--backup-every", help="Backup policy interval the directory should meet")
+    rep = commands.add_parser(
+        "report",
+        help="Write a report of this installation that is safe to send: numbers and codes only, "
+        "no text, names or paths; nothing is sent",
+    )
+    rep.add_argument("--store", type=Path)
+    rep.add_argument("--control", type=Path)
+    rep.add_argument("--socket", type=Path)
+    rep.add_argument("--credential", type=Path, help="Default: the profile's")
+    rep.add_argument("--backup-dir", type=Path, help="Scheduled backup directory to check")
+    rep.add_argument("--backup-every", help="Backup policy interval the directory should meet")
+    rep.add_argument(
+        "--output",
+        type=Path,
+        default=Path("memoryking-report.json"),
+        help="The file to write; default memoryking-report.json in this directory",
+    )
+    rep.set_defaults(embedding_model=None, reranker_model=None)  # the profile's, for `doctor`
     journal = commands.add_parser(
         "journal", help="Inspect the control journal (offline; stop the daemon first)"
     )
@@ -2003,7 +2042,29 @@ def main() -> int:
     login.add_argument("--socket", type=Path)
     login.add_argument("--credential", type=Path)
     login.add_argument("--output", type=Path, required=True)
-    args = parser.parse_args()
+    return parser
+
+
+def main() -> int:
+    words = sys.argv[1:]
+    if hook_cli.command_word(words) == "hook":
+        # A hook never exits with the code a host reads as a decision; see `never_two`.
+        return hook_cli.never_two(_main, words)
+    return _main()
+
+
+def _main() -> int:
+    platform_support.utf8_stdio()
+    if sys.argv[1:2] == ["mcp"]:
+        # The bridge has its own options; argparse would claim the ones that start with `--`.
+        from memoryking.adapters import stdio
+
+        return stdio.main(sys.argv[2:])
+    if sys.argv[1:2] == ["relay"]:
+        from memoryking import relay
+
+        return relay.main(sys.argv[2:])
+    args = build_parser().parse_args()
     try:
         if args.command == "doctor" and (
             args.replay_hooks or args.host or not platform_support.LOCAL_STORE_SUPPORTED
@@ -2060,7 +2121,15 @@ def main() -> int:
                     for field, value in values.items():
                         print(f"  {field} = {value}")
             return 0
+        if args.command == "report":
+            # Before the profile is resolved: a report says what it could not find, and never
+            # starts the service it reports on.
+            from memoryking import field_report
+
+            return field_report.run(args, doctor)
         profiles.apply(args, args.profile, args.config)
+        if args.command == "hook":
+            hook_log.note(args)
         if args.relay and args.command == "folders":
             pass  # runs on the store side as a command of its own (`folders.through_relay`)
         elif args.relay:
@@ -2172,7 +2241,7 @@ def main() -> int:
                     )
                     print(json.dumps(result))
         elif args.command == "capture":
-            from memoryking import hooks
+            from memoryking import hooks, lean
 
             if args.text is not None and args.file is not None:
                 raise LocalError("invalid_request")
@@ -2195,7 +2264,31 @@ def main() -> int:
                 credential=args.credential,
                 project=args.project,
             )
-            print(json.dumps({k: result[k] for k in ("observation", "position") if k in result}))
+            saved: dict[str, Any] = {
+                k: result[k] for k in ("observation", "position") if k in result
+            }
+
+            def ask(command: dict[str, Any]) -> dict[str, Any]:
+                socket, token, project = hooks.connection(
+                    socket=args.socket, credential=args.credential, project=args.project
+                )
+                command["args"]["project"] = project
+                return request(socket, token, "inspection", {"command": command})
+
+            named = None
+            if not result.get("held"):
+                named = lean.earlier(
+                    ask,
+                    {
+                        "version": 1,
+                        "incarnation": result["incarnation"],
+                        "action": "repeats",
+                        "args": {"observation": result["observation"]},
+                    },
+                )
+            if named and named["items"]:
+                saved["related"] = named["items"]
+            print(json.dumps(saved))
         elif args.command == "recall":
             from memoryking import hooks, lean
 
@@ -2320,6 +2413,7 @@ def main() -> int:
                 args.backup_dir,
                 args.backup_every,
                 reranker_model=args.reranker_model,
+                profile=args.profile,
             )
             from memoryking.hook_check import host_findings
 
@@ -2395,7 +2489,7 @@ def main() -> int:
             elif args.command == "resume":
                 print(result["text"], end="")
             else:
-                print(json.dumps({k: result[k] for k in ("task", "revision", "id") if k in result}))
+                print(json.dumps({k: result[k] for k in ("checkpoint", "revision") if k in result}))
         elif args.command == "summarize":
             result = summarize(args)
             if args.json:
@@ -2631,6 +2725,8 @@ def main() -> int:
             )
             if args.profile:
                 result["daemon"] = daemon.state(profiles.resolve(args.profile, args.config))
+            if isinstance(args.socket, Path):  # not through a relay: the store is here
+                result["service"] = daemon.describe(args.socket.parent, args.socket, args.profile)
             if args.json:
                 sys.stdout.buffer.write(canonical_bytes(result) + b"\n")
             else:
@@ -2690,8 +2786,15 @@ def main() -> int:
                         0 if args.summary_idle in {"0", "off"} else duration_ms(args.summary_idle)
                     )
 
+                    # The server once it exists: from then on a stop ends the accept loop between
+                    # two connections, and the requests in hand are answered.
+                    serving: list[Server] = []
+
                     def stop(signum: int, frame: object) -> None:
-                        raise KeyboardInterrupt
+                        if serving and not serving[0].finishing:
+                            serving[0].finish()
+                        else:
+                            raise KeyboardInterrupt
 
                     signal.signal(signal.SIGTERM, stop)
                     dashboard = None
@@ -2739,10 +2842,14 @@ def main() -> int:
                         dashboard = Dashboard(store, args.dashboard_port)
                         store.dashboard = dashboard
                         dashboard.start()
-                    pid_file = store.root / daemon.PID
+                    # A request of the service to itself never waits for a restart: during one,
+                    # this is the service that is going.
+                    local_client.restart_wait = 0
                     try:
+                        # Before the socket answers, so that whoever connects can tell the version.
+                        daemon.write_record(store.root, args.on_demand, args.profile, args.config)
                         with Server(store, workers=args.workers, waiters=args.waiters) as server:
-                            atomic(pid_file, (str(os.getpid()) + "\n").encode())
+                            serving.append(server)
                             print(
                                 json.dumps({"ready": True, "socket": str(server.path)}), flush=True
                             )
@@ -2762,7 +2869,7 @@ def main() -> int:
                     except KeyboardInterrupt:
                         pass
                     finally:
-                        pid_file.unlink(missing_ok=True)
+                        daemon.clear_record(store.root)
                         if consolidation_loop is not None:
                             consolidation_loop.stop()
                         if embeddings is not None:
@@ -2800,10 +2907,14 @@ def main() -> int:
         extra = dict(exc.detail) if isinstance(exc, LocalError) else {}
         if code == "transport_unavailable" and "start" not in extra:
             extra["start"] = daemon.start_hint(args.profile)
+        if args.command == "hook":
+            hook_log.note(code=code)
         print(json.dumps({"error": code, "hint": hint(code), **extra}), file=sys.stderr)
         return 2
     except (OSError, ValueError):
         code = "local_io_or_configuration_error"
+        if args.command == "hook":
+            hook_log.note(code=code)
         print(json.dumps({"error": code, "hint": hint(code)}), file=sys.stderr)
         return 2
 

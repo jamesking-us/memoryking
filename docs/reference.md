@@ -42,6 +42,62 @@ Authoritative contracts:
 
 `@memoryking/contracts` supplies generated TypeScript declarations and Node runtime validators. It is built/packed locally, not published to npm, and is not a TypeScript transport SDK. Python exposes `load_strict`, `validate_contract`, `canonical_bytes` and `canonical_hash`. Canonical JSON is limited to 1 MiB/depth 64 with safe integral numbers and deterministic keys; validation does not authenticate a caller.
 
+## Compatibility
+
+Version 1.0 makes the promise below; until then a release may still change any of this, and the [changelog](../CHANGELOG.md) says so when one does. What is not named here is internal, whatever it is called in the code.
+
+**Stable** means that what worked keeps working in every later 1.x release. Something may be added (a command, an option, an argument, a result field, an error code), so ignore what you do not know. Nothing is removed or renamed, no field changes its type, nothing optional becomes required, and no accepted value or range is narrowed. **Experimental** means that it may change or go in any minor release, with a changelog entry. **Internal** means that it may change in any release without one.
+
+### What is stable
+
+| Surface | What you can rely on | What may change |
+| --- | --- | --- |
+| Command line: `memoryking`, `memoryking mcp`, `memoryking-hook` | Commands, options, arguments and their accepted values, except those named experimental below. Write options in full: an abbreviation (`--proj`) works today but is not covered, because a new option can make it ambiguous. | Defaults such as budgets and time limits, with a changelog entry. The wording of `--help`. |
+| Output of a command | The JSON a command prints, with `--json` or always (`capture`, `init`, `backup`, `restore`, `gc`, `credential issue`, `request` and others): fields and types. Refusals: `{"error", "hint"}` as JSON on stderr. | Text is for people and may change in any release, including the text of `status`, `doctor`, `setup`, `recall` and `grep`. The entries of a map of counts (`capacity`, `jobs`, `by_status`). |
+| Exit codes | `0`: done. `1`: it ran and something is wrong (`doctor` with a failed check, `vault import` with files skipped, `semantic enable` that could not enable), or the MCP bridge could not start. `2`: refused, or the command line was not understood. A hook (`memoryking hook`, `memoryking-hook`) never exits `2`, which a host reads as "block this": whatever went wrong is on stderr and it exits `0`, or `1` with `--strict`. | Nothing. |
+| Lean memory tools (`memoryking mcp`, the default) | Tool names, their arguments and limits; a reply is one text; a refusal is a JSON object with `error` and `hint`. | Descriptions and the wording and layout of a reply: a model reads them. A program uses `--json` or the full tools. |
+| Full memory tools (`--profile full`) | The same, and the fields of the JSON results. | A receipt's `diagnostics`, which explain how a briefing was put together. |
+| Commands in a host's files | Every hook and MCP bridge command line that `memoryking setup` or `hooks install` of any release wrote, and the bridge lines the guides gave before `setup` existed. They are accepted for all of 1.x, with no deprecation. | What a new `setup` run writes. What a hook adds to a session is text for a model. |
+| Protocol | The requests of [`retrieval-v1`](../contracts/retrieval-v1.schema.json), [`working-v1`](../contracts/working-v1.schema.json) (plans included) and [`handoff-v1`](../contracts/handoff-v1.schema.json), sent with `memoryking request` or the Python client. A receipt is replayed byte for byte while it is retained. | A change that breaks one becomes a `v2` beside it. |
+| Error codes | A [code](error-codes.md) keeps its name and meaning. | The hint. Which code a new check answers with. A code of an experimental feature goes with it. |
+| Python client | `memoryking.client` (`connect`, `MemoryKing`, the async clients), `memoryking.sdk.LocalClient`, `memoryking.shared_sdk.SharedClient`, their results in `memoryking.memory_api`, and `memoryking.domain.local.LocalError` with its `code`: arguments and fields. `python -m memoryking`, `python -m memoryking.hook_cli`, `python -m memoryking.adapters.stdio` and `pytest -p memoryking.pytest_plugin` start. | The contents of `.raw` beyond the protocol above. The methods named experimental below. |
+| Profile file (`~/.memoryking/config.toml`) and capabilities | A field or capability name keeps its meaning. | |
+| Environment variables | `MEMORYKING_PROFILE`, `MEMORYKING_CONFIG`, `MEMORYKING_SOCKET`, `MEMORYKING_CREDENTIAL`, `MEMORYKING_PROJECT`, `MEMORYKING_BINDINGS`, `MEMORYKING_MODELS`, `MEMORYKING_EMBEDDING_THREADS`, `MEMORYKING_SEMANTIC`, `MEMORYKING_RELAY`, `MEMORYKING_RELAY_PROFILE`, `MEMORYKING_RELAY_PYTHON`, `MEMORYKING_PROMPT_HOOK`, `MEMORYKING_TURN_HOOK`, `MEMORYKING_HOOK_LINES`, `MEMORYKING_HOOK_THIRD_PARTY`, `MEMORYKING_USER_PREFERENCES`; for the shared client `MEMORYKING_URL`, `MEMORYKING_TENANT`, `MEMORYKING_CA_FILE`. | Variables of the tests and tools. |
+| Container image of the local service | The entry point (`python -m memoryking`), the default `serve` command, the volumes `/data` and `/control`, the store in `/data/store` and `/control/store`, models in `/data/models`, the unprivileged user. | The base image and the Python version in it. |
+
+### What is experimental
+
+- **Commands:** `consolidate`, `draft-proposals`, `egress-audit`, `unreviewed`, and `embeddings` (use `semantic`). **Options:** `--egress-policy`, `--provider` and `--model` wherever they appear, and the `--consolidate-...` options of `serve`; also the egress policy file.
+- **The file `memoryking report` writes:** its fields may change until 1.0, and are then stable like other JSON; the command and its options are stable. That it holds no text, names or paths will not change.
+- **Protocols:** embedding, processing, experience (procedures, outcomes, ranking), inference, knowledge, repository, inspection and viewer, and the Python client's methods for them (`embedding`, `processing`, `experience`, `inference_status`, `knowledge`, `repository`, `inspection`, `atlas`, `user`, `user_project`). The commands `review`, `pin`, `trust`, `health`, `influence` and `user`, which use some of them, are stable, and so are the arguments of `memory_feedback`.
+- **The shared PostgreSQL service:** `memoryking-shared`, its HTTP routes, its image and Compose file. It has not been qualified in production. Its database and archives are still upgraded as described below.
+- **Integrations:** `memoryking.integrations`, because each follows a framework that changes, `memoryking.memory_tool`, `memoryking.providers`, `memoryking.harness_context` and the reference agent.
+- **TypeScript:** `@memoryking/client`, until it is published; `@memoryking/contracts` stays internal.
+- **The dashboard's agent endpoint** (`POST /api/v1/retrieval`) as a way in; the commands it carries are `retrieval-v1`. Metric names. The file layout of a Markdown vault.
+
+Internal: the dashboard's pages and its other routes, `memoryking relay` and what the two sides of a relay say to each other, the socket's own framing, the worker and migration programs, every Python module not named above, and the files inside a store, a control directory and a backup. Read and change those only through the commands. A client, a relay and the service they talk to must be the same version; after an upgrade a service that was started on demand restarts by itself ([deployment guide](deployment.md#upgrades-retention-and-removal)), one started another way is restarted by hand, and on Windows run setup again, which upgrades both sides.
+
+### Older stores and backups
+
+- **A store** made by any release from 0.1.0a1 on is opened by a later release, which brings it to its own format when the service starts, in one step, with no release in between. **A backup** made by any of them is restored by a later release, with the control directory it belongs to. A 1.x release reads every store and backup an earlier 1.x or 0.x release wrote, and 2.0 will read what 1.x wrote.
+- This is what the code accepts (SQLite formats 1 to 22, local backup formats 1 to 14, PostgreSQL schemas 1 to 17 and shared archive formats 1 to 14). The evidence that it works release by release is the upgrade test over every tagged release (roadmap [P14-1](roadmap.md#phase-14-after-090-before-10)), and its table governs: where it names something a release's store cannot do, that is the exception to this statement.
+- **Going back is not supported.** An older release refuses a store in a newer format (`schema_unsupported`). Take a backup before an upgrade; to go back, restore it with the older release and the control directory as it was then. A patch release never changes the format, so within one minor version you can go back.
+- A restore issues a new owner credential and retires the others, as [Backup and recovery](deployment.md#backup-and-recovery) describes.
+
+### Versions and deprecation
+
+- **Patch** (1.2.3 to 1.2.4): fixes. No stable surface changes, no store format changes.
+- **Minor** (1.2 to 1.3): additions, new defaults, changes to what is experimental, a new store format that is reached by upgrading, and the end of support for a Python version that no longer gets security fixes.
+- **Major** (1.x to 2.0): the only release that may remove or change something stable, and only what was deprecated before.
+- **Deprecated** means that it still works and has a replacement. It keeps working for the rest of the major version and for at least six months after the release that deprecated it. You are told in three places: a **Deprecated** section of that release's changelog, this page, and a line on stderr when a command uses it (for a tool argument, its description says so). A hook never prints such a line, because a host may show it or give it to a model.
+- **The exception** is a security fix that cannot keep the old behavior. It may come in any release, and the changelog says what breaks.
+
+Nothing is deprecated today.
+
+### What checks this
+
+`tests/test_compatibility.py` runs with the other tests. It compares the commands and options, the tools' arguments, the full tools' results, the JSON of the commands (from one disposable store), the protocol requests, error codes, environment variables, profile fields, image settings and Python client with a committed record, `tests/fixtures/compatibility/surfaces.json`, and fails on a change this page rules out; additions pass. It also gives the current parsers every hook and bridge command line that each tagged release's own setup writes (`host_commands.json` beside it). It checks form, not meaning: that a field still says what it said is held by each feature's own tests. It sees the result fields that its one store produces, and it does not run `stop`, `hooks install` or `dashboard open`. [Contributing](../CONTRIBUTING.md#compatibility) says how to change the record on purpose.
+
 ## Feature behavior
 
 **Knowledge.** Observations can be recalled without a model. Claims remain proposals until reviewed. Acceptance, quarantine, deprecation, attestation and partial replacement are explicit versioned actions. Constraint resolution is complete within its bounds and blocks on ambiguity, missing essential evidence or unknown applicability.
@@ -85,7 +141,8 @@ Each observation is embedded as one unit, its first 512 tokens. A long capture i
 | Shared request | Every HTTP, MCP and dashboard request carries one five-second budget from its first byte: waiting for a pooled connection, the connection checks and every statement in the request's transactions stop at that deadline, so a saturated pool or a slow query returns `service_busy` or `service_unavailable` inside the budget rather than after it. A lock timeout, statement timeout or cancel, deadlock or serialization failure inside a transaction answers `service_busy` with 429 (a warning is logged with the SQLSTATE only); a saturated pool answers it with 503. A request for a tenant that does not exist answers exactly as a credential that does not verify does (400 `invalid_token`). |
 | Query | Up to 32 distinct searchable terms (about 120 common function words are not searchable; word forms count as one term). Longer queries are searched on their leading terms and the receipt diagnostics record `query_terms_truncated`. |
 | Reranker window | The cross-encoder reorders at most the top 16 fused candidates per briefing, one call of at most 16 pairs, 256 tokens per pair with the text cut first, on up to four CPU threads; it runs only when the briefing asks and a model is loaded. |
-| Candidate window | At most 256 candidates per briefing, chosen by informativeness: exact anchors first (at most 128), then the records holding every query term, then all but the most common, and so on to the rarest term alone, then the other terms one at a time from rare to common, each step newest first, with at most 14 searches per briefing. Every search is filtered by tenant, project, deletion, recorded position, readers and holds before its limit. `candidate_limit_reached` is true when more than 256 qualify. A store whose lexical index is not rebuilt yet keeps the previous per-term windows (each term's 256 newest matches) and reports configuration `lexical-v1`. |
+| Candidate window | At most 256 candidates per briefing. A briefing that names no `min_score_ppm` takes the records with the highest sum of the rarity of the query's words they hold, adjusted for length, from the whole store (up to 4,096 records read a word and 16,384 in all), with 32 places kept for long records. One that names `min_score_ppm`, as the prompt hook does, chooses by steps: exact anchors first (at most 128), then the records holding every query term, then all but the most common, and so on to the rarest term alone, then the other terms one at a time from rare to common, each step newest first, with at most 14 searches per briefing. In both, every search is filtered by tenant, project, deletion, recorded position, readers and holds before its limit. `candidate_limit_reached` is true when more than 256 qualify. A store whose lexical index is not rebuilt yet keeps the previous per-term windows (each term's 256 newest matches) and reports configuration `lexical-v1`. |
+| Worded differently | Without semantic search a record that shares no word (or word form) with the question is not found; on the synthetic short-notes store none of 20 such questions was, and 5 of them were answered "No relevant memory" though a note holds the answer. With semantic search 5 of 20 were found. Ask again in the words the notes may use, or use `grep`. |
 | Lexical statistics | Per project: documents and total length (`lexical_projects`) and documents per index term (`lexical_terms`, at most 4,096 distinct terms counted per observation), maintained at capture, purge and reindex; `lexical_state` records whether a tenant's index is `current`, `rebuilding` or `legacy`. SQLite schema 16, shared schema 11, shared archive schema 9, SQLite backup schema 11. |
 | Policy journal | 256 KiB per signed record, enforced before writing (`journal_record_limit`) and on reading. A torn final line beyond the anchored sequence is discarded on the next append; damage anywhere else stays fatal. A database that has applied more records than the verified journal holds fails closed at open with `journal_rollback`. Records are verified incrementally per process. Operation records (new ones) go to a separate operations log in 4 MiB segments, compacted only when a retained backup holds them and every operation in them is resolved; consumed identities are kept for ever. Unapplied records are applied outside the request budget (statements up to 15 minutes in the shared profile), listed by `memoryking journal pending` / `memoryking.shared journal-pending`, and never skipped. |
 | Conversation | 128 messages per conversation through `AuthorizedConversation` (a dispatch carries up to 127, leaving room for the reply); the request as a whole stays within 96 KiB, or the provider's smaller `max_request_bytes`. |
@@ -94,8 +151,12 @@ Each observation is embedded as one unit, its first 512 tokens. A long capture i
 | Quote | One quote per observation per briefing (a text briefing that names no count may add further quotes of a long record, below), at most 4,096 bytes (a text briefing that names no count quotes at most 2,500 bytes, and later long records start at 600 bytes, or at 500 for a question that asks for a count or a total, and are widened with what is left; see [Context coverage](#context-coverage); only observations over 4,096 bytes are split into passages, at query time; an observation of more than six passages also scores by its best passage when that beats its whole text): the whole observation when it fits, else its best passage with adjacent passages that score at least three quarters as well, with exact byte offsets (`excerpt_start_byte`, `excerpt_end_byte`, `source_bytes`) that `fetch` returns exactly (a fetch range is at most 16,384 bytes). A text briefing that names no count also quotes up to three further passages of a record of more than six passages, each at most 700 bytes, each its own item of the same observation with its own range, only when it scores at least 30% as well as the best passage and does not touch another quote of the record; they are not counted among the matches; see "Several passages of one long record in a text briefing" under [Semantic search](#semantic-search). Passages (`passages-v1`) are about 1,000 characters, at most 1,200 (1,500 with a joined last piece), cut after sentence ends and paragraph ends, never inside a code or path line. |
 | One answer per fact | Collapsed duplicates and superseded versions are named in the kept item: `also_recorded_in` and `supersedes` (`count` and at most 16 `references`), `evidence_not_repeated` on an accepted claim; the receipt depends on every one of them, and a text briefing never lists one of them again among the turns beside what it shows (the trace counts those as `neighbours_not_repeated`, present only when it happened). A short later note that states an earlier one again with another value is listed before it and the earlier one carries `may_be_replaced_by` (`count`, `references`, `basis` `marked_as_change` or `restated_with_new_value`, `review` `unreviewed`); the trace counts them as `may_be_replaced`. Observation items carry `recorded_ms`, the time the store recorded them. |
 | Briefing | Full response must fit requested budget; essentials are not silently truncated. A useful result can still be blocked or insufficient. `format: "text"` returns a cited Markdown rendering in an envelope with the same receipt; the token count is of the rendered text. Selection is by relevance; the rendering lists observations newest first with their observed day and, with two or more, one line that the later record is current unless it says otherwise; an observation whose source names third-party text (`tool`, `web`, `fetch`, `<host>-tool`) is labelled and fenced with a fence longer than any backtick run in its text. |
+| Hook text on Codex | Codex passes on at most 10,000 bytes of one hook's text whole (2,500 tokens of four bytes), so the start and prompt hooks keep theirs within 9,500 bytes there, about half of what the start briefing's 6,000-token budget allows; constraints that do not fit, one accepted record too long to show, or a `--budget` in the hook's command go over it, and Codex then shows the two ends and the path of a file with the rest. Codex runs no hook its user has not reviewed (`/hooks`). [Codex](agent-guide.md#codex). |
 | Line search | The `grep` action (lean `grep`, full `memory_grep`, `memoryking grep`): 1 to 8 required words or phrases and up to 16 alternatives, each 1 to 128 characters (the lean tool takes each set as one text, words separated by spaces and a phrase in double quotes); `offset` up to 1,000,000 matching lines. Default budget 8,000 tokens. A line longer than 400 characters is shown as 400 characters around its first match. One search reads at most 20,000 candidate records or 2.5 seconds, then says `partial` with the counts so far (`at_least`) and how to narrow; the reply stays under 768 KiB. While the store's lexical index is `legacy` or `rebuilding` (after an upgrade, until the service's own rebuild finishes) the records the rebuild has not reached are read whole within the same limits; the reply then carries `lexical_index` (the state) and the warning `lexical_index_rebuilding`, and `searched` counts the records it had to read. Services before this release refused with `lexical_index_not_current` instead. |
 | Authorization | Five-second evaluation-to-commit/first-byte deadline, with UTC and monotonic checks. |
+| What a limited reader can still infer | Text, names, counts and cursors cover readable records only, but some signals describe the whole project or tenant: positions, frontiers and policy/purge epochs (how much is recorded, not what); the document count and average length behind a relevance score, and how rare a word is once a readable record holds it; the count of vectors scanned and an index's progress; a plan listing's cursor and the `busy` answer of a consolidation pass (that there are other tasks or recent records). Proposing a claim under a key already in use, or saving to a task another principal writes, is refused, which tells that the key or task exists. A project's reviewer sees the id and note of every open retirement request, and a reader the ids of pinned records, without the text of those it may not read. How long a search takes was not measured as a signal. |
+| What a purge leaves | Nothing in the local store's search index, write-ahead log and later backups. Earlier backups and exports keep the text until they are deleted, and the shared profile's database keeps deleted rows until PostgreSQL vacuums them. A store that purged records before this release holds their words in its index until its next purge or one `memoryking gc`. |
+| Text from memory given to a model | Rendered pages mark lines that imitate the page's own headings, citations or status line with a backslash; the structured packet and `fetch` are verbatim. Other instruction-like text is shown as written, labelled as evidence: a model may still follow it. |
 | Idempotency | Replay bodies retained for 30 days; expired/deleted results do not free a consumed identity. |
 | Generic jobs | 30-second leases, five attempts, bounded retry backoff, 1,000 unfinished jobs and four live leases per tenant. Jobs reset by a `reindex` or restore are backlog the daemon rebuilds, not new captures, and do not count toward the 1,000. The local daemon completes `audit_probe` jobs itself between requests, so a default installation never needs a worker to keep capturing. |
 | Mandatory resolution | 256 candidate revisions/bindings and 65,536 atom-binding work units; overflow blocks. Only revisions accepted as of the queried recorded position count toward the 256 (a purged accepted one still counts and still blocks): unreviewed drafts, rejected and deprecated revisions never crowd out accepted knowledge or constraints. The reviewer diagnostic (`diagnostic: true` on the knowledge `query`, which the dashboard's Review view uses) is a listing, not resolution, so it pages instead of blocking: it returns the newest 256 revisions of any state, oldest first, with `truncated` and, when truncated, `next_before_position`; pass that as `before_position` to list the next older 256. The procedure listing (`diagnostic: true` on the experience `query`) pages the same way, and a page is also cut to stay under the response limit, so large procedures can give fewer than 256 per page; active-procedure resolution for a briefing is unchanged and still blocks above 256 procedure revisions. |
@@ -507,6 +568,20 @@ Each imported row becomes restricted historical evidence; legacy approval and ro
 
 `memoryking influence OBSERVATION --project P` (or `--json`), the Memory view **Where did this go**, and the `inspection` socket operation's `influence` action list every record built on one observation and who received them: the claims that cite it; the checkpoints, handoffs, summaries and experience records that recorded a dependency on it or on anything derived from it (the same fixed point a purge follows, read without changing anything); the retained briefings, fetches, reruns and graph pages that included it, each with its principal and time; and the sorted set of principals those reached. Lists are bounded to 256 entries each and truncation is named. It requires the admin capability, because it reveals who read what. It covers recorded dependencies in this project and retained deliveries only: a delivery whose retention expired, a prior export, a provider dispatch or a backup leaves no record here, and the report says so in its coverage field. This is the causal-attribution view the memory-poisoning literature asks for, built from the receipts MemoryKing already keeps.
 
+### The running service in `status` and `doctor`
+
+`memoryking status` on the store's own machine has a `Service` line, and `status --json` an object `service` (not through a relay, where Windows' `doctor` shows the store side's checks). `doctor` has the same as a finding, a warning when the service is older or newer.
+
+| Field | Meaning |
+|---|---|
+| `state` | `current`, `older` or `newer` than the installed package; `unknown` when it cannot be told |
+| `version` | The running service's version; null for a release before 0.10, which did not record it (`state` is then `older`) |
+| `installed` | The version of the package that ran the command |
+| `on_demand` | true when MemoryKing started the service, false when someone else did, null when that cannot be told |
+| `pid` | The service's process |
+| `restart_failed` | The error code of a restart that failed in the last ten minutes, or null |
+| `advice` | What to do, or null when nothing is needed |
+
 ### Memory health
 
 `memoryking health --project P [--days N] [--json]`, the **Memory health** section at the top of the dashboard's Jobs & health view, and the `inspection` operation's `health` action (admin; `days` 1 to 365, default 30) report whether memory is paying for itself from records the store already keeps. Every figure is a count or a ratio of counts over one project; no text and no principal is named. `observations`: live, captured in the window, held, purged, reached by a retained delivery in the window, and never delivered (with a share in millionths). `briefings`: retained briefings in the window by status, the share that ended `no_relevant_memory`, and deliveries of every kind. `feedback`: the latest revision of each actor's vote on each item, counted once if recorded in the window, by usefulness and by use, with the helpful share of rated votes. `claims`: the latest revision of every non-procedure family by state, quarantined, retired because cited evidence was purged (`evidence_purged`), and replaced by a successor (`superseded`). `backlog`: proposals waiting for review, the oldest age, and the oldest 16 (`truncated` says if more wait). `signals`: one line each for `feedback`, `briefings`, `backlog`, `evidence` and `reach` at level `ok`, `watch`, `attention` or `unknown`. Thresholds are fixed, not learned: a ratio needs 5 rated votes or 5 briefings before it speaks; under half helpful, over half empty, or over a quarter budget-starved is `watch`; any harmful or misleading vote, a quarantined claim, or a proposal waiting more than 7 days is `attention`; lost evidence is `watch`; reach is judged from 20 observations and is `watch` when more than nine in ten reached no delivery. Coverage: retained deliveries in the window only (an expired delivery leaves no record), so reach is a floor.
@@ -714,6 +789,17 @@ Records in a resolved range are raised, never filtered: an observation by its ob
 
 Both read through the `inspection` operation's `catalog` action (read capability): `kind` `observations` (default) or `claims`; filters `source`, `name` (a file and its versions; `_` is literal) and `id`; `after` and `limit` (1 to 512, default 256) page newest first by position (`next_after` continues); `text: false` omits text. Observations are the visible ones only; claims are the latest unpurged knowledge revision per family, accepted ones for every reader and every state for a reviewer (`reviewer` in the reply). A page carries at most 192 KiB of text. Catalog reads leave no delivery record; `fetch` does.
 
+### What a save repeats
+
+The `inspection` operation's `repeats` action (read capability; `project`, `observation`) takes a saved record the caller may read and returns up to three earlier ones: `items` with `id`, `kind` (`repeat` or `changed_value`), `source`, `position`, `observed_at_ms`, `excerpt` (at most 160 characters) and, in the user's own scope, `scope`; `more`; `recorded_ms`; and `checked`: `complete`, `partial` (the time was over), `index_rebuilding` (only byte-identical text was looked for) or `not_checked` (a record of a hook or a third party). The lean `remember` and `correct`, the CLI's `capture` and the Python client ask it after a save. A held capture is not checked, and a credential without `read` is told nothing.
+
+- *Repeat:* the same text without case, spacing and end punctuation, or sentences that make up half of the new note's words stand in the older one too, with the same words in the same order but for about a fifth, the same numbers and the same negations.
+- *Another value:* a sentence of each is about the same thing (the same words by stem, without the value and what says why or when) and holds a different number, amount, version, time, weekday, quoted name, path or on/off. Another environment, a count of work done ("added 3 tests"), a date and a ticket number are not values.
+- *Whose records:* those a briefing would show the caller, in the note's own project or user scope: not records it may not read, held, purged, replaced or asked to be retired. The search words come from the note alone, so hidden records do not change the answer.
+- *Bounds:* the service stops after 150 ms between two steps and the caller waits one second at most; the shortest 60 matches of each of at most nine index searches are read, and 16,384 characters of a note are compared sentence by sentence.
+
+Measured on a synthetic store of 2,295 short notes, on facts held back while the rule was written: 16 of 16 exact and 15 of 16 nearly exact repeats named, 15 of 16 changed values in the same sentence, 11 of 16 worded freely, **none of 16 repeats in other words**, and no false alarm in 216 other saves (6 in 1,100 on the development seeds). On a busy shared machine a save took 89 to 97 ms at the median instead of 28 to 31 (p95 183 to 197 ms), and with 20,000 notes 200 to 212 ms instead of 31 to 33 (p95 251 to 274 ms), where the check mostly ends at its time bound. [Record](../benchmarks/longhaul/results/2026-12-23-offline-saved-again-p14-6.md).
+
 ### Dashboard plans
 
 `GET /api/plans/{project}` (optional `cursor`) and `GET /api/plans/{project}/{plan}` on a signed-in session return the project's structured plans and one plan's detail with computed progress, under the same session, `Host`/`Origin` and project-access checks as the other dashboard reads; they accept no mutations and no other query parameters. **Task activity** shows the plans beside ordinary checkpoints.
@@ -893,6 +979,128 @@ The dashboard shows the agent-reported lifecycle separately from computed progre
 
 `memoryking setup HOST` without `--project` files memory by folder ([design](design.md#each-folder-is-its-own-project)); with `--project NAME` everything is one project, as before. The hook and the bridge take `--per-folder` in place of `--project`, and the user-level hooks also carry `--user-level`. `memoryking --profile default folders [list|point FOLDER PROJECT|remove FOLDER] [--json]` lists the record in the control directory (`folders.json`), points a folder at a named project (granting the agent on it with the owner's authority, making the project when new) or forgets a folder's entry (the project and its memory stay). On Windows the record is on the store side (WSL2 or the container): the hooks and the bridge resolve the session's folder on Windows and pass its key (`c:\users\me\src\app`: lower case, backslashes, no long-path prefix) to the relay, `memoryking relay --folder KEY`, which finds or makes the project there and names it in its first line; `memoryking --relay wsl:DISTRO folders ...` typed on Windows runs the same command on the store side with the relay profile (default `default`). Limits: the local profile, on macOS and Linux or through a Windows store side; with the shared PostgreSQL profile setup without `--project` stops with `per_folder_unsupported`, as does a per-folder hook or bridge that reaches a relay from macOS or Linux. The record holds at most 1,000 folders. The error codes `per_folder_unsupported`, `folder_path_unsupported`, `folder_record_invalid`, `folder_project_unavailable` and `folder_unknown` are in [error codes](error-codes.md).
 
+## The field report
+
+`memoryking report` writes one JSON file about an installation that is safe to send to somebody else: what is needed to understand a problem, and no word of yours. It is written to `memoryking-report.json` in the current directory, or to `--output FILE`, for you to read; a summary goes to the terminal. Nothing is sent. Only an earlier report is replaced (`report_output_exists` for any other file).
+
+It takes the same options as `doctor` (`--profile`, or `--store`, `--control`, `--socket`, `--credential`, `--backup-dir`, `--backup-every`); without a profile or a store it uses the profile `default`, or the first there is. It starts, changes and upgrades nothing: it reads the store beside a running service or without one, and asks the service for `status` only when it answers. What it cannot read is null with a code in `not_reported`, and the rest is still written: with the service down, a store in an older format, or a damaged store or control directory. On Windows, or with `--relay`, the store is on the other side, so only the sections about this side are filled; run it there for the rest.
+
+**What it can hold.** Every value is a whole number, true or false, a version made of digits, or a word from a fixed set in the code (`memoryking/domain/field_report.py`). That is a closed list which every value is checked against, not a filter over text: a value that does not fit is left out with the code `value_refused`. A source, error or name that is not MemoryKing's own is counted as `other`. The counts themselves (how many records, projects and credentials, how large, how old) do say something about how much you use it; read the file before you send it.
+
+**Who counts what.** With an administrator's credential (the owner's profile, as for `doctor`) everything is counted. With an agent's credential only the records it may read and its own deliveries are; the sections about the whole store (`store`, `credentials`, `capacity`, `word_index`, `semantic`, `hook_runs`, `service_log`, `backups`) are `not_permitted`, and `records.held`, `purged` and `claims` are null.
+
+**The hooks' log.** Each run of a hook adds one line to `hook-log` in the profile's control directory: the time, which hook and host, how long it took, how many characters it gave the host, and the error code if it failed. Nothing of the session, its folder or its text is written. The file is cut over to `hook-log.old` at 256 KiB. A hook through a relay leaves no line.
+
+`*` stands for a word of a fixed set, `[]` for the entries of a list. A section that was not gathered is null as a whole.
+
+| Field | What it holds |
+| --- | --- |
+| `report` | Always `memoryking-field-report`. |
+| `format` | The version of this list of fields, 1. |
+| `created_ms` | When the report was made, in milliseconds since 1970 (UTC). |
+| `authority` | Whose counts these are: `administrator` (everything), `credential` (only what the credential may read) or `none` (no store could be counted). |
+| `versions.memoryking` | The installed package. A version is digits and dots with a pre-release suffix; a local suffix (`+...`) is left out. |
+| `versions.python` | Python. |
+| `versions.sqlite` | The SQLite library Python uses. |
+| `versions.onnxruntime` | Semantic search's runtime; null when it is not installed, as for the next three. |
+| `versions.numpy` | numpy. |
+| `versions.tokenizers` | tokenizers. |
+| `versions.tiktoken` | tiktoken, the exact token counter. |
+| `platform.system` | `linux`, `macos`, `windows` or `other`. |
+| `platform.machine` | `x86_64`, `arm64` or `other`. |
+| `platform.wsl` | Whether it runs inside WSL. |
+| `platform.container` | Whether it runs inside a container. |
+| `profiles` | How many profiles the profiles file has; null when it cannot be read. |
+| `distinct_stores` | How many different stores those profiles name. |
+| `hosts.*.hooks[]` | For `claude-code`, `codex` and `grok-build`: the MemoryKing hooks the host has (`session-start`, `prompt`, `turn`, `pre-compact`, `session-end`). |
+| `hosts.*.memory_tools` | Whether the host has a MemoryKing MCP entry. |
+| `hosts.*.one_store` | Whether its hooks and its memory tools use the same store; null when it has not both or they cannot be compared. |
+| `service.running` | Whether the service answers on its socket. |
+| `service.starts_on_demand` | Whether the profile lets it start by itself; null without a profile. |
+| `service.answer_ms` | How long it took to answer `status`; null when it was not asked or refused. |
+| `service.version` | The version the running service wrote down when it started; null when it wrote none, as releases before that did not. |
+| `service.version_matches` | Whether that is the installed package's version. |
+| `store.format` | The store's format (SQLite `user_version`). |
+| `store.current_format` | The format this package brings a store to. |
+| `store.position` | How many events the store has recorded. |
+| `store.database_bytes` | Size of the database file. |
+| `store.free_bytes` | Bytes in it that hold nothing any more. |
+| `store.write_ahead_bytes` | Size of its write-ahead file. |
+| `store.text_files` | Files that hold record text. |
+| `store.text_bytes` | Their size together. |
+| `store.control_bytes` | Size of the control directory. |
+| `records.total` | Records that are not purged. |
+| `records.held` | Of those, how many are held for review. |
+| `records.purged` | Records purged. |
+| `records.private` | Records that name who may read them. |
+| `records.claims` | Claims, in any state. |
+| `records.distinct_sources` | How many different sources the records name. |
+| `records.by_length.*` | Records by bytes of text: `under_200`, `under_500`, `under_1000`, `under_2000`, `under_4000`, `under_8000`, `under_16000`, `16000_or_more`, `unknown`. |
+| `records.by_age.*` | Records by when they were observed: `under_1_day`, `under_7_days`, `under_30_days`, `under_90_days`, `under_1_year`, `1_year_or_more`, `in_the_future`. |
+| `records.by_source.*` | Records by MemoryKing's own sources: `HOST-session`, `HOST-compact`, `HOST-tool`, `user-HOST`, `user-HOST-preference` for the hosts `claude`, `codex` and `grok`; `agent`, `cli`, `setup`; every other source together as `other`. |
+| `projects.total` | Projects that hold records. |
+| `projects.user_scopes` | User scopes that hold records. |
+| `projects.largest_records` | Records in the largest of either. |
+| `credentials.principals` | Principals with a grant. |
+| `credentials.grants` | Grants. |
+| `credentials.expired` | Grants that have expired. |
+| `capacity.*.used` | For each bounded resource that `status` lists: how much is used. |
+| `capacity.*.limit` | Its limit. |
+| `word_index.state` | `current`, `rebuilding` or `legacy`. |
+| `word_index.configuration` | The format in use: `lexical-v1`, `lexical-v2` or `other`. |
+| `word_index.percent_complete` | How much of it is in the current format. |
+| `word_index.records_left` | Records still to rewrite. |
+| `semantic.loaded` | Whether the service has a model loaded; null when it was not asked. |
+| `semantic.model` | Which: `bge-small-en-v1-5-onnx`, `minilm-l6-v2-onnx` or `other`. |
+| `semantic.indexes[].model` | One entry per project and model, without the project's name: the model, recognised by its fingerprint. |
+| `semantic.indexes[].enabled` | Whether the index is on. |
+| `semantic.indexes[].in_use` | Whether it is of the loaded model; null when the service was not asked. |
+| `semantic.indexes[].vectors` | Vectors in it. |
+| `semantic.indexes[].records` | Records of its project (0 when the index is off, as for the next four). |
+| `semantic.indexes[].indexed` | Of those, how many have a vector. |
+| `semantic.indexes[].withheld` | Records the indexer may not read. |
+| `semantic.indexes[].failed` | Records that failed. |
+| `semantic.indexes[].left` | Records still to index. |
+| `semantic.indexes[].percent_indexed` | The share indexed. |
+| `semantic.indexes[].stalled` | `no_jobs` or `no_progress` when it cannot get further; else null. |
+| `semantic.indexes[].error` | The code its last claim failed with, when it is stalled. |
+| `semantic.indexes[].jobs.*` | Its jobs by state: `pending`, `leased`, `complete`, `noop`, `dead`, `withheld`, `other`. |
+| `semantic.indexes[].never_attempted` | Pending jobs nobody has tried yet. |
+| `deliveries.*.total` | Deliveries still kept, by kind: `brief` (a briefing as text), `brief_packet` (one as JSON, as the prompt hook asks for), `session_start`, `grep`, `checkpoint_resume`, `adapter_resume`, `atlas`, `other`. |
+| `deliveries.*.last_7_days` | Of those, the ones of the last seven days. |
+| `deliveries.*.nothing_relevant` | How many found no relevant memory. |
+| `deliveries.*.over_budget` | How many did not fit their budget. |
+| `deliveries.*.at_least_90_percent_of_budget` | How many used at least nine tenths of it. |
+| `deliveries.*.median_tokens` | Median size in tokens. |
+| `deliveries.*.largest_tokens` | The largest. |
+| `deliveries.*.median_budget` | Median budget in tokens. |
+| `deliveries.*.median_bytes` | Median size in bytes. |
+| `hook_runs.by_hook.*.total` | Runs of each hook in the hooks' log. |
+| `hook_runs.by_hook.*.last_7_days` | Of those, the ones of the last seven days. |
+| `hook_runs.by_hook.*.failed` | How many ended in an error. |
+| `hook_runs.by_hook.*.median_ms` | Median time of a run, without the start of Python. |
+| `hook_runs.by_hook.*.p90_ms` | The time nine in ten runs stayed within. |
+| `hook_runs.by_hook.*.largest_ms` | The longest. |
+| `hook_runs.by_hook.*.median_output_chars` | Median length of what the hook gave the host. |
+| `hook_runs.by_hook.*.failures.*` | Failed runs by error code. |
+| `hook_runs.in_background` | Captures a background worker did for a hook. |
+| `hook_runs.background_failures.*` | Those that failed, by error code. |
+| `hook_runs.unreadable_lines` | Lines of the log that are not in its form. |
+| `hook_runs.captures_waiting` | Captures still waiting for a worker. |
+| `hook_runs.captures_retried` | Of those, the ones that have failed before. |
+| `service_log.bytes` | Size of `daemon.log`. |
+| `service_log.events.*` | Lines in its newest 2 MiB that tell of trouble: `internal_error`, `service_busy`, `attempt_failed`, `paused`, `enable_skipped`, `child_failed`. |
+| `service_log.errors.*` | The errors those lines name: an error code, one of Python's or SQLite's own exception names, or `other`. |
+| `backups.scheduled` | Whether the profile schedules backups. |
+| `backups.complete` | Complete backups in its directory. |
+| `backups.newest_age_hours` | Age of the newest. |
+| `doctor[].check` | One entry per finding of `doctor`: which check, by its name with `_` for spaces, or `other`. |
+| `doctor[].level` | `ok`, `warn` or `fail`. |
+| `doctor[].error` | The error code of a check that met one. |
+| `not_reported.*` | For each section that is null or could only be filled in part (or `authority`): why. |
+
+A reason in `not_reported` is one of the [error codes](error-codes.md) or: `not_permitted` (the credential may not count it), `no_store` (no profile and no store), `store_missing`, `store_unreadable` (damaged or locked), `older_format` (the store's format lacks what is counted, until the service upgrades it), `control_unreadable`, `credential_unreadable`, `file_unreadable`, `value_refused`, `unexpected`.
+
 ## Troubleshooting
 
 Every error reply carries a `hint` beside its `error` code, and the complete list is in [error codes](error-codes.md), generated from the same table. The most common results:
@@ -972,8 +1180,8 @@ Each read rechecks current backend and subject generations, grants, configuratio
 revisions, source history and policy/purge epochs. It applies the subject's reader
 lists and holds. The response contains at most 32 candidates' visible observations,
 without native signed observation handles, and a subject-actor receipt hashing the
-entire response. A nonempty cursor can accompany an empty page because invisible
-candidates are consumed. Cursors are signed context/query/lease bindings, not new
+entire response. Only observations the subject may read are candidates, so an empty
+page and a cursor say nothing of the others. Cursors are signed context/query/lease bindings, not new
 read authority. A single item exceeding the page bounds yields a content-free
 `oversize` position notice; subsequent rows remain reachable through the cursor.
 
@@ -994,9 +1202,8 @@ A query may not contain a NUL character (`input_invalid`; the native `read` answ
 - A second concurrent read of the same lease is refused with `service_busy` (a retryable
   429 on the shared transport); the client retries. On the shared profile an exchange waits
   up to half a second for the tenant's admission lock and then answers the same way.
-- Candidates are taken 32 at a time and filtered afterwards, as in the native read, so a
-  subject who can see few records in a large project pages through many empty pages, and
-  cursor positions show roughly how many candidates were skipped.
+- Positions are numbered across the whole tenant, so the gaps between those a subject sees
+  show roughly how much was recorded that it does not see.
 - Exchange and read responses show the tenant's policy and purge epochs.
 
 A lease does not extend the source's five-second release deadline. Current

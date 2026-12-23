@@ -15,6 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 # Steps that create a memory store, which Windows does not hold (it runs in WSL2 or the
 # container there): on Windows they are reported as not applicable, never as passed.
 STORE_STEPS = {
+    "tools/upgrade_matrix.py",
     "tools/run_conformance.py",
     "tools/evidence_recall.py",
     "tools/retrieval_benchmark.py",
@@ -54,6 +55,13 @@ def main():
         # Every Windows entry point run to its end here as well, named so that the evidence
         # of a release shows them (they are also part of the suite above).
         [sys.executable, "-m", "unittest", "-v", *WINDOWS_PATH_TESTS],
+        # An installation made by every tagged release, upgraded to this code (needs the tags).
+        [
+            sys.executable,
+            "tools/upgrade_matrix.py",
+            "--output",
+            "tmp/checks/upgrade-matrix.json",
+        ],
         [sys.executable, "tools/run_conformance.py", "--output", "tmp/checks/scenarios.json"],
         [sys.executable, "tools/check_docs.py"],
         [

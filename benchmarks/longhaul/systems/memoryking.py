@@ -62,7 +62,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from memoryking import __version__, hooks, host_hooks, reviewing, setup_host
+from memoryking import (
+    __version__,
+    hook_log,
+    hook_spool,
+    hooks,
+    host_hooks,
+    reviewing,
+    setup_host,
+)
 from memoryking.adapters import mcp_common
 from memoryking.adapters.local_ipc import Server, request
 from memoryking.adapters.local_store import LocalStore
@@ -222,6 +230,7 @@ class MemoryKing:
         self._granted: set[tuple[str, str]] = set()
         self.retrieval_note: dict = {}
         self.hook_path = ""
+        self._hook_lines = 0  # lines of the hook log before the session
 
     # ------------------------------------------------------------------ paths
 
@@ -765,6 +774,81 @@ class MemoryKing:
         self._scope = scope
         self.baseline = self.baseline or self._counts(scope)
         return HostConfig({}, {}, files, allowed, {}, "")
+
+    def host_codex(self, workdir: Path, scope: Scope) -> HostConfig:
+        """What `memoryking setup codex` installs, for a session whose `CODEX_HOME` is the fresh
+        home's `.codex` (the driver sets it): the bridge as setup's marked block in `config.toml`
+        (the lean profile) and the hooks in `hooks.json` (the start briefing, the prompt-time
+        recall, the save after each turn, before compaction and at the end), each built by the
+        code setup calls. As for the other hosts the bridge and the hooks name the run's socket
+        and credential where setup names a store profile. Setup writes no instruction file."""
+        self._start_daemon()
+        cred = self._credential(scope)
+        # `install` merges with a hooks file already at Codex's place: the driver's own
+        # CODEX_HOME is never read, so nothing of the machine's own Codex reaches a run.
+        own = os.environ.pop("CODEX_HOME", None)
+        try:
+            installed = host_hooks.install(
+                host="codex",
+                scope="user",
+                project=scope.project,
+                cwd=Path(workdir),
+                home=Path(workdir) / ".unused-home",
+                socket=self.socket,
+                credential=cred,
+                tools="mcp",
+                write=False,
+                prompts=self.prompts,
+            )
+        finally:
+            if own is not None:
+                os.environ["CODEX_HOME"] = own
+        bridge = [sys.executable, "-m", "memoryking", "mcp", "--socket", str(self.socket)]
+        bridge += ["--credential", str(cred), "--project", scope.project, "--profile", "lean"]
+        files = {
+            "~/.codex/config.toml": setup_host.codex_with("", setup_host.codex_block(bridge)),
+            "~/.codex/hooks.json": json.dumps(installed["config"], indent=2) + "\n",
+        }
+        allowed = [f"mcp__memoryking__{t}" for t in bridge_tools(bridge)]
+        self._scope = scope
+        self.baseline = self.baseline or self._counts(scope)
+        self._hook_lines = len(list(hook_log.lines(cred.parent)))
+        return HostConfig({}, {}, files, allowed, {}, "")
+
+    def settle(self, timeout: float) -> dict:
+        """Wait, for at most `timeout` seconds, until the background workers that the
+        after-turn and session-end hooks hand the transcript to have stored it: on Codex they
+        outlive the session. Says how long that took and how many hand-overs are left."""
+        assert self.root is not None
+        spool, started = self.root / "agents" / hook_spool.DIRECTORY, time.monotonic()
+
+        def waiting() -> int:
+            return sum(1 for _ in spool.glob("*.json")) if spool.is_dir() else 0
+
+        left = waiting()
+        while left and time.monotonic() - started < timeout:
+            time.sleep(0.1)
+            left = waiting()
+        return {"settle_seconds": round(time.monotonic() - started, 2), "not_stored": left}
+
+    def hook_runs(self) -> dict:
+        """The hook runs since `host_codex`, from MemoryKing's own hook log: for each hook how
+        often it ran, the longest run, the characters it gave the host, and the codes of those
+        that failed. The host's own output is not needed for it."""
+        assert self.root is not None
+        runs: dict[str, dict] = {}
+        lines = list(hook_log.lines(self.root / "agents"))[self._hook_lines :]
+        for line in lines:
+            if not isinstance(line, dict):
+                continue
+            name = str(line.get("kind")) + (" (background)" if line.get("background") else "")
+            seen = runs.setdefault(name, {"runs": 0, "longest_ms": 0, "chars": 0, "failed": {}})
+            seen["runs"] += 1
+            seen["longest_ms"] = max(seen["longest_ms"], int(line.get("ms") or 0))
+            seen["chars"] += int(line.get("chars") or 0)
+            if line.get("code"):
+                seen["failed"][line["code"]] = seen["failed"].get(line["code"], 0) + 1
+        return runs
 
     # ------------------------------------------------------------ T5 retrieval
 

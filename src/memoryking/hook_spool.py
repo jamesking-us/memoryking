@@ -276,7 +276,7 @@ def finish(args: Any, record: Path, started_with: list[str]) -> int:
     """The worker: do what the record says. `started_with` is the worker's own command line.
     The record is removed when the capture is stored (or there was nothing to store) and kept,
     with one more try counted, when it could not be. A record that is not valid is removed."""
-    from memoryking import host_hooks
+    from memoryking import hook_log, host_hooks
     from memoryking.adapters.local_files import atomic
 
     mine = started_with[:-2] if started_with[-2:-1] == ["--spool"] else None
@@ -355,6 +355,7 @@ def finish(args: Any, record: Path, started_with: list[str]) -> int:
         code = exc.code if isinstance(exc, LocalError) else type(exc).__name__
         # A conflict means this very capture is already stored under another day's record.
         if code != "idempotency_conflict":
+            hook_log.note(code=code)
             body["tries"] = int(body.get("tries", 0)) + 1
             expired = time.time() * 1000 - int(body["at"]) > KEEP_SECONDS * 1000
             if body["tries"] >= TRIES or expired:

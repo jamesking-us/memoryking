@@ -158,8 +158,10 @@ class SemanticTests(DaemonCase):
         self.assertIn("search uses keywords", text)
         self.assertIn("memoryking semantic enable", text)
         with patch.object(semantic, "runtime_problem", return_value=None):
-            self.assertIn("would download", step(dry_run=True))
-            self.assertIn("pinned SHA-256", step(dry_run=True))
+            # Whether this machine's user has the model installed must not decide the test.
+            with patch.object(semantic, "verified", return_value=False):
+                self.assertIn("would download", step(dry_run=True))
+                self.assertIn("pinned SHA-256", step(dry_run=True))
             with patch.object(semantic, "verified", return_value=True):
                 text = step(dry_run=True)
             self.assertIn("already installed and verified", text)

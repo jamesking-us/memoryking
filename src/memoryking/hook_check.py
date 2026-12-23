@@ -12,6 +12,7 @@ transcripts are synthetic, and they go into the project's memory as ordinary hoo
 
 The relay and its profile are read from those same commands, so this needs no other file.
 
+`--host claude-code` lists Claude Code's hooks and memory tools and compares the stores they use.
 `--host codex` and `--host grok-build` check and replay the hooks those hosts run (see their
 sections below); `host_findings` gives the store doctor a line per host that has MemoryKing set up.
 """
@@ -120,6 +121,8 @@ def shells() -> dict[str, list[str]]:
     power = shutil.which("pwsh") or shutil.which("powershell")
     if power:
         found[Path(power).stem] = [power, "-NoProfile", "-NonInteractive", "-Command"]
+    if os.name == "posix":
+        return {"sh": ["/bin/sh", "-c"]}  # as Claude Code runs a hook on macOS and Linux
     return found
 
 
@@ -150,6 +153,13 @@ def transcript(path: Path, prompt: str, fact: str) -> None:
         },
     ]
     path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
+
+
+def reported(err: str) -> bool:
+    """Whether a hook reported that it could not reach its store (an unknown profile, a store
+    that is gone, a command line it cannot parse). A hook exits 0 for these too, so that it
+    never fails its host; the replay reads what it wrote on stderr instead."""
+    return any(line.lstrip().startswith(('{"error"', "usage: ")) for line in err.splitlines())
 
 
 def run(shell: list[str], command: Command, event: dict[str, Any]) -> tuple[int, str, str, float]:
@@ -220,7 +230,7 @@ def replay(settings: Path) -> tuple[bool, list[str]]:
             for label, kind, fields, expect in steps:
                 event = {**base, **fields, "hook_event_name": EVENTS[kind]}
                 code, out, err, seconds = run(shell, found[kind], event)
-                passed = code == 0 and (expect is None or expect in out)
+                passed = code == 0 and not reported(err) and (expect is None or expect in out)
                 note = f"{seconds * 1000:.0f} ms"
                 if kind == "prompt":
                     within = seconds <= PROMPT_DEADLINE + 1.0
@@ -533,7 +543,7 @@ def grok_replay(hooks_file: Path, bridge: list[str] | None) -> tuple[bool, list[
             seconds = time.monotonic() - started
             out = done.stdout.decode("utf-8", errors="replace")
             err = done.stderr.decode("utf-8", errors="replace")
-            passed = done.returncode == 0
+            passed = done.returncode == 0 and not reported(err)
             note = f"{seconds * 1000:.0f} ms"
             if kind == "session-start":
                 passed = passed and not out.strip()
@@ -779,7 +789,7 @@ def codex_replay(hooks_file: Path) -> tuple[bool, list[str]]:
         ]
         for label, kind, event, expect in steps:
             code, out, err, seconds = run(shell, found[kind], event)
-            passed = code == 0 and (expect is None or expect in out)
+            passed = code == 0 and not reported(err) and (expect is None or expect in out)
             note = f"{seconds * 1000:.0f} ms"
             if kind == "prompt":
                 within = seconds <= PROMPT_DEADLINE + 1.0
@@ -794,7 +804,9 @@ def codex_replay(hooks_file: Path) -> tuple[bool, list[str]]:
     return ok, lines
 
 
-def codex_store(bridge: list[str] | None, hooks: dict[str, Command]) -> list[str]:
+def codex_store(
+    bridge: list[str] | None, hooks: dict[str, Command], host: str = "codex"
+) -> list[str]:
     """Which store the memory tools and the hooks use, and whether it is the same one: a bridge
     on one store and hooks on another would split the memory in two."""
     from memoryking import profiles, setup_existing
@@ -805,12 +817,19 @@ def codex_store(bridge: list[str] | None, hooks: dict[str, Command]) -> list[str
         except Exception:
             return None
 
+    def socket_store(socket: str) -> str:
+        for name in profiles.load():
+            values = profiles.resolve(name)
+            if Path(values["socket"]).resolve() == Path(socket).resolve():
+                return str(values["store"])
+        return str(Path(socket).parent)
+
     bridge_store = None
     if bridge:
         options = setup_existing.bridge_options(bridge[0], bridge[1:])
         if options is not None:
             bridge_store = store_of(options.store_profile) or (
-                str(Path(options.socket).parent) if options.socket else None
+                socket_store(options.socket) if options.socket else None
             )
     hook_profile = None
     for command in hooks.values():
@@ -825,13 +844,15 @@ def codex_store(bridge: list[str] | None, hooks: dict[str, Command]) -> list[str
         return [f"store: the memory tools and the hooks use the same store, {hook_store}"]
     return [
         f"FAIL store: the memory tools use {bridge_store} but the hooks use {hook_store}: "
-        "memory is split in two; run `memoryking setup codex --remove`, then "
-        "`memoryking setup codex`, which keeps the store the MCP entry uses"
+        f"memory is split in two; run `memoryking setup {host} --remove`, then "
+        f"`memoryking setup {host}`, which keeps the store the MCP entry uses"
     ]
 
 
 def codex_doctor(args: Any) -> int:
     """`memoryking doctor --host codex`, with or without `--replay-hooks`."""
+    from memoryking import codex_trust
+
     hook_files, config_file = codex_places(Path.cwd())
     hooks_at = next((p for p in reversed(hook_files) if p.is_file() and commands(p)), None)
     bridge = grok_bridge(config_file)
@@ -845,6 +866,9 @@ def codex_doctor(args: Any) -> int:
         ok, lines = codex_replay(hooks_at)
         print("\n".join(lines))
         print("hooks replay: " + ("pass" if ok else "FAIL"))
+        # The replay runs the hooks itself, so it passes whether or not Codex would run them.
+        reviewed, detail = codex_trust.finding(hooks_at, config_file)
+        print(("" if reviewed else "WARN ") + "review: " + detail)
         return 0 if ok else 1
     found = commands(hooks_at) if hooks_at else {}
     print(
@@ -861,11 +885,132 @@ def codex_doctor(args: Any) -> int:
     checked = codex_store(bridge, found)
     for line in checked:
         print(line)
+    if hooks_at is not None:
+        reviewed, detail = codex_trust.finding(hooks_at, config_file)
+        print(("" if reviewed else "WARN ") + "review: " + detail)
     if hooks_at is None or bridge is None or any(line.startswith("FAIL") for line in checked):
         print("next step: " + setup_for("codex", "memoryking setup codex"))
         return 1
     print("next step: `memoryking doctor --host codex --replay-hooks` replays two sessions")
     return 0
+
+
+def claude_entries(windows: bool = False) -> tuple[list[Any], list[str]]:
+    """Claude Code's MemoryKing entries that a session in this folder can use, the one Claude Code
+    prefers first, and what could not be read, in words."""
+    from memoryking import setup_claude
+    from memoryking.domain.local import LocalError
+
+    try:
+        found = setup_claude.read(Path.home(), Path.cwd(), windows)
+    except LocalError as exc:
+        return [], [f"{dict(exc.detail).get('entry', 'an entry')} could not be followed"]
+    return [e for e in (*found.here, found.user) if e is not None], found.unread
+
+
+def claude_bridge(entry: Any) -> list[str]:
+    """An entry as a bridge command, with the profile its environment names written out."""
+    words = list(entry.args)
+    named = entry.env.get("MEMORYKING_PROFILE")
+    if named and "--store-profile" not in words:
+        words = ["--store-profile", named, *words]
+    return ["memoryking", "mcp", *words]
+
+
+def claude_doctor(args: Any) -> int:
+    """`memoryking doctor --host claude-code` where the store is on this machine: the hooks and
+    the memory tools Claude Code has here, and whether they use one store."""
+    # A directory's own hooks run instead of the user's there.
+    configured = [(path, commands(path)) for path in reversed(settings_files(args))]
+    configured = [(path, found) for path, found in configured if found]
+    path, found = configured[0] if configured else (None, {})
+    if args.replay_hooks:
+        if path is None:
+            print("FAIL: no MemoryKing hooks found; run `memoryking setup claude-code` first")
+            return 1
+        ok, lines = replay(path)
+        print("\n".join(lines))
+        print("hooks replay: " + ("pass" if ok else "FAIL"))
+        return 0 if ok else 1
+    print(
+        f"hooks: {', '.join(sorted(found))} in {path}"
+        if path
+        else "hooks: none found; run `memoryking setup claude-code` (it keeps an existing MCP "
+        "entry's store)"
+    )
+    entries, unread = claude_entries()
+    for entry in entries:
+        print(f"MCP bridge: {shlex_join(claude_bridge(entry))} in {entry.place}")
+    for line in unread:
+        print(f"not checked: {line}")
+    if not entries:
+        print("MCP bridge: not found")
+    checked: list[str] = []
+    for entry in entries:
+        for line in codex_store(claude_bridge(entry), found, "claude-code"):
+            checked += [line] if line not in checked else []
+    for line in checked:
+        print(line)
+    if entries and found and not checked:
+        print("store: could not be compared (an entry or a hook names no store that is there)")
+    if any(line.startswith("FAIL") for line in checked) or not found or not checked:
+        print(
+            "next step: memoryking setup claude-code"
+            + ("" if entries else " --register (or run the command it prints)")
+        )
+        return 1
+    print("next step: `memoryking doctor --host claude-code --replay-hooks` replays two sessions")
+    return 0
+
+
+def relay_store(spec: str, profile: str) -> list[str]:
+    """On Windows: whether Claude Code's memory tools reach the store the hooks do. The same back
+    end and store-side profile is the same store; for another profile, or a command that runs on
+    the store side, that side's own list of profiles says which store it is."""
+    from memoryking import setup_claude
+    from memoryking.setup_windows import on_store_side, quiet
+
+    entries, unread = claude_entries(windows=True)
+    lines = [f"memory tools: not checked: {line}" for line in unread]
+    if not entries and not unread:
+        lines.append("memory tools: no memoryking entry found in Claude Code's MCP servers")
+    stores: dict[str, dict[str, str]] = {}
+    kind, _, name = spec.partition(":")
+    for entry in entries:
+        options = entry.options
+        if not setup_claude.same_backend(entry.backend, spec):
+            lines.append(
+                f"FAIL store: the memory tools in {entry.place} use {entry.backend} but the hooks "
+                f"use {spec}: memory is split in two"
+            )
+            continue
+        if options.store_profile != profile and not stores:
+            done = quiet(on_store_side(kind, name, "-m", "memoryking", "profile", "list"))
+            current = ""
+            for line in done.stdout.decode("utf-8", errors="replace").splitlines():
+                key, separator, value = line.strip().partition(" = ")
+                if not separator:
+                    current = key
+                    stores[current] = {}
+                elif current:
+                    stores[current][key] = value
+        hooks = stores.get(profile, {}).get("store")
+        tools = stores.get(options.store_profile or "", {}).get("store")
+        if tools is None and options.socket:
+            tools = next(
+                (v.get("store") for v in stores.values() if v.get("socket") == options.socket),
+                options.socket.rpartition("/")[0],
+            )
+        if options.store_profile == profile or (hooks is not None and hooks == tools):
+            lines.append(f"store: the memory tools in {entry.place} and the hooks use one store")
+        elif hooks is None or tools is None:
+            lines.append(f"memory tools: the store of the entry in {entry.place} is not known")
+        else:
+            lines.append(
+                f"FAIL store: the memory tools in {entry.place} use {tools} but the hooks use "
+                f"{hooks}: memory is split in two"
+            )
+    return lines
 
 
 def host_findings(home: Path, cwd: Path) -> list[tuple[str, str, str]]:
@@ -880,12 +1025,40 @@ def host_findings(home: Path, cwd: Path) -> list[tuple[str, str, str]]:
         findings.append(
             ("ok", "claude hooks", f"{', '.join(sorted(commands(claude)))} in {claude}")
         )
+    entries, _ = claude_entries()
+    if entries:
+        own = cwd / ".claude" / "settings.json"
+        claude_hooks = next(
+            (found for p in (own, claude) if p.is_file() and (found := commands(p))), None
+        )
+        if claude_hooks is None:
+            findings.append(
+                (
+                    "warn",
+                    "claude hooks",
+                    f"the memory tools are in {entries[0].place} but there are no MemoryKing "
+                    "hooks, so sessions are neither briefed nor saved by themselves; `memoryking "
+                    "setup claude-code` adds them and keeps the store that entry uses",
+                )
+            )
+        for entry in entries:
+            for line in codex_store(claude_bridge(entry), claude_hooks or {}, "claude-code"):
+                if line.startswith("FAIL"):
+                    detail = line.removeprefix("FAIL store: ") + f" (the entry in {entry.place})"
+                    findings.append(("warn", "claude store", detail))
     codex_files = [host_hooks.codex_dir(home) / "hooks.json", cwd / ".codex" / "hooks.json"]
     codex_config = host_hooks.codex_dir(home) / "config.toml"
     codex_hooks = next((p for p in codex_files if p.is_file() and commands(p)), None)
     if codex_hooks is not None:
+        from memoryking import codex_trust
+
+        reviewed, detail = codex_trust.finding(codex_hooks, codex_config)
         findings.append(
-            ("ok", "codex hooks", f"{', '.join(sorted(commands(codex_hooks)))} in {codex_hooks}")
+            (
+                "ok" if reviewed else "warn",
+                "codex hooks",
+                f"{', '.join(sorted(commands(codex_hooks)))} in {codex_hooks}; {detail}",
+            )
         )
     elif grok_bridge(codex_config) is not None:
         findings.append(
@@ -927,6 +1100,7 @@ def shlex_join(words: list[str]) -> str:
 def doctor(args: Any) -> int:
     """`memoryking doctor` where the store is behind a relay (Windows), or `--replay-hooks`."""
     from memoryking import __version__
+    from memoryking.adapters.platform_support import LOCAL_STORE_SUPPORTED
     from memoryking.domain.local import LocalError
     from memoryking.relay_client import connect
 
@@ -934,6 +1108,8 @@ def doctor(args: Any) -> int:
         return grok_doctor(args)
     if getattr(args, "host", None) == "codex":
         return codex_doctor(args)
+    if getattr(args, "host", None) == "claude-code" and LOCAL_STORE_SUPPORTED:
+        return claude_doctor(args)
     configured = [(path, commands(path)) for path in settings_files(args)]
     configured = [(path, found) for path, found in configured if found]
     if args.replay_hooks:
@@ -990,11 +1166,14 @@ def doctor(args: Any) -> int:
         print("next step: " + nexts.get(exc.code, "run `memoryking setup claude-code` again"))
         return 1
     endpoint.close()
+    tools = relay_store(spec, profile)
     print(
         f"store side: reachable through the relay; daemon running; version {__version__} on both sides"
     )
     if not where.get("project"):
         print(folder_line(spec, profile, where.get("relay-python")))
+    for line in tools:
+        print(line)
     kind, _, name = spec.partition(":")
     from memoryking.setup_windows import on_store_side, quiet
 
@@ -1007,6 +1186,12 @@ def doctor(args: Any) -> int:
     )
     if done.returncode != 0:
         print("next step: fix the store-side finding above")
+        return 1
+    if any(line.startswith("FAIL") for line in tools):
+        print(
+            "next step: remove the entry that names the other store (`claude mcp remove "
+            "memoryking`), then run `memoryking setup claude-code` again"
+        )
         return 1
     print("everything checked is in order")
     return 0

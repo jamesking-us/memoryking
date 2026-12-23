@@ -10,12 +10,14 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from memoryking.adapters import repeats
 from memoryking.adapters.execution import Execution
 from memoryking.adapters.experience_records import ExperienceRecords
 from memoryking.adapters.handoff import Handoff
 from memoryking.adapters.local_store import RETRY_MS, uid
 from memoryking.adapters.retrieval import Retrieval
-from memoryking.application.store_core import StoreCore
+from memoryking.application.retention import index_receipt
+from memoryking.application.store_core import READABLE, StoreCore
 from memoryking.contracts.canonical import canonical_bytes, canonical_hash
 from memoryking.domain.local import LocalError, Released, is_user_project
 from memoryking.domain.usage import UsageRecord, summarize
@@ -76,6 +78,8 @@ class Inspection:
                 result = self.trust_list(who, args, at)
             elif action == "held":
                 result = self.held(who, args, at)
+            elif action == "repeats":
+                result = repeats.find(self.s, who, args, at)
             elif action == "catalog":
                 result = self.catalog(who, args, at)
             elif action == "health":
@@ -111,9 +115,11 @@ class Inspection:
                     decision.deadline_ms,
                     *epochs,
                     hashlib.sha256(raw).hexdigest(),
-                    "[]",
+                    json.dumps([i["id"] for i in result["items"]] if action == "repeats" else []),
                 ),
             )
+            if action == "repeats":
+                index_receipt(self.db, who["tenant"], result["receipt"])
             self.s.fault("after_validation")
         self.s._expose()
         if action == "purge":
@@ -892,6 +898,9 @@ class Inspection:
     ) -> dict[str, Any]:
         where = ["o.tenant=?", "o.project=?", "o.deleted=0"]
         values: list[Any] = [who["tenant"], args["project"]]
+        # The total and the page rest on what this reader may read, never on the rest.
+        where.append(READABLE.removeprefix(" AND "))
+        values.append(who["principal"])
         if "source" in args:
             where.append("o.source=?")
             values.append(args["source"])
@@ -989,21 +998,20 @@ class Inspection:
         if "id" in args:
             where.append("r.id=?")
             values.append(args["id"])
-        total = self.db.execute(
-            "SELECT count(*) FROM revisions r JOIN families f ON r.tenant=f.tenant AND r.family=f.id WHERE "
-            + " AND ".join(where),
-            values,
-        ).fetchone()[0]
-        if "after" in args:
-            where.append("r.created<?")
-            values.append(args["after"])
+        readable = self._readable_claims(who, where, values, reviewer, at)
+        total = len(readable)
         limit = args.get("limit", 256)
-        rows = self.db.execute(
-            "SELECT r.*,f.project,f.logical_key,f.version AS family_version FROM revisions r JOIN families f ON r.tenant=f.tenant AND r.family=f.id WHERE "
-            + " AND ".join(where)
-            + " ORDER BY r.created DESC LIMIT ?",
-            (*values, limit + 1),
-        ).fetchall()
+        after = args.get("after")
+        page = [i for created, i in readable if after is None or created < after][: limit + 1]
+        rows: list[Any] = []
+        for start in range(0, len(page), 100):
+            chunk = page[start : start + 100]
+            rows += self.db.execute(
+                "SELECT r.*,f.project,f.logical_key,f.version AS family_version FROM revisions r JOIN families f ON r.tenant=f.tenant AND r.family=f.id WHERE r.tenant=? AND r.id IN ("
+                + ",".join("?" for _ in chunk)
+                + ") ORDER BY r.created DESC",
+                (tenant, *chunk),
+            ).fetchall()
         items: list[dict[str, Any]] = []
         used = 0
         next_after: int | None = None
@@ -1059,6 +1067,52 @@ class Inspection:
             "reviewer": reviewer,
             "coverage": "latest_unpurged_knowledge_revision_per_family_newest_first; accepted_for_readers; every_state_for_reviewers",
         }
+
+    def _readable_claims(
+        self, who: dict[str, Any], where: list[str], values: list[Any], reviewer: bool, at: int
+    ) -> list[tuple[int, str]]:
+        """(position, id) of the claims `where` selects that this reader may see, newest first:
+        accepted and not quarantined unless a reviewer asks, in the claim's own audience, and
+        resting only on evidence the reader may read. The catalog counts and pages these, so
+        its total and its continuation say nothing of the others."""
+        tenant = who["tenant"]
+        where = [
+            *where,
+            "NOT EXISTS(SELECT 1 FROM evidence_spans s JOIN observations o ON o.tenant=s.tenant AND o.id=s.observation WHERE s.tenant=r.tenant AND s.revision=r.id AND NOT (o.deleted=0"
+            + READABLE
+            + "))",
+        ]
+        values = [*values, who["principal"]]
+        if not reviewer:
+            for action, undone in (
+                ("accept", "'reject','deprecate'"),
+                ("quarantine", "'release_quarantine'"),
+            ):
+                where.append(
+                    ("" if action == "accept" else "NOT ")
+                    + "EXISTS(SELECT 1 FROM lifecycle l WHERE l.tenant=r.tenant AND l.revision=r.id AND l.action='"
+                    + action
+                    + "' AND NOT EXISTS(SELECT 1 FROM lifecycle m WHERE m.tenant=l.tenant AND m.revision=l.revision AND m.position>l.position AND m.action IN ("
+                    + undone
+                    + ")))"
+                )
+        found = []
+        for row in self.db.execute(
+            "SELECT r.id,r.created,r.body,CASE WHEN EXISTS(SELECT 1 FROM evidence_spans s JOIN observations o ON o.tenant=s.tenant AND o.id=s.observation WHERE s.tenant=r.tenant AND s.revision=r.id AND o.project<>f.project) THEN 1 ELSE 0 END AS elsewhere FROM revisions r JOIN families f ON r.tenant=f.tenant AND r.family=f.id WHERE "
+            + " AND ".join(where)
+            + " ORDER BY r.created DESC",
+            values,
+        ).fetchall():
+            readers = json.loads(row["body"])["readers"]
+            if readers is not None and who["principal"] not in readers:
+                continue
+            # Evidence in another project needs a grant there, which the query cannot see.
+            if row["elsewhere"] and not self.r.k._available(
+                who, self.r.k._revision(tenant, row["id"]), at
+            ):
+                continue
+            found.append((row["created"], row["id"]))
+        return found
 
     def held(self, who: dict[str, Any], args: dict[str, Any], at: int) -> dict[str, Any]:
         from memoryking.adapters.trust import Trust

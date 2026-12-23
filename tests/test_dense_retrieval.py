@@ -416,7 +416,9 @@ class DenseCases:
                 none = ask()
             self.assertEqual(none["status"], "no_relevant_memory")
             self.assertEqual(none["guidance"], [])
-        # without the floor every semantic neighbour may be ranked, as before
+        # without the floor every semantic neighbour may be ranked, as before (the kept selection
+        # holds the verdict made with the lower minimum)
+        self.store.retrieval_cache.clear()
         ranked = [g["reference"] for g in ask()["guidance"]]
         self.assertIn(close, ranked)
         self.assertIn(general[1], ranked)

@@ -33,7 +33,7 @@ anything is stored (a best-effort safety net, see `scrub`). Hook checkpoints go 
 own stream, `<task>--mkhook`, so they never replace a checkpoint the agent wrote.
 
 A hook never fails the host: every error is reported on stderr and the exit code stays
-zero. Captures use deterministic event ids, so a hook that fires twice replays.
+zero (1 with `--strict`, and never 2, which a host reads as "block this"). Captures use deterministic event ids, so a hook that fires twice replays.
 """
 
 from __future__ import annotations
@@ -46,6 +46,8 @@ import re
 import sys
 import threading
 import time
+from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -111,6 +113,16 @@ KEY_ATTEMPTS = 4  # keys tried for one recognised sentence (see `_keep_preferenc
 PROMPT_OFF = "MEMORYKING_PROMPT_HOOK"  # set to 0, off, false or no to silence the hook
 PREFERENCES_OFF = "MEMORYKING_USER_PREFERENCES"  # set to 0, off, false or no to infer nothing
 THIRD_PARTY_ON = "MEMORYKING_HOOK_THIRD_PARTY"  # set to 1, on, true or yes to show tool output
+# What a host passes on whole of one hook's text, in UTF-8 bytes. Codex measures a start or prompt
+# hook's text as its bytes divided by four and passes 2,500 of those tokens, so 10,000 bytes; of a
+# longer text its model gets the beginning, the end and the path of a file with all of it (its hooks
+# guide, "Large hook output", for the limit; the published source of 0.129.0 to 0.180.0,
+# `hooks/src/output_spill.rs`, for the measure; read 2026-12-23). The 500 bytes below that are a
+# margin. The hook option that raises it, `additionalContextLimit`, is not written: it exists only
+# since 0.174.0 and a changed hook needs a new review in Codex (`codex_trust`).
+HOST_BYTES = {"codex": 9_500}
+FIT_TRIES = 6  # times a text is asked for again, smaller, to fit `HOST_BYTES`
+FIT_LEAST = 100  # tokens below which a smaller text is not worth asking for
 HOOK_SUFFIX = "--mkhook"
 REDACTED = "[REDACTED]"
 # Tool-call shapes whose payload is an input (a file body, a command), never read.
@@ -666,6 +678,39 @@ def hook_task(task: str) -> str:
     return task[:75] + "-" + hashlib.sha256(task.encode()).hexdigest()[:12] + HOOK_SUFFIX
 
 
+def _size(text: str) -> int:
+    return len(text.encode("utf-8", errors="replace"))
+
+
+def _fitted(ask: Callable[[int], dict[str, Any]], budget: int, room: int | None) -> dict[str, Any]:
+    """The text packet `ask` gives for `budget` tokens, or for fewer, so that its text takes at
+    most `room` bytes. When what may not be left out (constraints) does not fit `room`, the
+    packet for the whole budget: the host then says where it saved the text."""
+    if room is None:
+        return ask(budget)
+    share, best = min(budget, room // PROMPT_CHARS_PER_TOKEN), None
+    for _ in range(FIT_TRIES):
+        if share < FIT_LEAST:
+            break
+        packet = ask(share)
+        if packet.get("status") == "budget_insufficient":
+            break
+        size = _size(str(packet.get("text", "")).rstrip())
+        nearer = min(budget, share * room * 19 // (size * 20 or 1))
+        if size <= room:
+            # The budget counts a letter outside ASCII as a token, though it may take two bytes:
+            # when much room is left and something was left out, ask once for more.
+            if best or not packet.get("omitted_for_budget") or size * 4 > room * 3:
+                return packet
+            best = packet
+        elif best:
+            return best
+        share = nearer
+    if best:
+        return best
+    return ask(budget)
+
+
 def session_start(
     event: dict[str, Any],
     *,
@@ -675,6 +720,7 @@ def session_start(
     binding: list[str] | None = None,
     tools: str | None = None,
     host: str | None = None,
+    max_bytes: int | None = None,
     **where: Any,
 ) -> str:
     """Cited Markdown for the model: a short note on saving, the task's resume packet, then a briefing.
@@ -682,43 +728,59 @@ def session_start(
     With a `query` the briefing searches for it; without one it is the query-free session
     start (constraints, pins, the task's last checkpoint, what the user said and decided
     lately, how the last session ended). `tools` (`mcp` or `cli`) says how the agent reaches
-    memory, so the note can name the tools in the host's own vocabulary."""
+    memory, so the note can name the tools in the host's own vocabulary. `max_bytes` (`HOST_BYTES`)
+    is what the host passes on whole: the briefing is asked for with as much of `budget` as
+    fits it, and says itself what it left out."""
     socket, token, project = hooks.connection(**where)
     points = session_bindings.resolve(
         binding, profile=where.get("profile"), config=where.get("config")
     )
     parts: list[str] = []
+    note = start_note(str(host or event.get("host") or ""), tools)
+    room = None if max_bytes is None else max_bytes - _size(note) - 2
+
+    def add(packet: dict[str, Any]) -> None:
+        nonlocal room
+        parts.append(str(packet.get("text", "")).rstrip())
+        if room is not None:
+            room = max(0, room - _size(parts[-1]) - 2)
+
     if task:
         context = request(socket, token, "context", {"project": project})
         # The agent's own latest checkpoint first, then the hooks' (a separate stream).
         streams: tuple[tuple[str, int], ...] = ((task, budget), (hook_task(task), budget // 2))
         if not query:
             streams = streams[1:]  # the query-free start already carries the agent's own
+
+        def resume(stream: str, share: int) -> dict[str, Any]:
+            return request(
+                socket,
+                token,
+                "working",
+                {
+                    "command": {
+                        "version": 1,
+                        "incarnation": context["incarnation"],
+                        "action": "resume",
+                        "args": {
+                            "project": project,
+                            "task": stream,
+                            "run": None,
+                            "checkpoint": None,
+                            "bindings": points,
+                            "max_output_tokens": share,
+                            "tokenizer": "chars-estimate-v1",
+                            "format": "text",
+                        },
+                    }
+                },
+            )
+
         for stream, share in streams:
+            # At most a third of what is left each, so that the briefing keeps the most.
+            third = None if room is None else room // 3
             try:
-                packet = request(
-                    socket,
-                    token,
-                    "working",
-                    {
-                        "command": {
-                            "version": 1,
-                            "incarnation": context["incarnation"],
-                            "action": "resume",
-                            "args": {
-                                "project": project,
-                                "task": stream,
-                                "run": None,
-                                "checkpoint": None,
-                                "bindings": points,
-                                "max_output_tokens": share,
-                                "tokenizer": "chars-estimate-v1",
-                                "format": "text",
-                            },
-                        }
-                    },
-                )
-                parts.append(str(packet.get("text", "")).rstrip())
+                add(_fitted(partial(resume, stream), share, third))
             except LocalError as exc:
                 if exc.code != "checkpoint_unavailable":
                     raise
@@ -731,14 +793,15 @@ def session_start(
         "profile": where.get("profile"),
         "config": where.get("config"),
     }
+
     # Without a query there is nothing to search for, so the briefing is the query-free
     # start: constraints, pins, the task's last checkpoint and recent decisions.
-    if query:
-        packet = hooks.recall(query, budget=budget, text=True, **common)
-    else:
-        packet = hooks.start(budget=budget, text=True, **common)
-    parts.append(str(packet.get("text", "")).rstrip())
-    note = start_note(str(host or event.get("host") or ""), tools)
+    def brief(share: int) -> dict[str, Any]:
+        if query:
+            return hooks.recall(query, budget=share, text=True, **common)
+        return hooks.start(budget=share, text=True, **common)
+
+    add(_fitted(brief, budget, room))
     return "\n\n".join(p for p in [note, *parts] if p) + "\n"
 
 
@@ -965,6 +1028,7 @@ def prompt_view(
     tools: dict[str, str] | None,
     third_party: bool = False,
     mine: dict[str, Any] | None = None,
+    cut_long: bool = False,
 ) -> str:
     """The cited briefing a prompt gets, cut to `budget` tokens. Records that hold the prompt
     word for word, or share fewer than `PROMPT_SHARED` searchable words with it, are left out. When all of them fit whole they are shown whole; otherwise each
@@ -973,7 +1037,8 @@ def prompt_view(
 
     `mine` is what a lookup in the user's own memory returned: its closest `PROMPT_USER`
     records that share a searchable word with the prompt join the project's, first, so they are
-    inside the same budget and the same cut."""
+    inside the same budget and the same cut. A single record longer than the budget is shown
+    whole, unless `cut_long`."""
     echo = _normal(query) if len(query.split()) >= 6 else None
     wanted = _words(query)
 
@@ -998,7 +1063,7 @@ def prompt_view(
     room = budget * PROMPT_CHARS_PER_TOKEN
     shown, best = _fit(base, items, limit * PROMPT_PAGES, room)
     cut = items
-    if shown < len(items):
+    if shown < len(items) or (cut_long and len(best) + PROMPT_HEADING > room):
         # A word every record holds tells them apart not at all; a rarer one tells more.
         held = [_words(str(i.get("text", ""))) for i in items]
         weights = {
@@ -1220,6 +1285,7 @@ def prompt(
     tools: str | None = None,
     third_party: bool | None = None,
     lines: int | None = None,
+    max_bytes: int | None = None,
     **where: Any,
 ) -> str:
     """What earlier sessions recorded about the user's prompt, as a short cited briefing; the
@@ -1243,7 +1309,10 @@ def prompt(
     one line search (`grep`, the same authorization, scope, corrections screen and receipt)
     for the pair of prompt words the page's records share and the prompt's rarer words (see
     `line_words` and `prompt_lines`). It runs after the page's lookups, only while
-    `PROMPT_LINES_LEFT` seconds of the deadline remain, and is given up at the deadline."""
+    `PROMPT_LINES_LEFT` seconds of the deadline remain, and is given up at the deadline.
+
+    `max_bytes` (`HOST_BYTES`) is what the host passes on whole: the page is cut to it, and the
+    lines to what the page leaves of it."""
     if os.environ.get(PROMPT_OFF, "").strip().lower() in {"0", "off", "false", "no"}:
         return ""
     text = str(event.get("prompt") or "").strip()
@@ -1358,10 +1427,27 @@ def prompt(
     workers[-1].join(max(0.0, deadline - (time.monotonic() - started)))
     names = tool_names(str(host or event.get("host") or ""), tools)
     wanted = third_party_wanted(third_party)
-    view = prompt_view(packet, text, budget, limit, names, wanted, dict(own.get("packet") or {}))
+    mine = dict(own.get("packet") or {})
+    view = prompt_view(packet, text, budget, limit, names, wanted, mine, max_bytes is not None)
+    lined = asked is not None and isinstance(found.get("packet"), dict)
+    # The page may take what the two budgets give it of the whole, and all of it without lines.
+    most = max_bytes and (max_bytes * budget // (budget + room) if lined else max_bytes)
+    for _ in range(FIT_TRIES):
+        if most is None or _size(view) <= most:
+            break
+        budget = budget * most * 19 // (_size(view) * 20)
+        view = prompt_view(packet, text, budget, limit, names, wanted, mine, True)
     if view and asked is not None and isinstance(found.get("packet"), dict):
         try:
-            view += prompt_lines(found["packet"], text, asked, room, view, names, wanted)
+            below = prompt_lines(found["packet"], text, asked, room, view, names, wanted)
+            for _ in range(FIT_TRIES):
+                if max_bytes is None or not below or _size(view + below) <= max_bytes:
+                    break
+                over = _size(view + below) - max_bytes
+                room = max(0, room - over // PROMPT_CHARS_PER_TOKEN - 1)
+                below = prompt_lines(found["packet"], text, asked, room, view, names, wanted)
+            if max_bytes is None or _size(view + below) <= max_bytes:
+                view += below
         except Exception:
             pass  # a page without its lines rather than no page
     return view
@@ -2520,6 +2606,10 @@ GROK_NOTE = (
     "hooks save sessions but bring nothing back by themselves: the model recalls through the "
     "memory tools (`memoryking setup grok-build` also writes a rule that tells it to)."
 )
+CODEX_NOTE = (
+    "Codex skips new or changed hooks until you review them: start Codex, type /hooks, and trust "
+    "MemoryKing's hooks there, once."
+)
 
 
 def command_line(hook: dict[str, Any]) -> str:
@@ -2633,5 +2723,5 @@ def install(
         if not remove
         else [],
         "config": merged,
-        "note": GROK_NOTE if host == "grok" else None,
+        "note": {"grok": GROK_NOTE, "codex": None if remove else CODEX_NOTE}.get(host),
     }

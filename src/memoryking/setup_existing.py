@@ -1,8 +1,8 @@
 """What `memoryking setup` does with an installation that already exists.
 
-A host whose MCP configuration is a file setup reads (Codex and Grok Build: the
-`[mcp_servers.memoryking]` table of a `config.toml`) may already run a MemoryKing bridge: written
-by an earlier setup, or by hand from an older guide (`python -m memoryking.adapters.stdio
+A host whose MCP configuration setup reads (Codex and Grok Build: the `[mcp_servers.memoryking]`
+table of a `config.toml`; Claude Code: its own JSON files, read by `setup_claude`) may already run
+a MemoryKing bridge: written by an earlier setup, or by hand from an older guide (`python -m memoryking.adapters.stdio
 --socket S --credential C --project P`). Setup must then go on with the store, profile, credential
 and project that entry uses, or it would create a second store and leave the host's tools on the
 first one: memory split in two.
@@ -16,7 +16,7 @@ bridge's own) and which project. It refuses, naming what it found, rather than g
   no control identity), or a profile the profiles file does not have;
 * `existing_entry_unresolved` - the entry is a MemoryKing bridge, but which store it uses cannot be
   told (no socket and no profile, a socket outside a store directory, a credential outside the
-  store's control directory, or a control directory of another store);
+  store's control directory, a control directory of another store, or a path that is not absolute);
 * `existing_entry_other_profile` - the store belongs to another profile than the one asked for with
   `--profile`, or the profile setup would name it is another store's, or the agent profile it
   would use runs under another credential;
@@ -46,7 +46,13 @@ BRIDGE_MODULE = "memoryking.adapters.stdio"
 @dataclass
 class Existing:
     """An installation setup adopts. `create` and `agent` are profile values to save when that
-    profile does not exist yet; `managed` says the entry is setup's own marked block."""
+    profile does not exist yet; `managed` says the entry is setup's own (its marked block, or for
+    Claude Code an entry in the form setup registers).
+
+    Claude Code has several places for an entry, so for it `place` says which one this is,
+    `registers` that setup still registers an entry where its hooks go (the one found covers other
+    folders only), `entry_project` which project the entry itself names, and `points` which folders
+    keep the project their own entry names while every other folder gets one of its own."""
 
     path: Path
     managed: bool
@@ -60,6 +66,10 @@ class Existing:
     create: dict[str, Any] | None = None
     agent: dict[str, Any] | None = None
     notes: list[str] = field(default_factory=list)
+    place: str = ""
+    registers: bool = False
+    entry_project: str | None = None
+    points: list[tuple[str, str]] = field(default_factory=list)
 
     def line(self, dry: bool) -> str:
         """What the summary says about it."""
@@ -71,9 +81,9 @@ class Existing:
             else ""
         )
         return (
-            f"found a MemoryKing MCP entry in {self.path}: setup {verb} its store {self.store} "
+            f"found a MemoryKing MCP entry in {self.place or self.path}: setup {verb} its store {self.store} "
             f"(profile {self.name}), its credential {self.credential} and {where}, and adds only "
-            f"what is missing{made}"
+            f"what is missing{made}" + "".join(f". {note}" for note in self.notes)
         )
 
 
@@ -145,35 +155,45 @@ def _same(a: Any, b: Any) -> bool:
     return Path(a).resolve() == Path(b).resolve()
 
 
+def same_credential(a: Any, b: Any) -> bool:
+    """One credential: the same file, or two files that hold the same one."""
+    if _same(a, b):
+        return True
+    try:
+        held = Path(a).read_text(encoding="utf-8").strip()
+        return bool(held) and held == Path(b).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError):
+        return False
+
+
 def _owner(values: dict[str, Any]) -> bool:
     """A profile that runs as the store's owner (setup issues grants with it)."""
     owner = Path(values["control"]) / "owner.credential"
     return "credential" not in values or _same(values["credential"], owner)
 
 
-def find(
-    args: Any, path: Path, begin: str, config: Path, *, explicit_profile: bool
-) -> Existing | None:
-    """The installation the MemoryKing entry in `path` uses, or None when there is no entry
-    setup can read as one (no file, no `[mcp_servers.memoryking]`, another command, a relay).
-    Raises the refusals the module describes."""
-    table = entry(path)
-    if table is None:
-        return None
-    command = table.get("command")
-    argv = table.get("args", [])
-    if not isinstance(command, str) or not isinstance(argv, list):
-        return None
-    options = bridge_options(command, [str(word) for word in argv])
-    if options is None or options.relay or options.relay_profile:
-        return None
-    managed = begin in path.read_text(encoding="utf-8")
+@dataclass
+class Located:
+    """Where an entry's bridge finds its memory; `named` is the profile it names, if any."""
+
+    store: Path
+    control: Path
+    credential: Path
+    named: str | None
+
+
+def locate(options: argparse.Namespace, env: Any, config: Path, where: dict[str, Any]) -> Located:
+    """The store an entry's bridge options reach, checked to be there and to be one store.
+    Raises `existing_store_missing` or `existing_entry_unresolved` with `where` in the detail."""
     known = profiles.load(config)
-    env = table.get("env")
-    named = options.store_profile or (
-        env.get("MEMORYKING_PROFILE") if isinstance(env, dict) else None
-    )
-    where = {"entry": str(path)}
+    env = env if isinstance(env, dict) else {}
+    named = options.store_profile or env.get("MEMORYKING_PROFILE")
+    other = env.get("MEMORYKING_CONFIG")
+    if other and not _same(other, config):  # its profiles are not the ones setup reads
+        raise LocalError("existing_entry_unresolved", detail={**where, "config": str(other)})
+    for given in (options.socket, options.credential):
+        if given and not Path(given).is_absolute():  # it depends on where the host starts it
+            raise LocalError("existing_entry_unresolved", detail={**where, "path": given})
     if named:
         if named not in known:
             raise LocalError("existing_store_missing", detail={**where, "profile": named})
@@ -209,6 +229,62 @@ def find(
         raise LocalError(
             "existing_entry_unresolved", detail={**detail, "credential": str(credential)}
         )
+    return Located(store, control, credential, named)
+
+
+def find(
+    args: Any, path: Path, begin: str, config: Path, *, explicit_profile: bool
+) -> Existing | None:
+    """The installation the MemoryKing entry in `path` uses, or None when there is no entry
+    setup can read as one (no file, no `[mcp_servers.memoryking]`, another command, a relay).
+    Raises the refusals the module describes."""
+    table = entry(path)
+    if table is None:
+        return None
+    command = table.get("command")
+    argv = table.get("args", [])
+    if not isinstance(command, str) or not isinstance(argv, list):
+        return None
+    options = bridge_options(command, [str(word) for word in argv])
+    if options is None or options.relay or options.relay_profile:
+        return None
+    managed = begin in path.read_text(encoding="utf-8")
+    where = {"entry": str(path)}
+    found = locate(options, table.get("env"), config, where)
+    return adopt(
+        args,
+        options,
+        found,
+        path,
+        where,
+        config,
+        managed=managed,
+        explicit_profile=explicit_profile,
+    )
+
+
+def adopt(
+    args: Any,
+    options: argparse.Namespace,
+    found: Located,
+    path: Path,
+    where: dict[str, Any],
+    config: Path,
+    *,
+    managed: bool,
+    explicit_profile: bool,
+    follow: bool = True,
+    own_agent: bool = False,
+) -> Existing:
+    """The profiles, credential and project setup goes on with for a located entry.
+
+    `follow` refuses a `--project` other than the entry's. `own_agent` is for a setup that also
+    registers an entry of its own: when the one found runs as the store's owner, setup's runs as
+    an agent of its own (`args.principal`) instead, because an owner is not given a project per
+    folder."""
+    known = profiles.load(config)
+    store, control, credential, named = found.store, found.control, found.credential, found.named
+    detail = {**where, "store": str(store)}
     owners = [
         name for name in sorted(known) if _same(known[name]["store"], store) and _owner(known[name])
     ]
@@ -236,9 +312,14 @@ def find(
         if not _same(socket_path, store / "service.sock"):
             create["socket"] = str(socket_path)
     agent: dict[str, Any] | None = None
+    if own_agent and same_credential(credential, control / "owner.credential"):
+        named, credential = None, control / f"{args.principal}.credential"
+        had = known.get(name + "-agent")
+        if had is not None and _same(had["store"], store) and not _owner(had):
+            credential = Path(had["credential"])
     if named:
         agent_profile = named
-        if options.credential and not _same(
+        if options.credential and not same_credential(
             options.credential, profiles.resolve(named, config)["credential"]
         ):
             # The hooks run under the profile; the bridge under another credential.
@@ -251,7 +332,7 @@ def find(
         had = known.get(agent_profile)
         if had is None:
             agent = {"store": str(store), "control": str(control), "credential": str(credential)}
-        elif not _same(had["store"], store) or not _same(
+        elif not _same(had["store"], store) or not same_credential(
             had.get("credential", Path(had["control"]) / "owner.credential"), credential
         ):
             raise LocalError(
@@ -259,7 +340,7 @@ def find(
                 detail={**detail, "agent_profile": agent_profile, "credential": str(credential)},
             )
     project = options.project
-    if args.project is not None and (options.per_folder or args.project != project):
+    if follow and args.project is not None and (options.per_folder or args.project != project):
         raise LocalError(
             "existing_entry_differs",
             detail={**detail, "project": project or "per folder", "asked": args.project},
@@ -280,4 +361,5 @@ def find(
         control=control,
         create=create,
         agent=agent,
+        entry_project=None if options.per_folder else project,
     )

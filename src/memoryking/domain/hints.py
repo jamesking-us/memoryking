@@ -406,6 +406,7 @@ HINTS: dict[str, str] = {
     "recovery_admin_missing": "No tenant-wide admin grant exists to receive the recovered credential.",
     "recovery_checkpoint_invalid": "The supplied journal head does not match the journal.",
     "maintenance_operation_mismatch": "Pass the operation id recorded in the anchor's maintenance_operation.",
+    "report_output_exists": "The report's file name is taken by a file that is not a MemoryKing report; choose another with `--output FILE`.",
     "control_busy": "Another process holds the control lock; wait or stop it.",
     "control_lease_held": "Another instance holds this tenant (a copied control tree or a different --instance-id); it lapses 60 s after its last renewal. Stop it, or give every process one --instance-id.",
     "control_must_be_independent": "Store and control directories may not contain each other.",

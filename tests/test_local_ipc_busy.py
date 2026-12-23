@@ -1,6 +1,8 @@
 """The local daemon's accept thread never waits on busy workers; waiting is bounded."""
 
 import socket
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -8,8 +10,11 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+from memoryking import daemon
 from memoryking.adapters.local_ipc import Server
 from memoryking.adapters.local_store import LocalStore
+from memoryking.adapters.platform_support import LOCAL_STORE_SUPPORTED
+from memoryking.domain.local import LocalError
 
 BUSY = b'{"error":"service_busy"}\n'
 
@@ -111,6 +116,65 @@ class BusyDaemonTests(unittest.TestCase):
         # Every slot is back, once: the limit is neither exceeded nor leaked.
         self.assertEqual(0, self.server.saturation()["local_workers"][1])
         self.assertEqual(self.server.max_concurrent, self.server.slots._value)
+
+
+# A service that writes down each SIGTERM and ends at the second. `serves` answers a connection
+# as a service does; `ends` accepts it and replies nothing, as one that is shutting down.
+OLD_SERVICE = r"""  # memoryking
+import signal, socket, sys, threading
+count = [0]
+def term(*_):
+    count[0] += 1
+    open(sys.argv[2], "a").write("term\n")
+    if count[0] == 2:
+        sys.exit()
+signal.signal(signal.SIGTERM, term)
+listener = socket.socket(socket.AF_UNIX)
+listener.bind(sys.argv[1])
+listener.listen()
+def serve():
+    while sys.argv[3] == "serves":
+        stream, _ = listener.accept()
+        if stream.recv(1):
+            stream.sendall(b"{}\n")
+        stream.close()
+threading.Thread(target=serve, daemon=True).start()
+while True:
+    signal.pause()
+"""
+
+
+@unittest.skipUnless(LOCAL_STORE_SUPPORTED, "the daemon runs where the store does")
+class StopAgainTests(unittest.TestCase):
+    """`stop` on a service of 0.2.0, which can lose the first SIGTERM and go on serving."""
+
+    def stop(self, mode, seconds):
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            root = Path(directory)
+            path, log = root / "service.sock", root / "log"
+            process = subprocess.Popen([sys.executable, "-c", OLD_SERVICE, path, log, mode])
+            self.addCleanup(process.wait)
+            self.addCleanup(process.kill)
+            deadline = time.monotonic() + 10
+            while not (path.exists() and daemon.alive(path)) and time.monotonic() < deadline:
+                time.sleep(0.02)
+            (root / daemon.PID).write_text(str(process.pid))
+            with (
+                unittest.mock.patch.object(daemon, "STOP_AGAIN_SECONDS", 0.3),
+                unittest.mock.patch.object(daemon, "STOP_SECONDS", seconds),
+            ):
+                try:
+                    return daemon.stop({"store": root, "socket": path}), log.read_text().split()
+                except LocalError as exc:
+                    return exc.code, log.read_text().split()
+
+    def test_a_service_that_lost_the_signal_and_still_serves_is_asked_again(self):
+        self.assertEqual(
+            ({"running": False, "stopped": True}, ["term", "term"]), self.stop("serves", 15)
+        )
+
+    def test_a_service_busy_shutting_down_is_asked_once(self):
+        self.assertEqual(("daemon_stop_failed", ["term"]), self.stop("ends", 2.5))
 
 
 if __name__ == "__main__":
