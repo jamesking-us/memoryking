@@ -497,6 +497,7 @@ class Session:
         page = ask("", *held, record=False)["observation"]
         ask("trust held", "trust", "held", *project, "--json")
         ask("trust release", "trust", "release", page, *project, "--json")
+        ask("capture (named again)", *capture[:-3], "--source", "review", "--text", NOTE)
         ask("user show", "user", "show", "--json")
         ask("user export", "user", "export", "--dir", str(self.base / "me"), "--json")
         vault = ["--dir", str(self.base / "vault"), "--json"]

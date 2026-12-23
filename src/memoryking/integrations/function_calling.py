@@ -31,12 +31,12 @@ REVIEW = ("propose", "confirm", "correct", "forget")
 
 # What a model sees for the tools whose reply is not Markdown: the fields of the typed result.
 SHOWN = {
-    "remember": ("observation", "position", "held"),
+    "remember": ("observation", "position", "held", "related"),
     "save_progress": ("checkpoint", "revision", "status", "receipt", "replayed"),
     "hand_off": ("status", "handle"),
     "propose": ("proposal", "state"),
     "confirm": ("proposal", "state"),
-    "correct": ("observation", "position", "held"),
+    "correct": ("observation", "position", "held", "related"),
     "forget": None,
 }
 _CATALOG = {item["name"]: item for item in lean.TOOLS}

@@ -46,6 +46,9 @@ class Remembered:
     position: int
     held: bool
     raw: dict[str, Any] = field(repr=False, compare=False)
+    related: list[dict[str, Any]] = field(default_factory=list, compare=False)
+    """Earlier records with the same text (`kind` `repeat`) or another value for the same thing
+    (`changed_value`), at most three; empty when there is none or the check did not finish."""
 
 
 @dataclass(frozen=True)
@@ -128,7 +131,13 @@ def _text(reply: dict[str, Any], key: str) -> str:
 
 
 def remembered(reply: dict[str, Any]) -> Remembered:
-    return Remembered(reply["observation"], reply["position"], bool(reply["held"]), reply)
+    return Remembered(
+        reply["observation"],
+        reply["position"],
+        bool(reply["held"]),
+        reply,
+        list(reply.get("related", [])),
+    )
 
 
 def briefing(reply: dict[str, Any]) -> Briefing:

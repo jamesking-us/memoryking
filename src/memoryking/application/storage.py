@@ -113,6 +113,11 @@ class Dialect(Protocol):
         only escaping an engine needs."""
         ...
 
+    def lexical_any(self, groups: list[list[str]]) -> str:
+        """As `lexical_expression`, the other way round: one group is enough, and a group
+        matches when all of its words do."""
+        ...
+
     def lexical_prefixes(self, groups: list[list[tuple[str, bool]]]) -> str:
         """As `lexical_expression`, for a `lexical_boolean` predicate, where a word marked True
         matches every indexed token that starts with it (a prefix) and one marked False only
@@ -136,6 +141,12 @@ class SQLiteDialect:
     def lexical_expression(self, groups: list[list[str]]) -> str:
         return " AND ".join(
             "(" + " OR ".join('"' + word.replace('"', '""') + '"' for word in group) + ")"
+            for group in groups
+        )
+
+    def lexical_any(self, groups: list[list[str]]) -> str:
+        return " OR ".join(
+            "(" + " AND ".join('"' + word.replace('"', '""') + '"' for word in group) + ")"
             for group in groups
         )
 
@@ -168,6 +179,12 @@ class PostgresDialect:
     def lexical_expression(self, groups: list[list[str]]) -> str:
         return " & ".join(
             "(" + " | ".join("'" + word.replace("'", "''") + "'" for word in group) + ")"
+            for group in groups
+        )
+
+    def lexical_any(self, groups: list[list[str]]) -> str:
+        return " | ".join(
+            "(" + " & ".join("'" + word.replace("'", "''") + "'" for word in group) + ")"
             for group in groups
         )
 

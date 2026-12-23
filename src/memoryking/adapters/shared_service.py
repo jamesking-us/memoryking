@@ -406,6 +406,11 @@ class SharedService:
                 "status",
                 "namespace",
             }
+            # What a saved note repeats: a read that writes its receipt alone, once a save.
+            or (
+                request["operation"] == "inspection"
+                and request["args"]["command"].get("action") == "repeats"
+            )
         )
         with self.store(
             tenant,
