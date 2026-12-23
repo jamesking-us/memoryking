@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from memoryking import hook_spool, host_hooks
+from memoryking import codex_trust, hook_spool, host_hooks, setup_host
 from memoryking.adapters.platform_support import LOCAL_STORE_SUPPORTED
 from memoryking.domain.local import LocalError
 
@@ -118,6 +118,35 @@ class CodexHomeTests(Base):
         self.assertEqual(original, (elsewhere / "config.toml").read_bytes())
         self.assertFalse((elsewhere / "hooks.json").exists())
         self.assertFalse((self.home / ".codex").exists())
+
+    def test_setup_and_doctor_name_the_review_until_codex_has_recorded_it(self):
+        self.mk("setup", "codex", "--project", "demo")
+        hooks, config = self.home / ".codex" / "hooks.json", self.home / ".codex" / "config.toml"
+        doctor = self.mk("doctor", "--host", "codex").stdout
+        self.assertIn("WARN review: not reviewed in Codex yet: PreCompact, SessionEnd", doctor)
+        self.assertIn("type /hooks", doctor)
+        replay = self.mk("doctor", "--host", "codex", "--replay-hooks").stdout
+        self.assertIn("hooks replay: pass", replay)
+        self.assertIn("WARN review: not reviewed in Codex yet", replay)
+        # What Codex writes when the user trusts them, where its TOML editor puts it.
+        tables = ""
+        for event, label in codex_trust.EVENTS.items():
+            group = json.loads(hooks.read_text())["hooks"][event][0]
+            mark = codex_trust.definition_hash(event, group.get("matcher"), group["hooks"][0])
+            tables += f'\n[hooks.state."{hooks}:{label}:0:0"]\ntrusted_hash = "{mark}"\n'
+        text = config.read_text()
+        config.write_text(text.replace(setup_host.CODEX_END, tables + setup_host.CODEX_END))
+        self.assertIn(
+            f"\nreview: reviewed in Codex ({config})", self.mk("doctor", "--host", "codex").stdout
+        )
+        again = self.mk("setup", "codex", "--project", "demo").stdout
+        self.assertNotIn("to do in Codex", again)
+        self.assertIn("\nreview: reviewed in Codex", self.mk("doctor", "--host", "codex").stdout)
+        # A changed hook needs a new review, and setup says so again.
+        changed = self.mk("setup", "codex", "--project", "demo", "--task", "t").stdout
+        self.assertIn("to do in Codex: ", changed)
+        self.mk("setup", "codex", "--project", "demo", "--remove")
+        self.assertEqual(tables.strip(), config.read_text().strip())
 
     def test_a_dry_run_names_the_codex_home_paths_and_writes_nothing(self):
         elsewhere = self.home / "elsewhere"

@@ -132,7 +132,8 @@ def add_hook_arguments(hk: argparse.ArgumentParser) -> None:
     hk.add_argument(
         "--budget",
         type=int,
-        help="Briefing token budget; default 6000 at session start, 1200 for the prompt hook",
+        help="Briefing token budget; default 6000 at session start, 2000 for the prompt hook; "
+        "with --host codex less, so that Codex passes the text on whole",
     )
     hk.add_argument(
         "--limit",
@@ -359,6 +360,10 @@ def run(args: argparse.Namespace) -> int:
             "profile": args.profile,
             "config": args.config,
         }
+        # What the host passes on whole of a hook's text, unless the command names a budget.
+        whole = host_hooks.HOST_BYTES.get(str(args.host or payload.get("host") or ""))
+        if args.budget is not None or args.lines_budget is not None:
+            whole = None
         if args.kind == "prompt":
             chosen: dict[str, Any] = {
                 key: value
@@ -377,6 +382,7 @@ def run(args: argparse.Namespace) -> int:
                 binding=args.binding,
                 host=args.host,
                 tools=args.tools,
+                max_bytes=whole,
                 **chosen,
                 **where,
             )
@@ -395,6 +401,7 @@ def run(args: argparse.Namespace) -> int:
                 binding=args.binding,
                 tools=args.tools,
                 host=args.host,
+                max_bytes=whole,
                 **where,
             )
             hook_log.note(chars=len(text))

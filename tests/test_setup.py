@@ -119,7 +119,10 @@ class SetupTests(unittest.TestCase):
         (codex / "config.toml").write_bytes(original)
 
         first = self.mk("setup", "codex", "--project", "demo", "--task", "t1")
-        self.assertEqual(8, len([row for row in first.stdout.splitlines() if row.strip()]))
+        self.assertEqual(9, len([row for row in first.stdout.splitlines() if row.strip()]))
+        # The one step setup may not take for the user: Codex runs no hook it has not reviewed.
+        self.assertIn("to do in Codex: ", first.stdout)
+        self.assertIn("type /hooks, and review and trust MemoryKing's hooks", first.stdout)
         self.assertIn("semantic search: skipped", first.stdout)
         self.assertIn("exact tokenizer: ", first.stdout)
         self.assertNotIn("existing installation", first.stdout)

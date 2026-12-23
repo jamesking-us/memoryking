@@ -124,7 +124,7 @@ The hooks:
 
 12. *(checked)* `--dangerously-bypass-hook-trust` makes Codex run MemoryKing's hooks from `CODEX_HOME/hooks.json`: `hook_runs` shows `session-start`, `prompt`, `turn` and `session-end`, one each.
 13. *(checked for the briefing)* Codex puts the start briefing and the recalled items into the context as messages with the role `developer`, which the session file holds: `hook_texts` shows `SessionStart`, and `UserPromptSubmit` when the prompt hook gave text (`chars` above 0 in `hook_runs`).
-14. A briefing over about 2,500 tokens is cut, with the path of the whole text under the run's temporary directory (`hook_texts_cut`). By eye: did the model read that file?
+14. No briefing is cut: `hook_texts_cut` is 0, and the start briefing in the session file is as long as `chars` of `session-start` in `hook_runs` says, but for a final line break, and at most 9,500 bytes (Codex's limit is 10,000: 2,500 tokens of four bytes). If one was cut, write down its length and whether the model read the file it names.
 15. Codex waits for the session-end hook, at most 3 seconds, before it exits; the save goes on in the background. *(checked)* `settle` shows nothing left, the store gained records and `hook_failures` is empty.
 16. The hooks get a `transcript_path` that exists, in the format MemoryKing reads. By eye: the session's prompt was saved (`observations_added` of 1 or more).
 
@@ -134,6 +134,11 @@ The files and the account:
 18. `usage_windows` gives the share of the five-hour window before and after the session. If it is empty, read the two figures from Codex's own `/status` or usage page instead, and say that `--window-stop` cannot work: then run the stage in groups of 6 runs and look at the page between them.
 19. *(checked)* The sign-in works through a link, and stays a link when Codex renews it. After the session `codex login status` still says that you are signed in.
 20. The seeded stores are unchanged: `shasum -a 256 -c "$T14/before.txt" | grep -v ': OK$'` prints nothing.
+
+The review of the hooks, which the run's bypass flag skips, so it is looked at apart, with no model call, on the owner's own Codex if MemoryKing is or may be set up there (otherwise report it as not seen):
+
+21. After `memoryking setup codex`, `memoryking doctor --host codex` warns that the hooks are not reviewed, and Codex, when started, asks for a review or lists them as new under `/hooks`.
+22. After the owner has trusted them there, `doctor` says `reviewed in Codex`: the review is where, and has the hash, that `doctor` expects. `memoryking setup codex` again keeps it.
 
 ### The rehearsal
 
@@ -199,7 +204,7 @@ If a user or machine name is an ordinary word, read each line it finds. Commit o
 ### What to report
 
 - The commit, the Codex version, the model and reasoning effort, the kind of sign-in (file or key) and the operating system's name and version.
-- The host check's output, and each of the 20 points above as held, not held or not seen.
+- The host check's output, and each of the 22 points above as held, not held or not seen.
 - Sessions spent: smoke and rehearsal, measured, reserve, lost. Tokens in all. Percent of each usage window before and after.
 - For each arm: passes of 12 with the interval, mean and median tokens, seconds, hook failures, longest hook time, saves not stored and briefings cut.
 - The two comparisons as declared and without the excluded runs, with the Holm arithmetic; every exclusion with its reason; what the result is taken to mean by the declaration's rules.
