@@ -249,11 +249,13 @@ class ViewerCases:
         self.refused("denied", self.exchange)
 
     def test_candidate_cursor_privacy_query_and_native_cursor_refusal(self):
-        for i in range(1, 34):
-            self.capture(i, readers=["owner"] if i < 33 else ["subject"])
+        # Thirty-three records the subject may read are a page and one more. The first two, which
+        # it may not read, are neither counted nor hinted at by an empty page and a cursor.
+        for i in range(1, 36):
+            self.capture(i, readers=["owner"] if i < 3 else ["subject"])
         lease = self.exchange()["lease_id"]
         first = self.read(lease)
-        self.assertEqual([], first["data"]["items"])
+        self.assertEqual(32, len(first["data"]["items"]))
         self.assertTrue(first["cursor"])
         body = first["cursor"].split(".")[0]
         cursor = json.loads(base64.urlsafe_b64decode(body + "=" * (-len(body) % 4)))

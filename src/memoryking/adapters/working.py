@@ -354,14 +354,20 @@ class Working:
         }
 
     def _recent_observations(
-        self, who: dict[str, Any], project: str, position: int, at: int
+        self, who: dict[str, Any], project: str, position: int, at: int, readers: list[str]
     ) -> list[dict[str, Any]]:
-        """Visible observations recorded after a position, newest first, bounded."""
+        """Observations recorded after a position that the author and every one of `readers`
+        may read, newest first, bounded: a summary names their sources to those readers."""
         rows = self.db.execute(
             "SELECT * FROM observations WHERE tenant=? AND project=? AND deleted=0 AND position>? ORDER BY position DESC LIMIT 64",
             (who["tenant"], project, position),
         ).fetchall()
-        visible = [row for row in rows if self.s._visible(who, row, at)]
+        visible = [
+            row
+            for row in rows
+            if self.s._visible(who, row, at)
+            and ((only := json.loads(row["readers"])) is None or set(readers) <= set(only))
+        ]
         return [
             {"id": row["id"], "source": row["source"], "position": row["position"]}
             for row in visible[:RECENT_OBSERVATIONS]
@@ -383,7 +389,9 @@ class Working:
         readers = args["readers"] or json.loads(row["readers"])
         deps: list[dict[str, str]] = [{"kind": "checkpoint", "id": row["id"]}]
         if args["source"] == "extractive":
-            observations = self._recent_observations(who, args["project"], row["position"], at)
+            observations = self._recent_observations(
+                who, args["project"], row["position"], at, readers
+            )
             operations, _, _ = self._operations(who, args, at, include_all=True)
             text, method = compose(body, observations, operations), METHOD
             deps.extend({"kind": "observation", "id": o["id"]} for o in observations)

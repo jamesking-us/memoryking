@@ -164,7 +164,8 @@ class BriefingCases:
         many = cost()
         self.assertGreater(many[0], few[0])
         self.assertEqual(few[1:], many[1:])
-        self.assertLessEqual(many[1], 2)
+        # The candidate search, the held flags, and whether a readable record holds the word.
+        self.assertLessEqual(many[1], 3)
 
 
 class LocalBriefingTests(BriefingCases, unittest.TestCase):

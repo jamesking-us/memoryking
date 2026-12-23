@@ -494,7 +494,7 @@ class Viewer:
         end: int,
         display_end: int,
     ) -> dict[str, Any]:
-        from memoryking.application.store_core import uid
+        from memoryking.application.store_core import READABLE, uid
 
         tenant, at = who["tenant"], decision.evaluated_ms
         subject = {"tenant": tenant, "principal": lease["subject"]}
@@ -540,8 +540,13 @@ class Viewer:
                 after = cursor["position"]
             except LocalError:
                 raise LocalError("lease_invalid") from None
-        sql = "SELECT o.* FROM observations o WHERE tenant=? AND project=? AND position>? AND deleted=0"
-        values: list[Any] = [tenant, lease["project"], after]
+        # Only records the subject may read are candidates, so neither an empty page nor a
+        # continuation says that a record it may not read exists or holds the query's words.
+        sql = (
+            "SELECT o.* FROM observations o WHERE tenant=? AND project=? AND position>? AND deleted=0"
+            + READABLE
+        )
+        values: list[Any] = [tenant, lease["project"], after, lease["subject"]]
         if args["query"]:
             sql += (
                 " AND id IN (SELECT id FROM lexical WHERE tenant=? AND "

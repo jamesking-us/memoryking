@@ -81,6 +81,44 @@ ENVELOPE_FIELDS = (
 )
 
 
+# The marks a briefing, a resume or a line search is built from, at the start of a line: its own
+# headings, and its numbered or cited items. Every line break Python knows ends a line here.
+STRUCTURE = re.compile(
+    r"([\n\r\v\f\x1c-\x1e\x85\u2028\u2029][^\S\n\r\v\f\x1c-\x1e\x85\u2028\u2029]*)"
+    r"(?=\#{1,6}\s*(?:must\ follow|accepted\ knowledge|unreviewed|guidance|session\ start|sources"
+    r"|conflicts|caveats|briefing:|resume:|lines:|pinned|recent\ decisions|from\ your\ own"
+    r"|what\ you\ were\ told|where\ the\ last|how\ the\ last|where\ this\ left|where\ it\ stands"
+    r"|next\ actions|constraints\ you\ saved|blockers|open\ operations|gaps|do\ not\ repeat)"
+    r"|(?:[-*+]|\d+[.)])?\s*\**\[[cg]\d+\]"
+    r"|\**blocked:|_status\ )",
+    re.IGNORECASE | re.VERBOSE,
+)
+
+
+def inert(text: str) -> str:
+    """Text from memory or from the caller, with a backslash before each later line that would
+    otherwise read as the page's own heading, citation or status line.
+
+    Nothing else is changed, so a note's own headings and lists stay as written; the stored
+    record, the structured packet and `fetch` keep the exact text."""
+    return STRUCTURE.sub(lambda m: m.group(1) + "\\", text)
+
+
+def _opening(text: str) -> str:
+    """The same for a text that begins a line of its own."""
+    return inert("\n" + text)[1:]
+
+
+def _inert(value: Any) -> Any:
+    if isinstance(value, str):
+        return inert(value)
+    if isinstance(value, list):
+        return [_inert(v) for v in value]
+    if isinstance(value, dict):
+        return {k: _inert(v) for k, v in value.items()}
+    return value
+
+
 def _stamp(ms: Any) -> str:
     if not isinstance(ms, int) or ms <= 0:
         return "unknown time"
@@ -137,7 +175,7 @@ def _entry(
     qualifier = _qualifier(item, notes)
     text = str(item.get("text", ""))
     if item.get("authority") != "observed_episode" or not is_third_party(item.get("source")):
-        return [f"{number}. **[{tag}]** {text}{qualifier}"]
+        return [f"{number}. **[{tag}]** {inert(text)}{qualifier}"]
     label = QUOTED_LABEL if text.startswith(QUOTED_PREFIX) else UNTRUSTED_LABEL
     fence = "`" * max(3, max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
     body = [f"   {line}" for line in text.splitlines() or [""]]
@@ -331,7 +369,7 @@ def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list
     sources: list[str] = []
     entries: list[dict[str, Any]] = []
     objective = packet.get("objective") or "briefing"
-    lines.append(f"# Briefing: {objective}")
+    lines.append(f"# Briefing: {inert(str(objective))}")
     usage = packet.get("usage", {})
     snapshot: dict[str, Any] = (
         packet["snapshot"] if isinstance(packet.get("snapshot"), dict) else {}
@@ -358,7 +396,8 @@ def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list
         for number, item in enumerate(constraints, 1):
             tag = f"c{number}"
             effect = f" ({item['effect']})" if item.get("effect") else ""
-            lines.append(f"- **[{tag}]** {item.get('text', '')}{effect}{_qualifier(item)}")
+            text = inert(str(item.get("text", "")))
+            lines.append(f"- **[{tag}]** {text}{effect}{_qualifier(item)}")
             line, entry = _item_source(tag, item)
             sources.append(line)
             entries.append(entry)
@@ -491,11 +530,12 @@ def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list
             age = draft.get("age_ms")
             days = f"{age // 86_400_000} day(s) old" if isinstance(age, int) else "age unknown"
             lines.append(
-                f"{number}. **[{tag}]** {item.get('text', '')} _(drafted_unreviewed;"
+                f"{number}. **[{tag}]** {inert(str(item.get('text', '')))} _(drafted_unreviewed;"
                 f" {draft.get('method_label', 'unknown method')}; {days})_"
             )
             for quote in draft.get("quotes", []):
-                lines.append(f'   - cites {quote.get("observation")}: "{quote.get("text", "")}"')
+                cited = inert(str(quote.get("text", "")))
+                lines.append(f'   - cites {quote.get("observation")}: "{cited}"')
             line, entry = _item_source(tag, item)
             sources.append(line)
             entries.append(entry)
@@ -507,7 +547,8 @@ def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list
     if conflicts:
         lines.extend(["", "## Conflicts"])
         for item in conflicts:
-            lines.append(f"- {item if isinstance(item, str) else item.get('text', str(item))}")
+            shown_text = item if isinstance(item, str) else item.get("text", str(item))
+            lines.append(f"- {inert(str(shown_text))}")
     coverage = packet.get("coverage", {})
     caveats = _caveats(packet)
     missing = coverage.get("required_missing") if isinstance(coverage, dict) else None
@@ -567,6 +608,7 @@ def render_resume(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     """Where the task stands, what to do next and what must be followed come first; then
     blockers, open operations and gaps; then what was learned (acceptance, do not repeat,
     findings, verification). A packet fitted to its budget says first what it left out."""
+    packet = _inert(packet)
     lines: list[str] = []
     entries: list[dict[str, Any]] = []
     checkpoint = packet.get("checkpoint") or {}
@@ -594,13 +636,13 @@ def render_resume(packet: dict[str, Any]) -> tuple[str, list[dict[str, Any]]]:
     lines.extend(_left_out(packet))
     summary = packet.get("summary")
     if isinstance(summary, dict) and summary.get("text"):
-        lines.extend(["", "## Where this left off", "", str(summary["text"])])
+        lines.extend(["", "## Where this left off", "", _opening(str(summary["text"]))])
         lines.append(
             f"_Summary {summary.get('method', '?')} by {summary.get('author', '?')} at "
             f"{_stamp(summary.get('created_ms'))}; the checkpoint below is the record._"
         )
     if state.get("current_state"):
-        lines.extend(["", "## Where it stands", "", state["current_state"]])
+        lines.extend(["", "## Where it stands", "", _opening(str(state["current_state"]))])
     if state.get("next_actions"):
         lines.extend(["", "## Next actions"])
         lines.extend(f"{n}. {a}" for n, a in enumerate(state["next_actions"], 1))

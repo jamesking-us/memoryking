@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 from typing import Any
 
-from memoryking.adapters.platform_support import unix_stream_socket
+from memoryking.adapters.platform_support import owned_by_current_user, unix_stream_socket
 from memoryking.contracts.canonical import canonical_bytes, load_strict
 from memoryking.domain.local import LocalError
 from memoryking.relay_client import RelayEndpoint
@@ -22,6 +22,12 @@ REPLY_DETAIL = ("required_capability", "path", "problem", "expected", "missing")
 
 # Where a client sends requests: the daemon's socket, or a relay to it (relay_client).
 Socket = Path | RelayEndpoint
+
+
+def own_socket(path: Path) -> bool:
+    """Whether the socket belongs to this user (the administrator may use anyone's)."""
+    owner = path.stat().st_uid
+    return owned_by_current_user(owner) or owned_by_current_user(0)
 
 
 def request(
@@ -37,6 +43,9 @@ def request(
     with unix_stream_socket() as stream:
         stream.settimeout(10)
         try:
+            # The request carries the credential: never send it to a socket another user made.
+            if not own_socket(socket_path):
+                raise LocalError("unsafe_socket")
             stream.connect(str(socket_path))
         except (FileNotFoundError, ConnectionRefusedError) as exc:
             # Nothing is listening: the request never left this process, so it is safe to retry.

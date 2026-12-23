@@ -1345,6 +1345,37 @@ class Retrieval:
             "unmatched": sorted(unmatched),
         }
 
+    def _readable_corpus(
+        self,
+        who: dict[str, Any],
+        project: str,
+        user: str | None,
+        qterms: list[Term],
+        corpus: Corpus,
+    ) -> Corpus:
+        """The project's statistics with the query words that only records hidden from this
+        reader hold counted as held by none. Scores are given to the reader, and a word's
+        presence in the project changes them, so without this a score would tell whether a
+        record the reader may not see holds a word."""
+        frequencies = {}
+        for term in qterms:
+            count = corpus.frequency(term.key)
+            if count:
+                expression = self.s.dialect.lexical_expression([term.alternatives()])
+                if not any(
+                    self.db.execute(
+                        self.MATCHED
+                        + "o.id=lexical.id AND lexical.tenant=? AND "
+                        + self.s.dialect.lexical_boolean()
+                        + " LIMIT 1",
+                        (who["tenant"], scope, MAX_MS, who["principal"], who["tenant"], expression),
+                    ).fetchone()
+                    for scope in dict.fromkeys([project, *([user] if user else [])])
+                ):
+                    count = 0
+            frequencies[term.key] = count
+        return Corpus(corpus.documents, corpus.tokens, frequencies)
+
     def _tiers(
         self,
         ordered: list[Term],
@@ -1505,14 +1536,20 @@ class Retrieval:
             }
         anchors = anchors_in(args["query"])[:16]
         candidates = knowledge["items"]
-        # Term weights come from whole-project statistics (not what this reader may see)
-        # and only ever shape order; they are never copied into a packet or trace. A
+        # Term weights come from whole-project statistics (not what this reader may see) and
+        # only ever shape order and scores; no count is copied into a packet or trace, and a
+        # word that no record the reader may see holds weighs as a word nobody wrote. A
         # historical view uses today's statistics, which the trace says.
         corpus = (
             lexical_index.corpus(self.db, tenant, args["project"], [t.key for t in qterms])
             if qterms
             else Corpus()
         )
+
+        # The principal's own scope, when it acts for a user: matching observations from it
+        # join the project's, labelled, and the cached selection depends on which scope it is.
+        user = self.s.user_scope(who, "read", at)
+        corpus = self._readable_corpus(who, args["project"], user, qterms, corpus)
 
         def scorer(text: str) -> int:
             return bm25(qterms, text, corpus) if lexical_current else relevance(query, text)
@@ -1534,9 +1571,6 @@ class Retrieval:
                 not named or named.casefold() in text.casefold()
             )
 
-        # The principal's own scope, when it acts for a user: matching observations from it
-        # join the project's, labelled, and the cached selection depends on which scope it is.
-        user = self.s.user_scope(who, "read", at)
         key = canonical_hash(
             {
                 "tenant": who["tenant"],

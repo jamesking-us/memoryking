@@ -210,6 +210,15 @@ def semantic_stall(store: Any, project: str, queued: bool, now: float) -> dict[s
     return result
 
 
+# What one reader may see of the observations `o`, as a condition for a listing's own query: its
+# parameter is the reader. A page's limit, cursor and count then rest on readable records only,
+# so they say nothing of the others. `_visible` still decides for each record.
+READABLE = (
+    " AND (o.readers='null' OR EXISTS(SELECT 1 FROM json_each(o.readers) WHERE value=?))"
+    " AND NOT EXISTS(SELECT 1 FROM observation_holds h WHERE h.tenant=o.tenant AND h.id=o.id AND h.state='held')"
+)
+
+
 class StoreCore:
     """What every backend shares; the attributes below are supplied by the backend."""
 
@@ -822,7 +831,11 @@ class StoreCore:
                     raise LocalError("denied")
                 after = resume["position"]
             args: list[Any] = [who["tenant"], project, after]
-            sql = "SELECT o.* FROM observations o WHERE tenant=? AND project=? AND position>? AND deleted=0"
+            sql = (
+                "SELECT o.* FROM observations o WHERE tenant=? AND project=? AND position>? AND deleted=0"
+                + READABLE
+            )
+            args.append(who["principal"])
             if observation:
                 sql += " AND id=?"
                 handle = self._decode(observation, "observation")
@@ -843,8 +856,8 @@ class StoreCore:
             items: list[dict[str, Any]] = []
             last = after
             for row in rows:
-                last = row["position"]
                 if self._visible(who, row, decision.evaluated_ms):
+                    last = row["position"]
                     items.append(self.observation_item(who, row))
                     if sum(len(i["text"].encode()) for i in items) >= 131072:
                         break
@@ -861,7 +874,7 @@ class StoreCore:
                     query=query,
                     export=export,
                 )
-                if rows
+                if items
                 else None
             )
             result = {

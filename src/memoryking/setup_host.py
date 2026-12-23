@@ -885,6 +885,30 @@ def claude_kept(
     ), [shlex.join(claude_add(args, command))]
 
 
+def restated_grant(held: list[dict[str, Any]], principal: str, project: str) -> dict[str, Any]:
+    """The grant setup asks for when the credential of an existing entry lacks a capability the
+    memory tools need: what the principal already holds on the project plus the missing ones,
+    with the same start and end. Restating replaces a grant, so a grant that was to end keeps
+    its end, and a capability the tools do not need is not taken away."""
+    now = next(
+        (
+            g
+            for g in held
+            if (g["principal"], g["project"]) == (principal, project) and g["valid_now"]
+        ),
+        None,
+    )
+    grant: dict[str, Any] = {
+        "principal": principal,
+        "project": project,
+        "capabilities": sorted(set(NEEDED) | set(now["capabilities"] if now else [])),
+        "for_user": "@self",
+    }
+    if now is not None:
+        grant.update({k: now[k] for k in ("starts", "expires") if now[k] is not None})
+    return grant
+
+
 def adopt_credential(
     profile: dict[str, Any], args: Any, path: Path, dry: bool, say: dict[str, str]
 ) -> None:
@@ -912,12 +936,8 @@ def adopt_credential(
         say["credential"] = f"{path} kept (the existing entry's; valid for project {args.project})"
         return
     owner = Path(profile["credential"]).read_text(encoding="utf-8").strip()
-    grant = {
-        "principal": context["principal"],
-        "project": args.project,
-        "capabilities": sorted(NEEDED),
-        "for_user": "@self",
-    }
+    held = request(Path(profile["socket"]), owner, "grants", {})["items"]
+    grant = restated_grant(held, context["principal"], args.project)
     restated = request(Path(profile["socket"]), owner, "grant", grant)["credential"]
     if restated != token:
         raise LocalError(
