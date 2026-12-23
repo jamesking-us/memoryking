@@ -52,19 +52,21 @@ from memoryking.domain.briefing import (
 from memoryking.domain.briefing_dates import section_trace
 from memoryking.domain.briefing_text import render_brief, textualize
 from memoryking.domain.duplicates import duplicate_clusters, family, holders, shape
-from memoryking.domain.lexicon import K1 as BM25_K1
 from memoryking.domain.lexicon import (
+    ASKING,
     QUERY_TERM_LIMIT,
     RESCUE_PASSAGES,
     STOP,
     Corpus,
     Term,
     analyze,
+    best_sentence,
     idf,
     index_text,
     query_terms,
     rescued,
 )
+from memoryking.domain.lexicon import K1 as BM25_K1
 from memoryking.domain.lexicon import B as BM25_B
 from memoryking.domain.lexicon import score as bm25
 from memoryking.domain.local import Decision, LocalError, Released, is_user_project
@@ -108,15 +110,28 @@ NEIGHBOURS = 2  # turns on each side of a shown result that may fill what is lef
 RERANK_WINDOW = 16  # fused candidates the cross-encoder reorders
 FILL_LIMIT = 32  # items a text briefing may hold when the caller names no count (the maximum)
 TERM_ROWS = 4096  # matches of one query word read for candidate selection (newest first beyond it)
+# Places among the 256 candidates kept for long records. A record of more than six passages is
+# scored by its best passage (`lexicon.rescued`), but the candidate order only knows its whole
+# length, so its place there understates it: the best of those the cut would leave out are
+# candidates too.
+LONG_PLACES = 32
+LONG_INDEX_CHARS = 9000  # index text of about six passages (words and stems)
+# Share of a record's score that is how much of the question its best single sentence holds; the
+# rest is its word score over the whole text (or its best passage). The sentence counts twice
+# the bag of words: on the development seeds of the long-history checks two thirds and three
+# quarters did about equally well and half a little worse (see docs/design.md).
+SENTENCE_SHARE_PPM = 666_667
 SELECT_ROWS = 16384  # matches read for candidate selection in all, the rarest words first
 # The relevance floor of a briefing that names no floor of its own: a word that at least this
-# share of a project's records hold (and at least GENERAL_MIN_RECORDS of them) is general, and
+# share of the records the reader may see hold (and at least GENERAL_MIN_RECORDS) is general, and
 # a record that holds only general words of the query is not shown for it. In a project of a
 # few hundred records a word missing from all of them says little (an everyday word such as
 # "write" or "load" may simply not have come up), so a word is general only when more records
 # hold it than a briefing takes as candidates; with 32 the floor set aside records that the
-# long-history benchmark's careful queries needed (measured, see docs/design.md).
-GENERAL_SHARE = 0.2
+# long-history benchmark's careful queries needed (measured, see docs/design.md). The share is
+# a sixth: at a fifth, "app" in 19 % of a store's notes let a question about its dark mode, never
+# discussed, fill a page. Words that only shape a question ("so far") are not counted.
+GENERAL_SHARE = 1 / 6
 GENERAL_MIN_RECORDS = 256
 # With semantic search on, a record passes the relevance floor by meaning when its similarity
 # to the question is at least this (cosine, in millionths). Set above the closest record to any
@@ -130,6 +145,10 @@ FOLD_WINDOW = 64  # ranked items compared for repeats (a comparison is quadratic
 HEAD_WINDOW = 64  # ranked items compared for near-identical statements
 SIMILAR_AT = 0.6  # word overlap (Jaccard) from which two items count as the same statement
 SIMILAR_CAP = 2  # near-identical statements that keep their rank before the rest follow
+# Best matches that keep their rank whatever they repeat, in a text briefing that names neither
+# count nor floor: a note that changes a value says nearly what the note it changes says. On the
+# development seeds of the long-history checks 8 and 12 did about equally well, 0 and 4 worse.
+LEAD_KEPT = 8
 SPREAD_BAND = 0.7  # share of the best remaining score from which items count as near-equal
 SPREAD_SHARE = 0.5  # share of an item's own words that is new from which it adds all it can
 SPREAD_CROWD = 16  # near-equal items from which they count as a crowd to be spread
@@ -1080,6 +1099,9 @@ class Retrieval:
         "SELECT o.id,o.position,length(lexical.text) AS size FROM lexical CROSS JOIN observations o WHERE "
         + VISIBLE
     )
+    # How many records the reader may see hold a word, and how many there are.
+    COUNTED = "SELECT count(*) FROM lexical CROSS JOIN observations o WHERE " + VISIBLE
+    READABLE = "SELECT count(*) FROM observations o WHERE " + VISIBLE
 
     @staticmethod
     def _dates(args: dict[str, Any]) -> bool:
@@ -1289,7 +1311,10 @@ class Retrieval:
         weight: dict[str, float] = {}
         latest: dict[str, int] = {}
         norm: dict[str, float] = {}
+        sizes: dict[str, int] = {}
         unmatched: list[str] = []
+        held: dict[str, int] = {}  # records the reader may see that hold each word
+        uncounted: list[Term] = []  # words whose matches were not all read
         average = corpus.tokens / corpus.documents if corpus.documents and corpus.tokens else 0.0
 
         def held_once(size: int) -> float:
@@ -1306,6 +1331,7 @@ class Retrieval:
             room = min(TERM_ROWS, SELECT_ROWS - read)
             if room <= 0:
                 skipped += 1
+                uncounted.append(term)
                 continue
             expression = self.s.dialect.lexical_expression([term.alternatives()])
             ran += 1
@@ -1319,17 +1345,28 @@ class Retrieval:
             ).fetchall()
             if len(rows) > room:
                 windowed += 1
+                uncounted.append(term)
                 rows = rows[:room]
             read += len(rows)
             share = idf(corpus, term.key)
-            if not rows:
-                unmatched.append(term.key)
+            if not ASKING.issuperset(term.words):
+                held[term.key] = len(rows)
+                if not rows:
+                    unmatched.append(term.key)
             for row in rows:
                 if row["id"] not in latest:
                     latest[row["id"]] = row["position"]
-                    norm[row["id"]] = held_once(int(row["size"] or 0))
+                    sizes[row["id"]] = int(row["size"] or 0)
+                    norm[row["id"]] = held_once(sizes[row["id"]])
                 weight[row["id"]] = weight.get(row["id"], 0.0) + share * norm[row["id"]]
-        for found in sorted(weight, key=lambda i: (-round(weight[i], 9), -latest[i], i)):
+        best = [
+            i
+            for i in sorted(weight, key=lambda i: (-round(weight[i], 9), -latest[i], i))
+            if i not in chosen
+        ]
+        head = max(0, 256 - LONG_PLACES - len(chosen))
+        long = [i for i in best[head:] if sizes[i] > LONG_INDEX_CHARS][:LONG_PLACES]
+        for found in [*best[:head], *long, *best[head:]]:
             if len(chosen) > 256:
                 break
             chosen.setdefault(found, latest[found])
@@ -1343,6 +1380,13 @@ class Retrieval:
             "terms_windowed": windowed,
             "terms_skipped": skipped,
             "unmatched": sorted(unmatched),
+            "general": self._general(
+                unmatched,
+                held,
+                [t for t in uncounted if not ASKING.issuperset(t.words)],
+                scope,
+                when,
+            ),
         }
 
     def _readable_corpus(
@@ -1375,6 +1419,41 @@ class Retrieval:
                     count = 0
             frequencies[term.key] = count
         return Corpus(corpus.documents, corpus.tokens, frequencies)
+
+    def _general(
+        self,
+        unmatched: list[str],
+        held: dict[str, int],
+        uncounted: list[Term],
+        scope: tuple[Any, ...],
+        when: str,
+    ) -> bool:
+        """Whether some word of the query is in no record the reader may see and every other
+        word is general: held by at least GENERAL_SHARE of the records the reader may see, and
+        by at least GENERAL_MIN_RECORDS of them. Every number is counted under the reader's
+        authorization (and the time asked for), never taken from the project's statistics, so
+        records hidden from the reader neither set the floor nor lift it. Words that only shape
+        the question (`lexicon.ASKING`) are left out on both sides. The counts are only
+        made when the words read so far leave the question open."""
+        if not unmatched:
+            return False
+        partly = {term.key for term in uncounted}
+        counts = {key: n for key, n in held.items() if key not in partly}
+        if any(0 < n < GENERAL_MIN_RECORDS for n in counts.values()):
+            return False
+        for term in uncounted:
+            counts[term.key] = int(
+                self.db.execute(
+                    self.COUNTED
+                    + when
+                    + "o.id=lexical.id AND lexical.tenant=? AND "
+                    + self.s.dialect.lexical_boolean(),
+                    (*scope, scope[0], self.s.dialect.lexical_expression([term.alternatives()])),
+                ).fetchone()[0]
+            )
+        readable = int(self.db.execute(self.READABLE + when + "1=1", scope).fetchone()[0])
+        general = max(GENERAL_SHARE * readable, GENERAL_MIN_RECORDS)
+        return all(n >= general for key, n in counts.items() if key not in unmatched)
 
     def _tiers(
         self,
@@ -1415,34 +1494,27 @@ class Retrieval:
 
     @staticmethod
     def _floor(
-        args: dict[str, Any], qterms: list[Term], corpus: Corpus, unmatched: set[str]
+        args: dict[str, Any], qterms: list[Term], selection: dict[str, Any]
     ) -> list[Term] | None:
         """The words of the relevance floor, or None where no floor applies.
 
         The floor applies when some word of the query is in no record the reader may see
-        (`unmatched`, from the candidate search, so a record the reader cannot see changes
-        nothing) and every other word is general: held by at least GENERAL_SHARE of the
-        project's records (and by at least GENERAL_MIN_RECORDS). A word most records hold
-        says little about what one is about, so such a question is about something never
-        recorded, and a record passes only if it holds one of the unmatched words (a
-        reviewed claim can) or, with semantic search on, is at least FLOOR_SIMILARITY_PPM
-        similar to the question. It applies to a briefing that names no floor of its own
-        (`min_score_ppm`, which the prompt hook names) and asks no exact match or file."""
+        (`unmatched`, from the candidate search) and every other word is general (`_general`).
+        A word most records hold says little about what one is about, so such a question is
+        about something never recorded, and a record passes only if it holds one of the
+        unmatched words (a reviewed claim can) or, with semantic search on, is at least
+        FLOOR_SIMILARITY_PPM similar to the question. It applies to a briefing that names no
+        floor of its own (`min_score_ppm`, which the prompt hook names) and asks no exact match
+        or file."""
         if (
-            not qterms
-            or not corpus.documents
+            not selection.get("general")
             or args.get("min_score_ppm")
             or args.get("match") == "all"
             or args.get("file")
         ):
             return None
-        general = max(GENERAL_SHARE * corpus.documents, GENERAL_MIN_RECORDS)
-        missing = [t for t in qterms if t.key in unmatched]
-        if not missing or any(
-            corpus.frequency(t.key) < general for t in qterms if t.key not in unmatched
-        ):
-            return None
-        return missing
+        unmatched = set(selection["unmatched"])
+        return [t for t in qterms if t.key in unmatched] or None
 
     @staticmethod
     def _named(
@@ -1554,6 +1626,16 @@ class Retrieval:
         def scorer(text: str) -> int:
             return bm25(qterms, text, corpus) if lexical_current else relevance(query, text)
 
+        def ranked_score(text: str, value: int) -> int:
+            """A record's score for the order: its word score `value` and how much of the
+            question its best sentence holds, SENTENCE_SHARE_PPM of the latter. A briefing that
+            names its own floor keeps the word score alone, the scale its floor was set on (and
+            its time)."""
+            if not value or not lexical_current or args.get("min_score_ppm"):
+                return value
+            sentence = best_sentence(qterms, text, corpus)
+            return max(1, value + (sentence - value) * SENTENCE_SHARE_PPM // 1_000_000)
+
         every = args.get("match") == "all"
         named = args.get("file")
 
@@ -1604,9 +1686,11 @@ class Retrieval:
                     if lexical_current:
                         extra, theirs = self._select(who, mine, recorded, qterms, corpus, anchors)
                         # a word the user scope holds is not missing
-                        selection["unmatched"] = sorted(
-                            set(selection.get("unmatched", [])) & set(theirs.get("unmatched", []))
-                        )
+                        missing = set(selection.get("unmatched", []))
+                        both = missing & set(theirs.get("unmatched", []))
+                        selection["unmatched"] = sorted(both)
+                        # ... and one only it holds is not general either
+                        selection["general"] = bool(selection.get("general")) and both == missing
                     else:
                         extra = self._legacy_select(who, mine, recorded, query, anchors)
                     ids = list(dict.fromkeys([*ids, *extra]))
@@ -1614,7 +1698,7 @@ class Retrieval:
                 cache.pop(next(iter(cache)))
             cache[key] = {"expires": at + 60000, "ids": ids, "selection": selection}
         floor = (
-            self._floor(args, qterms, corpus, set(selection.get("unmatched", [])))
+            self._floor(args, qterms, selection)
             if lexical_current and "unmatched" in selection
             else None
         )
@@ -1730,7 +1814,8 @@ class Retrieval:
             group = []
             for revision in self._newest_revision_first(by_id, group_ids):
                 claim = self._claim(by_id[revision])
-                claim["lexical_score_ppm"] = scorer(by_id[revision]["body"]["text"])
+                claim_text = by_id[revision]["body"]["text"]
+                claim["lexical_score_ppm"] = ranked_score(claim_text, scorer(claim_text))
                 claim["conflicts"] = sorted(adjacency[revision])
                 claim["conflict_resolution"] = (
                     "incomplete" if group_ids & unresolved else "complete"
@@ -1742,7 +1827,7 @@ class Retrieval:
                 elif not claim["lexical_score_ppm"]:
                     claim["selection_reason"] = "semantic_similarity"
                 group.append(claim)
-            score = max(scorer(by_id[i]["body"]["text"]) for i in group_ids)
+            score = max(claim["lexical_score_ppm"] for claim in group)
             lead = min(group_ids)
             tie[lead] = (0, -max(by_id[i].get("created_position", 0) for i in group_ids), lead)
             ranked.append((score, lead, group))
@@ -1797,6 +1882,7 @@ class Retrieval:
                 passage_scores = [scorer(full[p.start : p.end]) for p in parts]
                 if lexical_current:
                     score = rescued(score, passage_scores)
+            score = ranked_score(full, score)
             anchor_hits = 0
             if anchors:
                 # Exact overlap of the query's anchors with the record's, in millionths. It is
@@ -2409,8 +2495,13 @@ class Retrieval:
         # none is dropped, and the order is the same for every page of one query; in a
         # structured result only the words particular to an item count as new
         matched = len(entries)
-        entries = self._diversify(entries, count)
-        entries = self._spread(entries, need, count, structured)
+        # (in a text briefing that names no count, which holds many, the best matches keep their
+        # rank: a note that changes a value says nearly what the note it changes says, and moved
+        # behind the rest the current value was lost)
+        whole = args is not None and args.get("format") == "text" and args.get("top_k") is None
+        lead = LEAD_KEPT if whole and not floor else 0
+        entries = self._diversify(entries, count, lead)
+        entries = self._spread(entries, need, count, structured, lead)
         entries = self._later_first(entries, positions, count, link, every)
         chosen = entries[offset:need]
         # Only a briefing that asked for no particular count, page, exact match, file or floor.
@@ -2713,12 +2804,14 @@ class Retrieval:
     def _diversify(
         entries: list[tuple[int, str, list[dict[str, Any]]]],
         count: dict[str, int],
+        lead: int = 0,
     ) -> list[tuple[int, str, list[dict[str, Any]]]]:
         """Cap how many near-identical statements lead the list: of items whose words overlap
         by at least `SIMILAR_AT` (the same wording about another value, from another
         near-identical session) the best `SIMILAR_CAP` keep their place and the rest follow
         every other match, in their own order, so a list cut at the budget covers different
-        statements. Nothing is dropped, and a list with no such crowd is untouched."""
+        statements. The best `lead` keep their place whatever they repeat. Nothing is dropped,
+        and a list with no such crowd is untouched."""
         head, tail = entries[:HEAD_WINDOW], entries[HEAD_WINDOW:]
         words: list[frozenset[str] | None] = [
             frozenset(re.findall(r"[^\W_]{3,}", entry[2][0]["text"].casefold()))
@@ -2739,7 +2832,7 @@ class Retrieval:
                         and len(mine & other) >= SIMILAR_AT * len(mine | other)
                     ):
                         near += 1
-            (later if near >= SIMILAR_CAP else first).append(index)
+            (later if near >= SIMILAR_CAP and index >= lead else first).append(index)
         count["diversified"] = len(later)
         return [head[i] for i in [*first, *later]] + tail
 
@@ -2749,6 +2842,7 @@ class Retrieval:
         need: int,
         count: dict[str, int],
         structured: bool = False,
+        lead: int = 0,
     ) -> list[tuple[int, str, list[dict[str, Any]]]]:
         """Order the first `need` places of the list so that they cover different statements.
 
@@ -2760,7 +2854,7 @@ class Retrieval:
         the ones that repeat it. In a pool of `SPREAD_POOL` items or more, words that more than
         `SPREAD_COMMON` of the items hold (the component's name, a request that every session
         opens with) are not counted: they tell the items apart not at all. Of equals the better
-        ranked wins, so a list with no crowd is unchanged. An accepted claim or any other group
+        ranked wins, so a list with no crowd is unchanged, and the best `lead` keep their place. An accepted claim or any other group
         counts as adding everything. Nothing is dropped: places after `need` keep their order.
 
         In a `structured` result (records the caller shows, as the prompt hook does), only the
@@ -2804,7 +2898,7 @@ class Retrieval:
             reach = SPREAD_BAND * max(scores[i] for i in remaining)
             near = [index for index in remaining if scores[index] >= reach]
             pick, most = remaining[0], -1.0
-            for index in near if len(near) > SPREAD_CROWD else ():
+            for index in near if len(near) > SPREAD_CROWD and len(order) >= lead else ():
                 mine = words[index]
                 adds = (
                     1.0

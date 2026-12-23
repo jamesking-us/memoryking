@@ -41,6 +41,15 @@ STOP = frozenset(
     must shall""".split()
 )
 
+# Words that shape a question without naming what it is about: how much, how often, how far,
+# who at all, a contraction's tail. They stay searchable, but that no record holds one of them
+# ("so far", "how many") is no sign that the question is about something never recorded.
+ASKING = frozenset(
+    """actually already always anybody anyone anything currently d else ever everybody everyone
+    everything exactly far know lately ll many much never often please re really recently
+    remember s somebody someone something sometimes still t tell ve yet""".split()
+)
+
 _CHUNK = re.compile(r"\w+")
 _DIGIT = re.compile(r"\d")
 
@@ -348,3 +357,60 @@ def rescued(score: int, passage_scores: list[int]) -> int:
     if len(passage_scores) <= RESCUE_PASSAGES:
         return score
     return max(score, int(max(passage_scores) * RESCUE_SCALE))
+
+
+SENTENCE_CHARS = 400  # a longer run without a sentence end or line break is read in pieces
+_SENTENCE_END = re.compile(r"[.!?][\"')\]]*\s+|\n+")
+
+
+def best_sentence(terms: list[Term], text: str, corpus: Corpus) -> int:
+    """How much of the query one sentence of the text holds, in millionths: the largest share
+    of the query's weight (the sum of its words' inverse document frequencies, without words
+    nothing in the project holds) found in a single sentence or line. A word in another form
+    counts STEM_WEIGHT of the exact one.
+
+    BM25 reads a text as a bag of words, so a note in which the query's words are scattered
+    over unrelated sentences scores as well as one whose one sentence is about all of them,
+    and a long note is judged by its length wherever in it the answer is."""
+    weights = {
+        t.key: idf(corpus, t.key)
+        for t in terms
+        if corpus.documents <= 0 or corpus.frequency(t.key) > 0
+    }
+    ceiling = sum(weights.values())
+    if ceiling <= 0:
+        return 0
+    exact = {word: t.key for t in terms if t.key in weights for word in t.words}
+    folded = text.casefold()
+    # The written forms in this text that count for some query word, and how much each counts.
+    forms: dict[str, dict[str, float]] = {}
+    for chunk in set(_CHUNK.findall(folded)):
+        for token, stemmed in _chunk_tokens(chunk):
+            key = exact.get(token)
+            if key is not None:
+                forms.setdefault(chunk, {})[key] = weights[key]
+            elif stemmed is not None and STEM_MARK + stemmed in weights:
+                held = forms.setdefault(chunk, {})
+                held[STEM_MARK + stemmed] = max(
+                    held.get(STEM_MARK + stemmed, 0.0), STEM_WEIGHT * weights[STEM_MARK + stemmed]
+                )
+    if not forms:
+        return 0
+    ends = [m.end() for m in _SENTENCE_END.finditer(folded)]
+    pattern = re.compile(r"\b(?:" + "|".join(re.escape(f) for f in sorted(forms)) + r")\b")
+    best = 0.0
+    found: dict[str, float] = {}
+    place = (-1, -1)
+    sentence, start = 0, 0
+    for match in pattern.finditer(folded):
+        while sentence < len(ends) and ends[sentence] <= match.start():
+            start = ends[sentence]
+            sentence += 1
+        here = (sentence, (match.start() - start) // SENTENCE_CHARS)
+        if here != place:
+            best = max(best, sum(found.values()))
+            found, place = {}, here
+        for key, value in forms[match.group()].items():
+            found[key] = max(found.get(key, 0.0), value)
+    best = max(best, sum(found.values()))
+    return min(1_000_000, round(1_000_000 * best / ceiling))
