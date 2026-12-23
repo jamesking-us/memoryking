@@ -220,6 +220,12 @@ def analyze(text: str) -> list[tuple[str, str | None]]:
     return result
 
 
+def words_in(text: str) -> frozenset[str]:
+    """The distinct words of `text`, as `analyze` reads them."""
+    chunks = set(_CHUNK.findall(text.casefold()))
+    return frozenset(token for chunk in chunks for token, _ in _chunk_tokens(chunk))
+
+
 def index_text(text: str) -> str:
     """What both full-text engines index: every token in order, then the marked stems."""
     pairs = analyze(text)
@@ -314,36 +320,8 @@ def idf(corpus: Corpus, key: str) -> float:
 
 
 def score(terms: list[Term], text: str, corpus: Corpus) -> int:
-    """Relevance in millionths, 0 when no term occurs.
-
-    Each term contributes idf * tf*(K1+1) / (tf + K1*(1-B+B*length/average)), with tf
-    counting exact words fully and other word forms at STEM_WEIGHT. The sum is divided by
-    the largest sum any document could reach (every term saturated, idf*(K1+1)), so the
-    result lies in 0..1,000,000 without clamping and keeps ordering at the top; a document
-    holding every term once at average length scores about 1,000,000/(K1+1)."""
-    if not terms:
-        return 0
-    pairs = [(t, s) for t, s in analyze(text) if t not in STOP]
-    if not pairs:
-        return 0
-    plain = Counter(t for t, _ in pairs)
-    keys = Counter(STEM_MARK + s if s is not None else t for t, s in pairs)
-    length = len(pairs)
-    average = corpus.tokens / corpus.documents if corpus.documents and corpus.tokens else length
-    norm = 1.0 - B + B * length / average
-    total = ceiling = 0.0
-    for term in terms:
-        weight = idf(corpus, term.key)
-        exact = sum(plain[w] for w in term.words)
-        frequency = exact + STEM_WEIGHT * max(0, keys[term.key] - exact) if term.stemmed else exact
-        if frequency == 0 and corpus.documents > 0 and corpus.frequency(term.key) == 0:
-            continue  # a word nothing in the project holds is no evidence against a record
-        ceiling += weight * (K1 + 1.0)
-        if frequency > 0:
-            total += weight * frequency * (K1 + 1.0) / (frequency + K1 * norm)
-    if total <= 0 or ceiling <= 0:
-        return 0
-    return max(1, min(1_000_000, int(1_000_000 * total / ceiling)))
+    """Relevance in millionths, 0 when no term occurs (see `Scorer.score`)."""
+    return Scorer(terms, corpus).score(text)
 
 
 RESCUE_PASSAGES = 6  # an observation of more passages than this is a long capture
@@ -360,57 +338,203 @@ def rescued(score: int, passage_scores: list[int]) -> int:
 
 
 SENTENCE_CHARS = 400  # a longer run without a sentence end or line break is read in pieces
-_SENTENCE_END = re.compile(r"[.!?][\"')\]]*\s+|\n+")
+# A sentence end (with its closing quotes and the space after it) or a run of line breaks. It
+# is written to start with one set of characters, which the search can skip to.
+_SENTENCE_END = re.compile(r"[.!?\n](?:(?<=\n)\n*|(?<!\n)[\"')\]]*\s+)")
 
 
 def best_sentence(terms: list[Term], text: str, corpus: Corpus) -> int:
-    """How much of the query one sentence of the text holds, in millionths: the largest share
-    of the query's weight (the sum of its words' inverse document frequencies, without words
-    nothing in the project holds) found in a single sentence or line. A word in another form
-    counts STEM_WEIGHT of the exact one.
+    """How much of the query one sentence of the text holds (see `Scorer.sentence`)."""
+    return Scorer(terms, corpus).sentence(text)
 
-    BM25 reads a text as a bag of words, so a note in which the query's words are scattered
-    over unrelated sentences scores as well as one whose one sentence is about all of them,
-    and a long note is judged by its length wherever in it the answer is."""
-    weights = {
-        t.key: idf(corpus, t.key)
-        for t in terms
-        if corpus.documents <= 0 or corpus.frequency(t.key) > 0
-    }
-    ceiling = sum(weights.values())
-    if ceiling <= 0:
-        return 0
-    exact = {word: t.key for t in terms if t.key in weights for word in t.words}
-    folded = text.casefold()
-    # The written forms in this text that count for some query word, and how much each counts.
-    forms: dict[str, dict[str, float]] = {}
-    for chunk in set(_CHUNK.findall(folded)):
+
+def _joins(character: str) -> bool:
+    """Whether a character is part of a word (`\\w`)."""
+    return character == "_" or character.isalnum()
+
+
+class Scorer:
+    """The relevance of texts to one query, for a request that scores hundreds of them.
+
+    What depends on the query alone (each term's weight, what a written word counts for) is
+    worked out once, and each written word (a run of `\\w`) is classified the first time it is
+    met, so a text costs one pass of the pattern and two of lookups. It keeps the words it has
+    seen and belongs to one request."""
+
+    def __init__(self, terms: list[Term], corpus: Corpus):
+        self.terms, self.corpus = terms, corpus
+        self.weights = [idf(corpus, t.key) for t in terms]
+        self._by_word: dict[str, list[int]] = {}
+        self._by_key: dict[str, list[int]] = {}
+        for index, term in enumerate(terms):
+            self._by_key.setdefault(term.key, []).append(index)
+            for word in term.words:
+                self._by_word.setdefault(word, []).append(index)
+        # For `sentence`: words nothing in the project holds are left out.
+        self._sentence = {
+            t.key: w
+            for t, w in zip(terms, self.weights, strict=True)
+            if corpus.documents <= 0 or corpus.frequency(t.key) > 0
+        }
+        self._exact = {w: t.key for t in terms if t.key in self._sentence for w in t.words}
+        self._ceiling = sum(self._sentence.values())
+        self._lengths = _Lengths(self)
+        # Written words that count for a term: (term, exact words, words of its key) each.
+        self._hits: dict[str, list[tuple[int, int, int]]] = {}
+        self._matching: set[str] = set()
+        # ... and for a sentence: how much each counts for which key.
+        self._forms: dict[str, dict[str, float]] = {}
+        self._read: tuple[str, str, int, dict[str, int]] = ("", "", 0, {})
+
+    def _learn(self, chunk: str) -> int:
+        """Classify one written word; its length in words that are not stop words."""
+        length = 0
+        exact: Counter[int] = Counter()
+        keyed: Counter[int] = Counter()
+        held: dict[str, float] = {}
         for token, stemmed in _chunk_tokens(chunk):
-            key = exact.get(token)
+            marked = STEM_MARK + stemmed if stemmed is not None else token
+            if token not in STOP:
+                length += 1
+                exact.update(self._by_word.get(token, ()))
+                keyed.update(self._by_key.get(marked, ()))
+            key = self._exact.get(token)
             if key is not None:
-                forms.setdefault(chunk, {})[key] = weights[key]
-            elif stemmed is not None and STEM_MARK + stemmed in weights:
-                held = forms.setdefault(chunk, {})
-                held[STEM_MARK + stemmed] = max(
-                    held.get(STEM_MARK + stemmed, 0.0), STEM_WEIGHT * weights[STEM_MARK + stemmed]
-                )
-    if not forms:
-        return 0
-    ends = [m.end() for m in _SENTENCE_END.finditer(folded)]
-    pattern = re.compile(r"\b(?:" + "|".join(re.escape(f) for f in sorted(forms)) + r")\b")
-    best = 0.0
-    found: dict[str, float] = {}
-    place = (-1, -1)
-    sentence, start = 0, 0
-    for match in pattern.finditer(folded):
-        while sentence < len(ends) and ends[sentence] <= match.start():
-            start = ends[sentence]
-            sentence += 1
-        here = (sentence, (match.start() - start) // SENTENCE_CHARS)
-        if here != place:
-            best = max(best, sum(found.values()))
-            found, place = {}, here
-        for key, value in forms[match.group()].items():
-            found[key] = max(found.get(key, 0.0), value)
-    best = max(best, sum(found.values()))
-    return min(1_000_000, round(1_000_000 * best / ceiling))
+                held[key] = self._sentence[key]
+            elif stemmed is not None and marked in self._sentence:
+                held[marked] = max(held.get(marked, 0.0), STEM_WEIGHT * self._sentence[marked])
+        if exact or keyed or held:  # a stop word may still be a form of a word asked for
+            self._hits[chunk] = [(i, exact[i], keyed[i]) for i in {*exact, *keyed}]
+            self._matching.add(chunk)
+        if held:
+            self._forms[chunk] = held
+        return length
+
+    def _reading(self, text: str) -> tuple[str, int, dict[str, int]]:
+        """The text casefolded, its length in words that are not stop words, and how often it
+        holds each written word that counts; the last text's are kept."""
+        if text is not self._read[0]:
+            folded = text.casefold()
+            chunks = _CHUNK.findall(folded)
+            length = sum(map(self._lengths.__getitem__, chunks))  # classifies new ones first
+            found = self._matching.intersection(chunks)
+            self._read = (text, folded, length, {c: chunks.count(c) for c in found})
+        return self._read[1:]
+
+    def read(self, text: str, pieces: list[str]) -> list[int]:
+        """The score of each of the `pieces` of a text (contiguous, covering it), and the text
+        itself read from them: `score` and `sentence` of the whole then do not split it into
+        words a second time."""
+        scores: list[int] = []
+        folds: list[str] = []
+        length = 0
+        held: Counter[str] = Counter()
+        for piece in pieces:
+            scores.append(self.score(piece))
+            folded, size, times = self._reading(piece)
+            if not folded:
+                continue
+            if folds and _joins(folds[-1][-1]) and _joins(folded[0]):
+                return [*scores, *map(self.score, pieces[len(scores) :])]  # it cuts a word
+            folds.append(folded)
+            length += size
+            for word, count in times.items():
+                held[word] += count
+        self._read = (text, "".join(folds), length, held)
+        return scores
+
+    def score(self, text: str) -> int:
+        """Relevance in millionths, 0 when no term occurs.
+
+        Each term contributes idf * tf*(K1+1) / (tf + K1*(1-B+B*length/average)), with tf
+        counting exact words fully and other word forms at STEM_WEIGHT. The sum is divided by
+        the largest sum any document could reach (every term saturated, idf*(K1+1)), so the
+        result lies in 0..1,000,000 without clamping and keeps ordering at the top; a document
+        holding every term once at average length scores about 1,000,000/(K1+1)."""
+        _, length, held = self._reading(text)
+        if not held or not length:
+            return 0
+        exact = [0] * len(self.terms)
+        keyed = [0] * len(self.terms)
+        for chunk, times in held.items():
+            for index, words, keys in self._hits[chunk]:
+                exact[index] += times * words
+                keyed[index] += times * keys
+        corpus = self.corpus
+        average = corpus.tokens / corpus.documents if corpus.documents and corpus.tokens else length
+        norm = 1.0 - B + B * length / average
+        total = ceiling = 0.0
+        for index, term in enumerate(self.terms):
+            weight, plain = self.weights[index], exact[index]
+            frequency = (
+                plain + STEM_WEIGHT * max(0, keyed[index] - plain) if term.stemmed else plain
+            )
+            if frequency == 0 and corpus.documents > 0 and corpus.frequency(term.key) == 0:
+                continue  # a word nothing in the project holds is no evidence against a record
+            ceiling += weight * (K1 + 1.0)
+            if frequency > 0:
+                total += weight * frequency * (K1 + 1.0) / (frequency + K1 * norm)
+        if total <= 0 or ceiling <= 0:
+            return 0
+        return max(1, min(1_000_000, int(1_000_000 * total / ceiling)))
+
+    def sentence(self, text: str) -> int:
+        """How much of the query one sentence of the text holds, in millionths: the largest share
+        of the query's weight (the sum of its words' inverse document frequencies, without words
+        nothing in the project holds) found in a single sentence or line. A word in another form
+        counts STEM_WEIGHT of the exact one.
+
+        BM25 reads a text as a bag of words, so a note in which the query's words are scattered
+        over unrelated sentences scores as well as one whose one sentence is about all of them,
+        and a long note is judged by its length wherever in it the answer is."""
+        if self._ceiling <= 0:
+            return 0
+        folded, _, held = self._reading(text)
+        telling = [form for form in held if form in self._forms]
+        if not telling:
+            return 0
+        ends = [m.end() for m in _SENTENCE_END.finditer(folded)]
+        places = sorted((start, form) for form in telling for start in _whole_words(folded, form))
+        best = 0.0
+        found: dict[str, float] = {}
+        place = (-1, -1)
+        sentence, start = 0, 0
+        for at, form in places:
+            while sentence < len(ends) and ends[sentence] <= at:
+                start = ends[sentence]
+                sentence += 1
+            here = (sentence, (at - start) // SENTENCE_CHARS)
+            if here != place:
+                best = max(best, sum(found.values()))
+                found, place = {}, here
+            for key, value in self._forms[form].items():
+                found[key] = max(found.get(key, 0.0), value)
+        best = max(best, sum(found.values()))
+        return min(1_000_000, round(1_000_000 * best / self._ceiling))
+
+
+class _Lengths(dict[str, int]):
+    """Each written word's length in words that are not stop words, classified when first asked."""
+
+    def __init__(self, scorer: Scorer):
+        super().__init__()
+        self._scorer = scorer
+
+    def __missing__(self, chunk: str) -> int:
+        self[chunk] = length = self._scorer._learn(chunk)
+        return length
+
+
+def _whole_words(folded: str, form: str) -> list[int]:
+    """Where the word `form` stands in `folded` on its own, not inside a longer word."""
+    if len(form) < 3:  # a letter is found inside words too often to look at each
+        return [m.start() for m in re.finditer(rf"\b{re.escape(form)}\b", folded)]
+    starts = []
+    size = len(folded)
+    at = folded.find(form)
+    while at >= 0:
+        end = at + len(form)
+        if not (at and _joins(folded[at - 1])) and not (end < size and _joins(folded[end])):
+            starts.append(at)
+        at = folded.find(form, end)
+    return starts

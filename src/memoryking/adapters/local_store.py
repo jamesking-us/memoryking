@@ -172,6 +172,7 @@ class LocalStore(StoreCore):
         self.healthy = True
         self.closed = False
         self.retrieval_cache: dict[str, Any] = {}
+        self.retrieval_scores: dict[str, Any] = {}
         self._last_housekeeping = 0
         self._layout_done = False
         self.counters = Metrics()

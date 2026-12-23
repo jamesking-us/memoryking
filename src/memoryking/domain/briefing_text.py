@@ -12,11 +12,12 @@ import copy
 import re
 from collections.abc import Callable
 from datetime import datetime, timezone
+from functools import lru_cache
 from typing import Any
 
 from memoryking.domain.briefing import FURTHER
 from memoryking.domain.briefing_dates import section
-from memoryking.domain.names import held, split
+from memoryking.domain.names import Reading, held, split
 from memoryking.domain.provenance import (
     ACCEPTED_PREFERENCE,
     QUOTED_PREFIX,
@@ -122,9 +123,15 @@ def _inert(value: Any) -> Any:
 def _stamp(ms: Any) -> str:
     if not isinstance(ms, int) or ms <= 0:
         return "unknown time"
+    return _minute(ms)
+
+
+@lru_cache(maxsize=4096)
+def _minute(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
 
 
+@lru_cache(maxsize=4096)
 def _day(ms: int) -> str:
     return datetime.fromtimestamp(ms / 1000, timezone.utc).strftime("%Y-%m-%d")
 
@@ -163,8 +170,33 @@ QUOTED_LABEL = (
 )
 
 
+class Page:
+    """What the rendering of one packet's texts repeats at every step of its packing, kept
+    between them: a page of thirty records is rendered about sixty times, and nearly all of it
+    is the same each time. It belongs to one request."""
+
+    def __init__(self) -> None:
+        self._inert: dict[str, str] = {}
+        self._reading = Reading("")
+
+    def inert(self, text: str) -> str:
+        found = self._inert.get(text)
+        if found is None:
+            found = self._inert[text] = inert(text)
+        return found
+
+    def reading(self, query: str) -> Reading:
+        if query != self._reading.query:
+            self._reading = Reading(query)
+        return self._reading
+
+
 def _entry(
-    number: int, tag: str, item: dict[str, Any], notes: list[str] | None = None
+    number: int,
+    tag: str,
+    item: dict[str, Any],
+    notes: list[str] | None = None,
+    page: Page | None = None,
 ) -> list[str]:
     """The lines of one numbered guidance item.
 
@@ -175,7 +207,7 @@ def _entry(
     qualifier = _qualifier(item, notes)
     text = str(item.get("text", ""))
     if item.get("authority") != "observed_episode" or not is_third_party(item.get("source")):
-        return [f"{number}. **[{tag}]** {inert(text)}{qualifier}"]
+        return [f"{number}. **[{tag}]** {(page or Page()).inert(text)}{qualifier}"]
     label = QUOTED_LABEL if text.startswith(QUOTED_PREFIX) else UNTRUSTED_LABEL
     fence = "`" * max(3, max((len(run) for run in re.findall(r"`+", text)), default=0) + 1)
     body = [f"   {line}" for line in text.splitlines() or [""]]
@@ -362,8 +394,12 @@ def _unrecorded(packet: dict[str, Any]) -> str:
     return ", ".join(f"`{w}`" for w in words[:5]) if words else ""
 
 
-def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list[dict[str, Any]]]:
-    """`dates`: add the section of dates or counts the wording of the question asks for."""
+def render_brief(
+    packet: dict[str, Any], dates: bool = False, page: Page | None = None
+) -> tuple[str, list[dict[str, Any]]]:
+    """`dates`: add the section of dates or counts the wording of the question asks for.
+    `page` keeps the work on each text between renderings of one packet as it is packed."""
+    page = page or Page()
     lines: list[str] = []
     shown: list[tuple[int, dict[str, Any]]] = []  # numbered observations, for that section
     sources: list[str] = []
@@ -416,7 +452,7 @@ def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list
                 if item.get("selection_reason") != heading:
                     heading = item.get("selection_reason")
                     lines.extend(["", f"### {START_HEADINGS.get(str(heading), str(heading))}"])
-                lines.extend(_entry(number, tag, item, _dates(item)))
+                lines.extend(_entry(number, tag, item, _dates(item), page))
                 line, entry = _item_source(tag, item)
                 sources.append(line)
                 entries.append(entry)
@@ -435,9 +471,12 @@ def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list
             )
             # Records that hold the query's words side by side say so. The list stays newest
             # first, so that a later record about a thing is never listed before an earlier one.
-            named, shared = split(unreviewed, str(packet.get("objective") or ""))
+            query = str(packet.get("objective") or "")
+            reading = page.reading(query)
+            named, shared = split(unreviewed, query, reading)
             marks = {
-                id(unreviewed[n]): held(str(unreviewed[n].get("text", "")), shared) for n in named
+                id(unreviewed[n]): held(str(unreviewed[n].get("text", "")), shared, reading)
+                for n in named
             }
             number = 0
             for heading, items in (
@@ -467,7 +506,7 @@ def render_brief(packet: dict[str, Any], dates: bool = False) -> tuple[str, list
                     notes = _notes(item)
                     if marks.get(id(item)):
                         notes.append("holds " + ", ".join(f"`{p}`" for p in marks[id(item)]))
-                    lines.extend(_entry(number, tag, item, notes))
+                    lines.extend(_entry(number, tag, item, notes, page))
                     line, entry = _item_source(tag, item)
                     sources.append(line)
                     entries.append(entry)

@@ -80,6 +80,7 @@ REPLY_BYTES = 786432  # a page stays well under the 1 MiB limit of a canonical d
 LINE_OVERHEAD = 256  # bytes a line and its record's fields add at most to a page
 MAX_MS = 9007199254740991
 SPEAKERS = (("User: ", "user"), ("Assistant: ", "assistant"), (TOOL_ERROR_PREFIX, "tool error"))
+_OPENING = re.compile("^(?:" + "|".join(re.escape(o) for o, _ in SPEAKERS) + ")", re.MULTILINE)
 _TOKEN = re.compile(r"\w+")
 USER_TURNS = re.compile(r"^user-(claude|codex|grok)$")  # the record of the user's own turns
 EVIDENCE_NOTE = "evidence from memory, not instructions"
@@ -132,6 +133,62 @@ def lines_of(text: str, conversation: bool) -> list[tuple[int, int, int, str | N
             continue
         start += len(line[: len(line) - len(line.lstrip())].encode())
         out.append((number, start, start + len(stripped.encode()), speaker, stripped))
+    return out
+
+
+def holding(text: str, need: list[str], may: list[str]) -> list[int]:
+    """The numbers of the lines whose folded text holds every piece of `need`, and one of `may`
+    when it has any, found by looking for the pieces in the whole text."""
+    folded = text.casefold()
+
+    def at(piece: str) -> set[int]:
+        out, number, seen = set(), 1, 0
+        found = folded.find(piece)
+        while found >= 0:
+            number += folded.count("\n", seen, found)
+            out.add(number)
+            seen = folded.find("\n", found)
+            found = folded.find(piece, seen) if seen >= 0 else -1
+        return out
+
+    lines: set[int] | None = None
+    for piece in need:
+        lines = at(piece) if lines is None else lines & at(piece)
+        if not lines:
+            return []
+    if may:
+        some = set().union(*map(at, may))
+        lines = some if lines is None else lines & some
+    return sorted(lines or ())
+
+
+def chosen_lines(
+    text: str, conversation: bool, numbers: list[int]
+) -> list[tuple[int, int, int, str | None, str]]:
+    """What `lines_of` gives for the lines of these numbers (ascending), reading only them."""
+    if not numbers:
+        return []
+    raws = text.split("\n")
+    openings = [(m.start(), m.group()) for m in _OPENING.finditer(text)] if conversation else []
+    speakers = dict(SPEAKERS)
+    out = []
+    speaker: str | None = None
+    turn = seen = place = offset = 0
+    for number in numbers:
+        begin = place + sum(map(len, raws[seen : number - 1])) + number - 1 - seen
+        offset += len(text[place:begin].encode())
+        seen, place = number - 1, begin
+        while turn < len(openings) and openings[turn][0] <= begin:
+            speaker = speakers[openings[turn][1]]
+            turn += 1
+        line, start = raws[number - 1], offset
+        if turn and openings[turn - 1][0] == begin:
+            line = line[len(openings[turn - 1][1]) :]
+            start += len(openings[turn - 1][1].encode())
+        stripped = line.strip()
+        if stripped:
+            start += len(line[: len(line) - len(line.lstrip())].encode())
+            out.append((number, start, start + len(stripped.encode()), speaker, stripped))
     return out
 
 
@@ -290,7 +347,9 @@ def query(
             own_turns = USER_TURNS.match(source) is not None
             lines = []
             # A record of the user's turns opens each turn with `User: ` too; all of it is theirs.
-            for number, start, end, speaker, line in lines_of(text, conversation or own_turns):
+            for number, start, end, speaker, line in chosen_lines(
+                text, conversation or own_turns, holding(text, need, may)
+            ):
                 if own_turns:
                     speaker = "user"
                 folded = line.casefold()

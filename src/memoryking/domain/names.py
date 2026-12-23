@@ -39,12 +39,40 @@ def pairs_of(text: str) -> list[tuple[str, str]]:
     return _pairs(_tokens(text))
 
 
-def weigh(query: str, texts: list[str]) -> tuple[list[float], list[tuple[str, str]]]:
+class Reading:
+    """What the texts of one list hold of one query, each text read once however often the list
+    is put together (a page is rendered at every step of its packing)."""
+
+    def __init__(self, query: str):
+        self.query = query
+        self.wanted = set(_pairs(_tokens(query)))
+        self._pairs: dict[str, set[tuple[str, str]]] = {}
+        self._words: dict[str, str] = {}
+
+    def pairs(self, text: str) -> set[tuple[str, str]]:
+        """The pairs of the query that `text` holds."""
+        found = self._pairs.get(text)
+        if found is None:
+            found = self._pairs[text] = self.wanted & set(_pairs(_tokens(text)))
+        return found
+
+    def words(self, text: str) -> str:
+        """The words of `text` in order, one space around each."""
+        found = self._words.get(text)
+        if found is None:
+            found = self._words[text] = f" {' '.join(_tokens(text))} "
+        return found
+
+
+def weigh(
+    query: str, texts: list[str], reading: Reading | None = None
+) -> tuple[list[float], list[tuple[str, str]]]:
     """(the weight of each text, the pairs of the query that weigh anything), see the module."""
-    wanted = set(_pairs(_tokens(query)))
+    reading = reading or Reading(query)
+    wanted = reading.wanted
     if not wanted or len(texts) < 2:
         return [0.0] * len(texts), []
-    held = [wanted & set(_pairs(_tokens(t))) for t in texts]
+    held = [reading.pairs(t) for t in texts]
     weight = {}
     for pair in wanted:
         lacking = sum(pair not in h for h in held)
@@ -73,13 +101,16 @@ def phrases(query: str, pairs: list[tuple[str, str]], limit: int = 3) -> list[st
     return unique[:limit]
 
 
-def split(items: list[dict[str, Any]], query: str) -> tuple[list[int], list[str]]:
+def split(
+    items: list[dict[str, Any]], query: str, reading: Reading | None = None
+) -> tuple[list[int], list[str]]:
     """(the places in `items` of the records that hold most of the query's pairs, the phrases
     of the query they hold). Empty when the list is shorter than MIN_LIST, when no pair tells
     the records apart, or when every record is among them."""
     if len(items) < MIN_LIST:
         return [], []
-    scores, pairs = weigh(query, [str(i.get("text", "")) for i in items])
+    reading = reading or Reading(query)
+    scores, pairs = weigh(query, [str(i.get("text", "")) for i in items], reading)
     best = max(scores, default=0.0)
     if best <= 0:
         return [], []
@@ -87,17 +118,15 @@ def split(items: list[dict[str, Any]], query: str) -> tuple[list[int], list[str]
     if len(first) == len(items):
         return [], []
     top = {
-        p
-        for p in pairs
-        if any(p in set(_pairs(_tokens(str(items[n].get("text", ""))))) for n in first)
+        p for p in pairs if any(p in reading.pairs(str(items[n].get("text", ""))) for n in first)
     }
     return first, phrases(query, [p for p in pairs if p in top])
 
 
-def held(text: str, shared: list[str]) -> list[str]:
+def held(text: str, shared: list[str], reading: Reading | None = None) -> list[str]:
     """The phrases of `shared` that `text` holds, word for word."""
-    words = " ".join(_tokens(text))
-    return [p for p in shared if f" {p} " in f" {words} "]
+    words = (reading or Reading("")).words(text)
+    return [p for p in shared if f" {p} " in words]
 
 
 def name_first(items: list[dict[str, Any]], query: str) -> list[dict[str, Any]]:

@@ -6,7 +6,7 @@ import copy
 import re
 from typing import Any, Callable
 
-from memoryking.contracts.canonical import ContractError, canonical_bytes
+from memoryking.contracts.canonical import MAX_BYTES, ContractError, canonical_bytes
 from memoryking.domain.lexicon import query_window
 
 CONFIGURATION = "lexical-v2"  # bm25 ranking over word forms; "lexical-v1" was term overlap
@@ -33,26 +33,69 @@ def relevance(query: list[str], text: str) -> int:
     return 0 if not query else len(set(query) & words) * 1000000 // len(query)
 
 
-def counted(value: dict[str, Any], count: Callable[[str], int]) -> tuple[bytes, int]:
+class Serial:
+    """`canonical_bytes` of one packet at every step of its packing, where only the list of
+    guidance, the usage and the note about what was left out change: every other field, and
+    each item of guidance, is checked and written once. Fields are told apart by identity, so
+    what is packed is replaced between two steps, never changed in place."""
+
+    CHANGING = frozenset({"guidance", "usage", "omitted_for_budget"})
+
+    def __init__(self) -> None:
+        self._fields: dict[str, tuple[Any, str]] = {}
+        self._items: dict[int, tuple[Any, str]] = {}
+
+    def _item(self, item: dict[str, Any]) -> str:
+        kept = self._items.get(id(item))
+        if kept is None:
+            # Written where it will stand, so the bound on depth is the packet's own.
+            text = canonical_bytes({"guidance": [item]}).decode()
+            kept = self._items[id(item)] = (item, text[len('{"guidance":[') : -2])
+        return kept[1]
+
+    def _field(self, key: str, value: Any) -> str:
+        if key == "guidance" and isinstance(value, list):
+            return '"guidance":[' + ",".join([self._item(i) for i in value]) + "]"
+        kept = self._fields.get(key)
+        if kept is None or kept[0] is not value or key in self.CHANGING:
+            kept = self._fields[key] = (value, canonical_bytes({key: value}).decode()[1:-1])
+        return kept[1]
+
+    def text(self, packet: dict[str, Any]) -> str:
+        """`canonical_bytes(packet).decode()`."""
+        found = "{" + ",".join([self._field(key, packet[key]) for key in sorted(packet)]) + "}"
+        if self.size(found) > MAX_BYTES:
+            raise ContractError("document_too_large")
+        return found
+
+    @staticmethod
+    def size(text: str) -> int:
+        """The bytes of a written packet."""
+        return len(text) if text.isascii() else len(text.encode())
+
+
+def counted(
+    value: dict[str, Any], count: Callable[[str], int], serial: Serial | None = None
+) -> tuple[bytes, int]:
     """Count exact serialized bytes, including usage; bounded fixed point with honest fallback."""
-    value = copy.deepcopy(value)
-    value["usage"]["output_tokens"] = 0
+    serial = serial or Serial()
+    usage = {**value["usage"], "output_tokens": 0}
     seen: set[int] = set()
     for _ in range(32):
-        raw = canonical_bytes(value)
-        actual = count(raw.decode())
-        if actual == value["usage"]["output_tokens"]:
-            return raw, actual
+        text = serial.text({**value, "usage": usage})
+        actual = count(text)
+        if actual == usage["output_tokens"]:
+            return text.encode(), actual
         if actual in seen:
             break
         seen.add(actual)
-        value["usage"]["output_tokens"] = actual
+        usage["output_tokens"] = actual
     # BPE counts need not be monotonic in the decimal counter. The receipt has the
     # final exact count; never publish a knowingly incorrect self-referential value.
-    value["usage"]["output_tokens"] = None
-    value["usage"]["count_location"] = "receipt"
-    raw = canonical_bytes(value)
-    return raw, count(raw.decode())
+    usage["output_tokens"] = None
+    usage["count_location"] = "receipt"
+    text = serial.text({**value, "usage": usage})
+    return text.encode(), count(text)
 
 
 def budget_scope(output: dict[str, Any]) -> str:
@@ -98,11 +141,11 @@ def pack(
         return raw, used, [], ["essential_set_does_not_fit"]
     selected: list[dict[str, Any]] = []
     omitted: list[str] = []
+    serial = Serial()
     for group in groups:
-        trial = copy.deepcopy(value)
-        trial["guidance"] = [*selected, *group]
+        trial = {**value, "guidance": [*selected, *group]}
         try:
-            trial_raw, trial_used = counted(trial, count)
+            trial_raw, trial_used = counted(trial, count, serial)
         except ContractError:
             omitted.append("optional_serialization_limit")
             continue
@@ -145,11 +188,16 @@ def pack_rendered(
     is part of what is counted, so the result never exceeds the budget it reports.
     """
 
-    def measure(value: dict[str, Any]) -> tuple[bytes, int]:
+    serial = Serial()
+
+    def measure(value: dict[str, Any]) -> tuple[str, int]:
+        """The packet as it would be written, and the tokens of its text; its usage says so."""
         used = count(render(value))
-        value["usage"]["output_tokens"] = used
-        value["usage"]["counted"] = "rendered_text"
-        return canonical_bytes(value), used
+        value["usage"] = {**value["usage"], "output_tokens": used, "counted": "rendered_text"}
+        return serial.text(value), used
+
+    def small(written: str) -> bool:
+        return Serial.size(written) <= 262144
 
     value = copy.deepcopy(base)
     value["guidance"] = []
@@ -160,16 +208,16 @@ def pack_rendered(
         value.update(reason="essential_serialization_limit", minimum_required_tokens=None)
         value["usage"]["budget_compliant"] = False
         raw, used = measure(value)
-        return raw, used, [], ["essential_serialization_limit"]
-    if used > budget or len(raw) > 262144:
+        return raw.encode(), used, [], ["essential_serialization_limit"]
+    if used > budget or not small(raw):
         value.update(status="budget_insufficient", constraints=[], guidance=[], conflicts=[])
         value["reason"] = "essential_set_does_not_fit"
         value["minimum_required_tokens"] = used
         value["usage"]["budget_compliant"] = False
         raw, used = measure(value)
-        return raw, used, [], ["essential_set_does_not_fit"]
+        return raw.encode(), used, [], ["essential_set_does_not_fit"]
     if not groups:
-        return raw, used, [], []
+        return raw.encode(), used, [], []
     # A turn beside a result names that result and is only a filler: it is tried after the
     # ranked groups, and only when its result was packed, so it never takes a place from a
     # ranked group, a ranked group that does not fit still ends a contiguous page, and it is
@@ -189,18 +237,16 @@ def pack_rendered(
     everything = [item for group in groups for item in group]
     filler = {id(item) for group in groups if id(group) in owner for item in group}
     total = len(everything) - len(filler)
-    whole = copy.deepcopy(value)
-    whole["guidance"] = everything
+    whole = {**value, "guidance": everything}
     try:
         whole_raw, whole_used = measure(whole)
     except ContractError:
-        whole_raw, whole_used = b"", budget + 1
-    if whole_used <= budget and len(whole_raw) <= 262144:
-        return whole_raw, whole_used, everything, []
+        whole_raw, whole_used = "", budget + 1
+    if whole_used <= budget and small(whole_raw):
+        return whole_raw.encode(), whole_used, everything, []
     # Leave room for the one-line note about what was left out, then pack greedily.
     if filler:
-        ranked = copy.deepcopy(value)
-        ranked["guidance"] = [item for item in everything if id(item) not in filler]
+        ranked = {**value, "guidance": [i for i in everything if id(i) not in filler]}
         try:
             whole_used = measure(ranked)[1]
         except ContractError:
@@ -208,8 +254,7 @@ def pack_rendered(
     needed = _round_up(whole_used + 60)
 
     def noted(selected: list[dict[str, Any]]) -> dict[str, Any]:
-        trial = copy.deepcopy(value)
-        trial["guidance"] = list(selected)
+        trial = {**value, "guidance": list(selected)}
         trial["omitted_for_budget"] = {
             "matched": total,
             "shown": len([item for item in selected if id(item) not in filler]),
@@ -220,7 +265,7 @@ def pack_rendered(
 
     selected: list[dict[str, Any]] = []
     omitted: list[str] = []
-    best: tuple[bytes, int] | None = None
+    best: tuple[str, int] | None = None
     ended = False
     # A quote with a short form is first taken short; `longer` holds the long form of the
     # items of `selected` that are short, by position.
@@ -228,11 +273,9 @@ def pack_rendered(
     ranked_taken = 0
     done: set[int] = set()
 
-    def fits(trial: dict[str, Any]) -> tuple[bytes, int] | None:
+    def fits(trial: dict[str, Any]) -> tuple[str, int] | None:
         trial_raw, trial_used = measure(trial)
-        return (
-            (trial_raw, trial_used) if trial_used <= budget and len(trial_raw) <= 262144 else None
-        )
+        return (trial_raw, trial_used) if trial_used <= budget and small(trial_raw) else None
 
     def shortened(item: dict[str, Any]) -> dict[str, Any]:
         form = lean[id(item)]
@@ -305,18 +348,18 @@ def pack_rendered(
         # Nothing fits beside the note: say that matches existed, in the fullest form that fits.
         empty = noted([])
         empty_raw, empty_used = measure(empty)
-        if empty_used <= budget and len(empty_raw) <= 262144:
-            return empty_raw, empty_used, [], omitted
-        short = copy.deepcopy(value)
+        if empty_used <= budget and small(empty_raw):
+            return empty_raw.encode(), empty_used, [], omitted
+        short = {**value}
         short["omitted_for_budget"] = {"matched": total, "shown": 0, "omitted": total}
         short_raw, short_used = measure(short)
-        if short_used <= budget and len(short_raw) <= 262144:
-            return short_raw, short_used, [], omitted
+        if short_used <= budget and small(short_raw):
+            return short_raw.encode(), short_used, [], omitted
         short.update(status="budget_insufficient", constraints=[], guidance=[], conflicts=[])
         short.pop("omitted_for_budget")
         short["reason"] = "essential_set_does_not_fit"
         short["minimum_required_tokens"] = short_used
         short["usage"]["budget_compliant"] = False
         failure_raw, failure_used = measure(short)
-        return failure_raw, failure_used, [], [*omitted, "essential_set_does_not_fit"]
-    return best[0], best[1], selected, omitted
+        return failure_raw.encode(), failure_used, [], [*omitted, "essential_set_does_not_fit"]
+    return best[0].encode(), best[1], selected, omitted
