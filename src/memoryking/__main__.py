@@ -2231,7 +2231,7 @@ def _main() -> int:
                     )
                     print(json.dumps(result))
         elif args.command == "capture":
-            from memoryking import hooks
+            from memoryking import hooks, lean
 
             if args.text is not None and args.file is not None:
                 raise LocalError("invalid_request")
@@ -2254,7 +2254,31 @@ def _main() -> int:
                 credential=args.credential,
                 project=args.project,
             )
-            print(json.dumps({k: result[k] for k in ("observation", "position") if k in result}))
+            saved: dict[str, Any] = {
+                k: result[k] for k in ("observation", "position") if k in result
+            }
+
+            def ask(command: dict[str, Any]) -> dict[str, Any]:
+                socket, token, project = hooks.connection(
+                    socket=args.socket, credential=args.credential, project=args.project
+                )
+                command["args"]["project"] = project
+                return request(socket, token, "inspection", {"command": command})
+
+            named = None
+            if not result.get("held"):
+                named = lean.earlier(
+                    ask,
+                    {
+                        "version": 1,
+                        "incarnation": result["incarnation"],
+                        "action": "repeats",
+                        "args": {"observation": result["observation"]},
+                    },
+                )
+            if named and named["items"]:
+                saved["related"] = named["items"]
+            print(json.dumps(saved))
         elif args.command == "recall":
             from memoryking import hooks, lean
 

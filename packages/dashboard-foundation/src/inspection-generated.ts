@@ -53,6 +53,11 @@ export interface Health {
   days?: number;
 }
 
+export interface Repeats {
+  project: string;
+  observation: string;
+}
+
 export interface Inspection0 {
   version: 1;
   incarnation: string;
@@ -147,4 +152,11 @@ export interface Inspection12 {
   args: Health;
 }
 
-export type InspectionCommand = Inspection0 | Inspection1 | Inspection2 | Inspection3 | Inspection4 | Inspection5 | Inspection6 | Inspection7 | Inspection8 | Inspection9 | Inspection10 | Inspection11 | Inspection12;
+export interface Inspection13 {
+  version: 1;
+  incarnation: string;
+  action: "repeats";
+  args: Repeats;
+}
+
+export type InspectionCommand = Inspection0 | Inspection1 | Inspection2 | Inspection3 | Inspection4 | Inspection5 | Inspection6 | Inspection7 | Inspection8 | Inspection9 | Inspection10 | Inspection11 | Inspection12 | Inspection13;

@@ -2958,7 +2958,7 @@
   "memoryking.memory_api.FailedAttempt": {"fields": ["action", "do_not_repeat_when", "outcome"]},
   "memoryking.memory_api.HandOff": {"fields": ["status", "handle", "raw"]},
   "memoryking.memory_api.Progress": {"fields": ["checkpoint", "revision", "status", "receipt", "replayed", "raw"]},
-  "memoryking.memory_api.Remembered": {"fields": ["observation", "position", "held", "raw"]},
+  "memoryking.memory_api.Remembered": {"fields": ["observation", "position", "held", "raw", "related"]},
   "memoryking.memory_api.Resumed": {"fields": ["text", "status", "receipt", "raw"]},
   "memoryking.memory_api.Source": {"fields": ["id", "kind", "ref"]},
   "memoryking.sdk.LocalClient": {
@@ -3134,6 +3134,19 @@
    ".store": ["string"]
   },
   "capture": {".": ["object"], ".observation": ["string"], ".position": ["number"]},
+  "capture (named again)": {
+   ".": ["object"],
+   ".observation": ["string"],
+   ".position": ["number"],
+   ".related": ["array"],
+   ".related[]": ["object"],
+   ".related[].excerpt": ["string"],
+   ".related[].id": ["string"],
+   ".related[].kind": ["string"],
+   ".related[].observed_at_ms": ["number"],
+   ".related[].position": ["number"],
+   ".related[].source": ["string"]
+  },
   "control-checkpoint": {
    ".": ["object"],
    ".incarnation": ["string"],

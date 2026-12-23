@@ -10,11 +10,13 @@ from typing import Any
 
 from jsonschema import Draft202012Validator
 
+from memoryking.adapters import repeats
 from memoryking.adapters.execution import Execution
 from memoryking.adapters.experience_records import ExperienceRecords
 from memoryking.adapters.handoff import Handoff
 from memoryking.adapters.local_store import RETRY_MS, uid
 from memoryking.adapters.retrieval import Retrieval
+from memoryking.application.retention import index_receipt
 from memoryking.application.store_core import READABLE, StoreCore
 from memoryking.contracts.canonical import canonical_bytes, canonical_hash
 from memoryking.domain.local import LocalError, Released, is_user_project
@@ -76,6 +78,8 @@ class Inspection:
                 result = self.trust_list(who, args, at)
             elif action == "held":
                 result = self.held(who, args, at)
+            elif action == "repeats":
+                result = repeats.find(self.s, who, args, at)
             elif action == "catalog":
                 result = self.catalog(who, args, at)
             elif action == "health":
@@ -111,9 +115,11 @@ class Inspection:
                     decision.deadline_ms,
                     *epochs,
                     hashlib.sha256(raw).hexdigest(),
-                    "[]",
+                    json.dumps([i["id"] for i in result["items"]] if action == "repeats" else []),
                 ),
             )
+            if action == "repeats":
+                index_receipt(self.db, who["tenant"], result["receipt"])
             self.s.fault("after_validation")
         self.s._expose()
         if action == "purge":
