@@ -34,7 +34,7 @@ A history of size N has N sessions, spread over 330 days from 2025-01-06, for on
 
 ## Arms
 
-Every arm gets the same host (Claude Code CLI, headless), the same model, the same limits and the same isolation. What differs is only what memory the arm provides. Stage T13 runs the `memoryking`, `log` and `off` arms on a second host, Grok Build, and says there what differs ([stage T13](#stage-t13-real-grok-build-agents-at-200-and-2000-long-sessions-memoryking-against-plain-grep)).
+Every arm gets the same host (Claude Code CLI, headless), the same model, the same limits and the same isolation. What differs is only what memory the arm provides. Stage T13 runs the `memoryking`, `log` and `off` arms on a second host, Grok Build, and says there what differs ([stage T13](#stage-t13-real-grok-build-agents-at-200-and-2000-long-sessions-memoryking-against-plain-grep)). Stage T14, not run yet, is prepared to do the same on Codex ([stage T14](#stage-t14-real-codex-agents-at-2000-long-sessions-memoryking-against-plain-grep-and-no-memory)).
 
 | Arm | What the agent has | Told in the prompt |
 | --- | --- | --- |
@@ -90,6 +90,8 @@ claude -p --model sonnet --output-format stream-json --verbose --include-hook-ev
 Flags are those of the first outcome runs, plus `--setting-sources user,project` (so `CLAUDE.md` is read in the `native` arm); check them against your CLI's `--help`. `--include-hook-events` shows the start hook's output in the stream, which is how the report knows what memory entered the context. The session-end hook runs after the result line and does not show in the stream (see `benchmarks/outcomes/RUNNING.md`); its work is counted from the store (`system_usage`).
 
 On Grok Build (`run --host grok-build`) the agent command is `benchmarks/longhaul/agent_grok.sh`; its flags and what they cannot match are in [stage T13](#stage-t13-real-grok-build-agents-at-200-and-2000-long-sessions-memoryking-against-plain-grep).
+
+On Codex (`run --host codex`) it is `benchmarks/longhaul/agent_codex.sh`; see [stage T14](#stage-t14-real-codex-agents-at-2000-long-sessions-memoryking-against-plain-grep-and-no-memory).
 
 ## Steps for one run
 
@@ -1414,3 +1416,114 @@ Seeding: about 15 to 20 minutes for the 18 stores (stage T11 took about 225 seco
 **What leaves the machine.** As for every stage: the record and the analysis output (the `report` text and JSON, which hold counts, never model text). The JSON run records, raw streams, transcripts, stores, the ledger and the driver's logs stay on the machine; `grokcheck --records` is run on the run records so that the record can quote from them safely.
 
 **Record of this stage:** [results/2026-12-12-t13-grok-18785ae.md](results/2026-12-12-t13-grok-18785ae.md).
+
+## Stage T14: real Codex agents at 2,000 long sessions, MemoryKing against plain `grep` and no memory
+
+**Draft: prepared, not declared, and no Codex session has been run for it. The ceiling below is awaiting the owner's approval.** The [runbook](CODEX-STAGE.md) says how the draft becomes the declaration: a go-ahead commit fills the places marked `<...>` before the first measured session, and from then on nothing in this section changes, except that the record of the stage is named at its end.
+
+**Why this stage exists.** Roadmap item P14-5. The real-agent stages so far ran on Claude Code and, once, on Grok Build. On Codex, MemoryKing has been checked for a working setup and working hooks, never for results. It works differently there from both: Codex shows the start briefing and the prompt-time recall to its model, as Claude Code does, but cuts a hook's text at about 2,500 tokens and saves the rest to a file; a session end may take 3 seconds; and the session file has a format of its own. This stage asks: **on Codex, at 2,000 long sessions, does an agent with MemoryKing as `memoryking setup codex` installs it pass the tasks, and does it pass more or fewer, or spend more or fewer tokens, than an agent that searches the saved conversations with `grep`?**
+
+### What was done before this draft, and what was not
+
+- **The harness for this host was built and tested offline only**, with a stand-in for the program `codex` (`fake_codex.py`, `tests/test_longhaul_codex.py`). The stand-in and the parser were written from Codex's public documentation, read on 2026-12-23, and from the published source of Codex CLI 0.179.0. No line of either was captured from a real run, so every shape is an assumption until the smoke session confirms it; the [runbook](CODEX-STAGE.md#what-the-smoke-session-must-confirm) lists them all.
+- **An offline rehearsal** ran the whole path on development seed 2 at 200 long sessions with the stand-in: 24 stand-in sessions over the three arms, the hooks, the saves, the hidden check, `codexcheck` and `report`. It says nothing about Codex or about any arm.
+- **The run list was computed** (below). Seed 94 was not seeded, probed or read.
+- Rehearsal sessions with the real Codex: `<REHEARSAL SESSIONS SPENT>`, on development seed 2, not part of the stage.
+
+### What runs
+
+- **Track T1, needle at scale, all 12 tasks; long sessions, N = 70, generator 3; the same conversation for every arm (`--content conversation`)**, as in stage T13.
+- **One size, 2,000 sessions** (one group of 12), where stage T13 found the largest difference in tokens and where a search has the most to read.
+- **History seed 94**, held back: development seeds 1 to 5 and every seed of an earlier stage are not used. The smoke session and the rehearsal use development seed 2.
+- **One repetition. A pair is a task**: 12 pairs.
+- **Arms `memoryking, log, off`: 36 runs**, 12 of each.
+
+| Arm | What the agent is given | Told in the prompt |
+| --- | --- | --- |
+| `memoryking` | the commit of the go-ahead, **as captured**: each session stored by the product's own session-end hook (as in stage T13, so under Claude Code's source names). The agent gets what `memoryking setup codex` installs, built by the code setup calls: the marked block in `config.toml` with the lean bridge, and `hooks.json` (start briefing, prompt-time recall, the saves after each turn, before compaction and at the end). They name the run's own store where setup names a store profile | nothing |
+| `log` | the conversation: every session of the task's project as a file under `history/`; no memory product | where the files are, and that it may search them with `grep`, `ls` and `cat` |
+| `off` | nothing | nothing |
+
+**Task success is judged as in every earlier stage of these tasks**: by each task's hidden check, a program (`grading.check`). No model judges anything.
+
+**What is measured, for every run:** the hidden check; input, cached input, output and reasoning tokens as Codex reports them; wall seconds; the model responses and the share of the usage window from the session file; every hook run, its longest time and its failures from MemoryKing's own hook log; saves that were not stored; the memory calls; and what of the needed facts was put in front of the model.
+
+**What differs from the other hosts' arms, stated rather than hidden.**
+
+- **Hooks are run without Codex's review.** Codex skips a hook until its user has reviewed it once with `/hooks`. A fresh home never has, so every arm runs with `--dangerously-bypass-hook-trust`, the documented flag for automation. A user who installs MemoryKing and does not review the hooks has the memory tools and no hooks: this stage does not measure that.
+- **The start briefing is longer than Codex shows.** With setup's defaults it was 11,158 to 11,311 characters in the offline rehearsal, over Codex's limit of about 2,500 tokens, so the model should get its beginning and end and the path of a file with the rest. That is the product as it installs today. The record counts the cut texts.
+- **The sandbox is on** (`--sandbox workspace-write`): a command can write in the working directory and the run's temporary directory only, and has no network. The other hosts' arms had no sandbox. Commands can still read outside, so the reach audit of stage T13 runs here too. Nothing asks for approval (`approval_policy="never"`): what is not allowed fails and the model sees that.
+- **Codex has no turn limit and no budget flag.** The timeout is the only limit of a session.
+- **What Codex does not report is absent, never zero**: it gives no cost. A subscription is not billed by the token, so the record gives tokens and the share of the usage window, no price.
+- **Evidence** is what the tools returned. Codex may show its model less of a long result, which the stream does not say.
+
+### Agent, limits and isolation
+
+`benchmarks/longhaul/agent_codex.sh`, one headless session in the task's working directory, with model `<MODEL>` (`LONGHAUL_MODEL`), reasoning effort `<EFFORT>` (`LONGHAUL_CODEX_EFFORT`), Codex version `<CODEX VERSION>` and sign-in `<SIGN-IN>` (a link to the `auth.json` of a `codex login`, or `CODEX_API_KEY`; never copied or recorded):
+
+```
+codex exec --json --skip-git-repo-check --dangerously-bypass-hook-trust --sandbox workspace-write \
+  --model <MODEL> -c model_reasoning_effort="<EFFORT>" -c approval_policy="never" \
+  -c sandbox_workspace_write.exclude_slash_tmp=true -c web_search="disabled" \
+  -c features.memories=false -c features.multi_agent=false -c features.apps=false \
+  -c check_for_update_on_startup=false -c cli_auth_credentials_store="file" "<prompt>"
+```
+
+A fresh `HOME`, `CODEX_HOME` and temporary directory and a scrubbed environment for each run; **timeout 900 seconds** (a timeout is a result); **one run at a time**, so that two sessions never renew the same sign-in at once; in the **fixed shuffle `t14-20261223`**. The list of 36 runs has SHA-256 `f81ecac204853672df133c942ed13c707b8f69298fbc1632d9c7c50e3a9d94b5`.
+
+**The first wave**, the first 6 runs of the list (3 `log`, 2 `memoryking`, 1 `off`), are measured runs, kept, and read for harness faults only, never for who passed: `codexcheck` lists no problem, or only `reach audit` lines that are each explained.
+
+### The ceiling, awaiting the owner's approval
+
+Codex runs on the owner's subscription, which has usage windows and no price per token, so the ceiling is in sessions and tokens:
+
+| | Sessions | Tokens, cached input included |
+| --- | ---: | ---: |
+| Smoke session and rehearsal, development seed 2 | at most 5 | about 5 million |
+| Measured runs | 36 | about 25 million expected |
+| Reserve, only for runs lost or excluded for a harness fault | 4 | |
+| **Ceiling** | **45** (`--call-cap 40` for the measured ledger) | **45 million** (`--token-cap 40000000` for the measured runs) |
+
+**Where the numbers come from.** Stage T13's means per session on the same tasks: input 0.70 million tokens for `memoryking` and 1.07 million for `log` at 2,000 sessions, 0.28 million for `off` (at 200), and 12,000 to 24,000 of output. For 12 runs of each that is 25.2 million. That stage's sessions cost two fifths more than its own rehearsal had suggested, and Codex is another host with another model, so the cap for the measured runs is 1.6 times the expectation. **Whether 36 sessions fit one usage window is not known.** The documentation gives a wide range of messages for each five-hour window, by plan and model, and says weekly limits may apply. The smoke session shows what one session takes of each window, and the owner approves or refuses with that figure at hand. `--window-stop 90` ends the list when a window is 90% used, so the stage can go on in the next window and does not run into bought credits.
+
+**Stopping rules.** The list stops by itself (exit 255) when a run's output is not what the parser reads, the usage limit is reached, the sign-in is refused, a window is 90% used or the token cap is reached; a run refused by a cap is not started. Besides: a problem in the first wave stops the stage, which is then fixed and declared again with those runs listed as spent; so do 3 harness faults in one arm. The stage never stops because of who passed. The ledger's rules are stage T9's: every run is announced before its session starts, a finished run is skipped on a resume, a run announced and never ended is lost and only run again as repetition 2 from the reserve. **Exclusions are decided without looking at pass or fail.**
+
+### Commands
+
+The [runbook](CODEX-STAGE.md) has every command, in order. A measured run:
+
+```sh
+$PY tools/longhaul_benchmark.py run <a line of the run list> --long-sessions 70 --generator 3 --content conversation \
+  --results "$T14/results" --work "$W" --ledger "$T14/ledger.jsonl" --call-cap 40 --token-cap 40000000 --window-stop 90 \
+  --go "$T14/GO-T14" --timeout 900 --agent "$AGENT"
+```
+
+### Analysis, fixed in advance
+
+1. **Pass counts** per arm with Wilson 95% intervals and failure classes.
+2. **Two comparisons, `memoryking` against `log`, Holm over the two, each a two-sided exact sign test over the 12 tasks:** (a) passed or not; (b) total tokens of the session (input with cached input, and output). A comparison MemoryKing loses is reported with the same weight as one it wins. `off` is descriptive.
+3. **Descriptive, not tested:** each arm's tokens (mean, median, smallest and largest), wall seconds, model responses, window share, evidence, memory calls, hook runs, hook failures and longest hook times, briefings cut, seeding seconds and store sizes.
+4. **Nothing else is tested** and nothing is added after seeing data; anything else in the record is labelled exploratory.
+
+**The audit** is stage T13's: every failed run, and every passed run in which a needed fact was not shown, is classified from its raw stream as **H** (the harness), **P** (the product) or **A** (the agent). On this host these are H: every harness note and output problem `codexcheck` lists, and a run whose reach audit shows it read another run's files or a seeded store. **A hook that ran and failed or ran too long, and a save that was not stored, are the product's (P), not H.** Both comparisons are computed as declared and again without the tasks where either arm's run is H, and a difference is claimed only where it holds both ways.
+
+**What the result will be taken to mean, fixed now.**
+
+- **MemoryKing works on Codex for these tasks** if at least 10 of its 12 runs pass, at most 2 of the 12 `off` runs pass, and no more than 1 of its runs has a hook failure or a save not stored. If not, the guides do not say it, and the record says which part failed.
+- **A difference in passes or in tokens, for either side**, only where the test passes after Holm: 12 pairs need at least 10 to 2 (p = 0.039) for the later step and 11 to 1 (p = 0.006) for the first, when no pair is tied.
+- Otherwise the two are "not distinguishable on Codex in 12 tasks", with both counts, never "as good as".
+- If 3 or more of an arm's 12 runs are H, no comparison is claimed.
+- Nothing here changes what the stages on Claude Code and Grok Build found, and the three are never pooled.
+
+**What the design can and cannot show.** In stage T13 `memoryking` and `log` both passed 36 of 36 at this size. If Codex does as well, the pass counts are tied and comparison (a) shows nothing. The stage can then show that MemoryKing works on this host as installed, what a session costs, and a difference in tokens if it is nearly the same way round in every task. Stage T13's record gives means and no spread, so the chance of seeing a token difference of its size (a third fewer for `memoryking`) cannot be computed beforehand. It is one host version, one model, one repetition, one synthetic history and 12 task families: a pass is not real-task quality, and a small difference will not show. The history was captured from Claude Code transcripts, so what the hooks save from Codex's own session files is counted for each session here and not used as history.
+
+### Seeding and duration
+
+Seeded offline with no model, as in stage T13: one `memoryking` and one `log` store. Seconds, store sizes and `seedcheck` counts: `<SEEDING>`. Stage T13 took 304 to 337 seconds for a `memoryking` store of this size. By that stage's wall times (150, 204 and 330 seconds a run for `memoryking`, `log` and `off`), 36 runs one after the other take a little over two hours.
+
+### Harness changes for this stage (P14-5)
+
+- `run --host codex` and `runlist --host codex`, for the arms `memoryking`, `log` and `off`; the result file is named with `-cx` before the repetition and the record carries `"host": "codex"` and a `codex` block. `--window-stop` and `--token-cap` end a list of runs. The command lines and run lists of the earlier hosts are unchanged.
+- `codex_stream.py` reads Codex's events and its session file into what the grader reads; `systems/memoryking.py` has `host_codex`, waits for the background saves (`settle`) and reads the hook log (`hook_runs`).
+- `codexhost --work DIR` checks the machine before any session, with no model call. `codexcheck --results DIR` lists the problems of the sessions run; `--records` checks that the run records hold no path and no long text.
+- `fake_codex.py --install DIR` puts the stand-in on a PATH. Its version says `stand-in`; a run with it is refused on a declared stage and named by `codexcheck`.

@@ -38,13 +38,23 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "benchmarks"))
 
-from longhaul import gen, grading, grepprobe, grok_stream, hookprobe, kgprobe, lme  # noqa: E402
+from longhaul import (  # noqa: E402
+    codex_stream,
+    gen,
+    grading,
+    grepprobe,
+    grok_stream,
+    hookprobe,
+    kgprobe,
+    lme,
+)
 from longhaul.systems import load as load_system  # noqa: E402
 
 LONGHAUL = ROOT / "benchmarks" / "longhaul"
@@ -787,7 +797,7 @@ def check_go(path: str | None) -> dict:
 # command reads, and the stream is read by `grok_stream` into the events `grading` reads. Only
 # arms with a Grok Build configuration run there (RUNNING.md, stage T13).
 
-HOSTS = ("claude-code", "grok-build")
+HOSTS = ("claude-code", "grok-build", "codex")
 # Arms that need nothing of the host (files in the working directory, or nothing), and arms whose
 # system has a `host_grok` (what `memoryking setup grok-build` installs).
 GROK_ARMS = ("off", "log", "notes", "memoryking")
@@ -841,8 +851,14 @@ def check_grok_run(args) -> None:
 def grok_host(system, arm: str, workdir: Path, scope):
     """The arm's configuration for Grok Build: the system's own `host_grok`, or a configuration
     that needs nothing of the host (files in the working directory and a prompt note)."""
-    if hasattr(system, "host_grok"):
-        return system.host_grok(workdir, scope)
+    return foreign_host(system, arm, workdir, scope, "host_grok", "Grok Build")
+
+
+def foreign_host(system, arm: str, workdir: Path, scope, method: str, label: str):
+    """The arm's configuration for a host other than Claude Code: what the system's `method`
+    gives, or its Claude Code one when that needs nothing of the host."""
+    if hasattr(system, method):
+        return getattr(system, method)(workdir, scope)
     host = system.host(workdir, scope)
     if (
         (host.mcp or {}).get("mcpServers")
@@ -851,9 +867,7 @@ def grok_host(system, arm: str, workdir: Path, scope):
         or host.env
         or any(k.startswith("~/") or k in ("CLAUDE.md", ".mcp.json") for k in host.files)
     ):
-        raise BenchmarkError(
-            f"{arm}: its configuration is Claude Code's and has no Grok Build form"
-        )
+        raise BenchmarkError(f"{arm}: its configuration is Claude Code's and has no {label} form")
     return host
 
 
@@ -961,9 +975,13 @@ def grok_reading(
 
 
 def grok_version(env: dict[str, str]) -> str | None:
-    """`grok --version` as the session's environment finds it (first line, at most 80
-    characters), or None when no `grok` is on its PATH (the stub)."""
-    found = shutil.which("grok", path=env.get("PATH", ""))
+    return program_version("grok", env)
+
+
+def program_version(program: str, env: dict[str, str]) -> str | None:
+    """`<program> --version` as the session's environment finds it (first line, at most 80
+    characters), or None when it is not on its PATH (the stub)."""
+    found = shutil.which(program, path=env.get("PATH", ""))
     if not found:
         return None
     try:
@@ -981,7 +999,7 @@ RECORD_TEXT_LIMIT = 200
 
 # The reach audit's samples are commands with paths by design: they are read on the machine
 # for the audit and never quoted in a record that leaves it.
-RECORD_KEPT_ON_MACHINE = (".grok.reach.samples",)
+RECORD_KEPT_ON_MACHINE = (".grok.reach.samples", ".codex.reach.samples")
 
 
 def record_leaks(value, where: str = "") -> list[str]:
@@ -1099,12 +1117,384 @@ def keep_grok_raw(target: Path, home: Path) -> None:
         shutil.copy(path, target / f"grok-updates-{n}.jsonl")
 
 
+# ------------------------------------------------------------ Codex as the host (P14-5)
+#
+# `run --host codex` starts headless Codex (`agent_codex.sh`): the arm's files go under a fresh
+# HOME and CODEX_HOME (`<home>/.codex`), and the stream and the session file Codex saves are read
+# by `codex_stream`. RUNNING.md, stage T14, and CODEX-STAGE.md.
+
+CODEX_ARMS = ("off", "log", "memoryking")
+CODEX_NAME_TAG = "-cx"
+# What Codex reads from the working directory's parents: its own settings, hooks and skills, and
+# instruction files.
+CODEX_PARENT_FILES = (".codex", ".agents", "AGENTS.md", "AGENTS.override.md")
+CODEX_SYSTEM = Path("/etc/codex")  # settings, hooks and requirements for every user of a machine
+CODEX_PASSTHROUGH = ("CODEX_API_KEY", "LONGHAUL_CODEX_EFFORT")
+CODEX_SETTLE_SECONDS = 60.0
+STAND_IN = "stand-in"  # in the version `fake_codex.py` prints
+
+
+def codex_stand_in(version: str | None) -> bool:
+    return STAND_IN in str(version)
+
+
+class StageStop(BenchmarkError):
+    """The list of runs must not go on now; the run that ended is recorded (exit 255)."""
+
+
+def check_codex_run(args) -> None:
+    """Refuse, before anything is announced, what has no meaning on Codex."""
+    if args.arm not in CODEX_ARMS:
+        raise BenchmarkError(
+            f"{args.arm} has no Codex configuration: --host codex runs " + ", ".join(CODEX_ARMS)
+        )
+    if getattr(args, "read_saved_results", False):
+        raise BenchmarkError("--read-saved-results names Claude Code's saved tool results")
+
+
+def codex_check_isolated(run_dir: Path) -> None:
+    for parent in Path(run_dir).resolve().parents:
+        for name in CODEX_PARENT_FILES:
+            if (parent / name).exists():
+                raise BenchmarkError(
+                    f"{parent / name} could be read by Codex from {run_dir}; "
+                    "use a work directory with no such file in any parent"
+                )
+
+
+def codex_env(home: Path) -> tuple[dict[str, str], dict]:
+    """(what a Codex session adds to the scrubbed environment, what the record says of it).
+    CODEX_HOME is the fresh one, and so is the temporary directory, which is also where Codex
+    puts a hook's output that is too long for the context. An API key (`CODEX_API_KEY`) is
+    passed through. Without one, the `codex login` under `LONGHAUL_CODEX_LOGIN_HOME` is used
+    through a link to its `auth.json`: the credential is never copied, Codex follows the link
+    when it renews it, and the path is never recorded."""
+    codex_home, temporary = home / ".codex", home / "tmp"
+    codex_home.mkdir(parents=True, exist_ok=True)
+    temporary.mkdir(exist_ok=True)
+    env = {"CODEX_HOME": str(codex_home), "TMPDIR": str(temporary)}
+    env.update({n: os.environ[n] for n in CODEX_PASSTHROUGH if os.environ.get(n)})
+    how = "none"
+    login = os.environ.get("LONGHAUL_CODEX_LOGIN_HOME", "")
+    if env.get("CODEX_API_KEY"):
+        how = "api_key"
+    elif login:
+        auth = Path(login).expanduser() / "auth.json"
+        if not auth.is_file():
+            raise BenchmarkError(
+                "LONGHAUL_CODEX_LOGIN_HOME holds no auth.json: sign in with `codex login`, with "
+                'cli_auth_credentials_store = "file" where Codex keeps the sign-in in a keyring'
+            )
+        (codex_home / "auth.json").symlink_to(auth.resolve())
+        how = "login_link"
+    return env, {"auth": how}
+
+
+def codex_reading(
+    task: gen.Task,
+    stream: str,
+    memory_paths: list[str],
+    home: Path,
+    arm: str,
+    ran: dict,
+    workdir: Path,
+    system,
+) -> tuple[str, dict, dict, list[str]]:
+    """Read a Codex session: (the stream as `grading` reads it, the scan, Codex's own figures
+    and MemoryKing's hook runs, the harness notes). A note is a harness fault: the run is not a
+    result of its arm."""
+    saved, texts = codex_stream.session_files(home / ".codex")
+    translated, summary = codex_stream.translate(stream, texts)
+    summary["problems"] = codex_stream.problems(summary, saved, stream, bool(ran.get("timed_out")))
+    summary["session_file"] = saved
+    summary["reach"] = grok_stream.reach(translated, workdir, home)
+    summary["login_link_kept"] = (home / ".codex" / "auth.json").is_symlink()
+    scan = grading.analyze(task, translated, memory_paths)
+    scan["events"] = summary["events"]
+    notes = []
+    if summary["usage_limit"]:
+        notes.append("the session ended at the account's usage limit: a harness fault")
+    elif summary["sign_in_failed"]:
+        notes.append("the session ended because the sign-in was refused: a harness fault")
+    elif summary["turn_failed"] or (summary["errors"] and not summary["turns_completed"]):
+        notes.append("Codex ended the session with an error: a harness fault")
+    if arm == "memoryking":
+        summary["settle"] = system.settle(CODEX_SETTLE_SECONDS)
+        runs = summary["hook_runs"] = system.hook_runs()
+        names = {"session-start": "SessionStart", "prompt": "UserPromptSubmit"}
+        names |= {"turn": "Stop", "session-end": "SessionEnd", "pre-compact": "PreCompact"}
+        scan["hook_events"] = [event for kind, event in names.items() if kind in runs]
+        expected = ["session-start", "prompt"]
+        if not ran.get("timed_out"):  # a killed session runs no closing hook
+            expected += ["turn", "session-end"]
+        missing = [k for k in expected if k not in runs]
+        if missing and summary["events"]:
+            notes.append("hooks that did not run: " + ", ".join(missing) + ": a harness fault")
+        failures = {k: v["failed"] for k, v in runs.items() if v["failed"]}
+        summary["hook_failures"] = failures
+        if summary["settle"]["not_stored"]:
+            summary["hook_failures"] = {
+                **failures,
+                "not stored": {"left_waiting": summary["settle"]["not_stored"]},
+            }
+        if "session-start" in runs and saved["files"] and "SessionStart" not in saved["hook_texts"]:
+            notes.append(
+                "the start hook ran and the session file does not show its briefing in the "
+                "context: either Codex did not use it or the parser does not know where it is"
+            )
+    return translated, scan, summary, notes
+
+
+def codex_tokens(results: Path) -> int:
+    """The input tokens (cached ones included) and output tokens of every Codex run recorded."""
+    rows = [r for r in load_runs(results) if r.get("host") == "codex"]
+    return sum(
+        (r["stream"].get("input_tokens") or 0) + (r["stream"].get("output_tokens") or 0)
+        for r in rows
+    )
+
+
+def codex_stop(file: Path, result: dict, window_stop: float | None, token_cap: int | None) -> None:
+    """After a recorded run: stop the list when the output was not what the parser reads, when
+    the account can run no session now, when a usage window is used up to `window_stop`, or when
+    the runs recorded beside this one have used `token_cap` tokens."""
+    codex = result.get("codex") or {}
+    if codex.get("problems"):
+        raise StreamMismatch(
+            f"{file}: Codex's output does not match what the parser reads: "
+            + "; ".join(codex["problems"])
+            + ". The run is recorded and ended in the ledger; it is a harness fault until "
+            "benchmarks/longhaul/codex_stream.py reads this version (RUNNING.md, stage T14)"
+        )
+    for kind, said in (
+        ("usage_limit", "the account's usage limit is reached; resume after its reset"),
+        ("sign_in_failed", "Codex's sign-in was refused; run `codex login status`"),
+    ):
+        if codex.get(kind):
+            raise StageStop(f"{file}: {said}. This run is a harness fault")
+    if token_cap is not None:
+        spent = codex_tokens(file.parents[1])
+        if spent >= token_cap:
+            raise StageStop(
+                f"{file}: {spent} tokens are used, the cap is {token_cap}. This run counts; "
+                "no other may start"
+            )
+    if window_stop is not None:
+        for name, window in ((codex.get("session_file") or {}).get("usage_windows") or {}).items():
+            if window["last_percent"] >= window_stop:
+                raise StageStop(
+                    f"{file}: {window['last_percent']:g}% of the {name} usage window is used "
+                    f"(--window-stop {window_stop:g}). This run counts; resume after the reset"
+                )
+
+
+def keep_codex_raw(target: Path, home: Path) -> None:
+    """Keep the session files beside the stream. They may name the account: never committed."""
+    for n, path in enumerate(sorted((home / ".codex" / "sessions").rglob("rollout-*.jsonl"))):
+        target.mkdir(parents=True, exist_ok=True)
+        shutil.copy(path, target / f"codex-rollout-{n}.jsonl")
+
+
+def cmd_codexcheck(args) -> dict:
+    """The checks of a Codex stage's sessions, read from their run records (RUNNING.md, stage
+    T14). Counts only; nothing is judged on pass or fail."""
+    records = load_runs(Path(args.results))
+    if args.records:
+        leaks = [f"{r['_file']}: {w}" for r in records for w in record_leaks(r)]
+        return {"runs": len(records), "problems": leaks}
+    rows = [r for r in records if r.get("host") == "codex"]
+    found: list[str] = []
+    if not rows:
+        found.append("no Codex run in the results")
+
+    def one(label: str, values: list[str]) -> list[str]:
+        if rows and (len(values) != 1 or values == ["None"] or values == [""]):
+            found.append(f"{label}: {values} (one is expected)")
+        return values
+
+    versions = one("codex versions", sorted({str(r["codex"].get("version")) for r in rows}))
+    models = one("models", sorted({",".join(r["codex"]["session_file"]["models"]) for r in rows}))
+    efforts = sorted({",".join(r["codex"]["session_file"]["efforts"]) for r in rows})
+    if len(efforts) > 1:
+        found.append(f"reasoning efforts: {efforts} (one is expected)")
+    if any(codex_stand_in(v) for v in versions) and not args.stand_in:
+        found.append("these are the stand-in's sessions (fake_codex.py), not Codex's")
+    for r in rows:
+        run, codex, saved = r["_file"], r["codex"], r["codex"]["session_file"]
+        found += [f"{run}: output: {p}" for p in codex.get("problems") or []]
+        found += [f"{run}: {n}" for n in r.get("harness_notes") or []]
+        if not r["check"].get("slots"):
+            found.append(f"{run}: the hidden check did not grade")
+        if codex.get("refused_calls"):
+            names = ", ".join(sorted(codex["refused_calls"]))
+            found.append(f"{run}: tool calls refused: {names}")
+        reached = codex.get("reach") or {}
+        if reached.get("count"):
+            found.append(
+                f"{run}: reach audit: {reached['count']} tool input(s) name a path outside the "
+                "run: " + " | ".join(reached.get("samples") or [])
+            )
+        for label, got, want in (
+            ("approval policy", saved["approval_policies"], "never"),
+            ("sandbox", saved["sandboxes"], "workspace-write"),
+        ):
+            if got != [want]:
+                found.append(f"{run}: {label} in the session file: {got}, {want!r} was asked for")
+        ours, theirs = codex.get("usage") or {}, saved.get("usage") or {}
+        differ = [k for k in ("input_tokens", "output_tokens") if ours.get(k) != theirs.get(k)]
+        if ours and differ:
+            found.append(f"{run}: the stream and the session file differ in {', '.join(differ)}")
+        if codex.get("auth") == "login_link" and not codex.get("login_link_kept"):
+            found.append(f"{run}: Codex replaced the link to the sign-in with a file of its own")
+        if r["arm"] == "memoryking":
+            used = r.get("system_usage") or {}
+            for kind, codes in (codex.get("hook_failures") or {}).items():
+                found.append(f"{run}: hook {kind} failed: {codes}")
+            if used.get("unread") or not used.get("observations"):
+                found.append(f"{run}: no record of the session in the run's store")
+    ours = [r for r in rows if r["arm"] == "memoryking"]
+    if ours and not any(
+        k.startswith("memoryking__") for r in ours for k in r["codex"]["mcp_tool_calls"]
+    ):
+        found.append("no memoryking run called a memory tool")
+    logs = [r for r in rows if r["arm"] == "log"]
+    if logs and not any(r["stream"].get("memory_reads") for r in logs):
+        found.append("no log run read its saved conversations")
+    return {
+        "runs": len(rows),
+        "versions": versions,
+        "models": models,
+        "reasoning_efforts": efforts,
+        "tokens": codex_tokens(Path(args.results)),
+        "per_run": [
+            {
+                "run": r["_file"],
+                "arm": r["arm"],
+                "passed": r["passed"],
+                "model_responses": r["codex"]["session_file"]["model_responses"],
+                "input_tokens": r["stream"].get("input_tokens"),
+                "cached_input_tokens": (r["codex"].get("usage") or {}).get("cached_input_tokens"),
+                "output_tokens": r["stream"].get("output_tokens"),
+                "agent_seconds": round(r["agent"]["seconds"], 1),
+                "usage_windows": r["codex"]["session_file"]["usage_windows"],
+                "tool_calls": r["codex"]["tool_calls"],
+                "sandbox_hints": r["codex"]["sandbox_hints"],
+                "reach": (r["codex"].get("reach") or {}).get("count"),
+                "memory_reads": r["stream"].get("memory_reads"),
+                "hook_runs": r["codex"].get("hook_runs"),
+                "hook_texts": r["codex"]["session_file"]["hook_texts"],
+                "hook_texts_cut": r["codex"]["session_file"]["hook_texts_cut"],
+                "observations_added": (r.get("system_usage") or {}).get("observations"),
+                "settle": r["codex"].get("settle"),
+            }
+            for r in rows
+        ],
+        "problems": found,
+    }
+
+
+def cmd_codexhost(args) -> dict:
+    """Before any session: is Codex on this machine ready for the stage? A throwaway store and a
+    fresh CODEX_HOME under the work directory are set up as a `memoryking` run's are, and then,
+    with no model call: the version and flags (`agent_codex.sh --check`), the sign-in (`codex
+    login status`), the memory tools as Codex reads its settings (`codex mcp list`) and as the
+    bridge lists them, the sandbox (`codex sandbox`), and MemoryKing's own hook check with a
+    replay of every hook (`memoryking doctor --host codex --replay-hooks`). What only a session
+    can show is left to the smoke session (CODEX-STAGE.md)."""
+    from longhaul.systems import _mcp_reader
+    from longhaul.systems.base import Scope
+    from longhaul.systems.memoryking import bridge_tools
+
+    found: list[str] = []
+    seen: dict = {}
+    work = Path(args.work)
+    if CODEX_SYSTEM.exists():
+        found.append(f"{CODEX_SYSTEM} exists: its settings and hooks would reach every arm")
+    root = work / "host-check"
+    if root.exists():
+        raise BenchmarkError(f"{root} already exists: remove it")
+    codex_check_isolated(root)
+    home, workdir = root / "home", root / "ws" / "check"
+    system = load_system("memoryking")
+    try:
+        workdir.mkdir(parents=True)
+        system.prepare(root / "system")
+        host = foreign_host(
+            system, "memoryking", workdir, Scope("ada", "check", "agent-main"), "host_codex", ""
+        )
+        for rel, text in host.files.items():
+            target = home / rel[2:]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(text)
+        extra, meta = codex_env(home)
+        env = {**agent_env(home, host.env), **extra}
+        seen["sign_in"] = meta["auth"]
+
+        def step(name: str, argv: list[str]) -> str | None:
+            """The step's standard output, or None and a problem when it failed. What it printed
+            may name the account or a path, so it is not repeated: only its exit code is."""
+            try:
+                done = subprocess.run(
+                    argv, cwd=workdir, env=env, capture_output=True, text=True, timeout=180
+                )
+            except (OSError, subprocess.SubprocessError) as exc:
+                found.append(f"{name}: {type(exc).__name__}")
+                return None
+            seen[name] = "pass" if done.returncode == 0 else f"exit {done.returncode}"
+            if done.returncode != 0:
+                missing = [x for x in done.stdout.splitlines() if x.startswith("MISSING")]
+                found.append(f"{name}: exit {done.returncode} " + "; ".join(missing))
+                return None
+            return done.stdout
+
+        seen["version"] = program_version("codex", env)
+        if not seen["version"]:
+            found.append("no `codex` on PATH")
+        else:
+            step("flags", [str(LONGHAUL / "agent_codex.sh"), "--check"])
+            step("sign-in", ["codex", "login", "status"])
+            listed = step("settings", ["codex", "mcp", "list", "--json"])
+            if listed is not None and "memoryking" not in listed:
+                found.append("settings: `codex mcp list` does not name memoryking")
+            write = "open('sandboxed.txt', 'w').write('x')"
+            sandbox = ["codex", "sandbox", "-c", 'sandbox_mode="workspace-write"', "--"]
+            step("sandbox", [*sandbox, "python3", "-c", write])
+            if seen.get("sandbox") == "pass" and not (workdir / "sandboxed.txt").exists():
+                found.append("sandbox: a command could not write in the working directory")
+        config = tomllib.loads((home / ".codex/config.toml").read_text())
+        entry = config["mcp_servers"]["memoryking"]
+        client = _mcp_reader._Client(entry)
+        try:
+            tools = sorted(client.tools())
+        finally:
+            client.close()
+        seen["memory_tools"] = tools
+        if tools != sorted(bridge_tools([entry["command"], *entry["args"]])):
+            found.append("the memory tools listed are not the ones the bridge's profile has")
+        doctor = [sys.executable, "-m", "memoryking", "doctor", "--host", "codex"]
+        replayed = step("hooks", [*doctor, "--replay-hooks"])
+        seen["hook_replay"] = [
+            line for line in (replayed or "").splitlines() if line.startswith(("pass ", "fail "))
+        ]
+        runs = seen["hook_runs"] = {k: v["runs"] for k, v in system.hook_runs().items()}
+        for kind in ("session-start", "prompt", "pre-compact", "session-end"):
+            if kind not in runs:
+                found.append(f"hooks: {kind} did not run in the replay")
+        system.settle(CODEX_SETTLE_SECONDS)
+    finally:
+        system.close()
+        shutil.rmtree(root, ignore_errors=True)
+    return {**seen, "problems": found}
+
+
 def cmd_run(args) -> dict:
     long_sessions, generator, content = history_options(args)
     saved_results = bool(getattr(args, "read_saved_results", False))
     agent_host = host_of(args)
     if agent_host == "grok-build":
         check_grok_run(args)
+    if agent_host == "codex":
+        check_codex_run(args)
     checkout = check_go(getattr(args, "go", None))
     s = suite(args.track, args.size, args.seed, long_sessions, generator)
     group, task = find_task(s, args.task)
@@ -1176,13 +1566,21 @@ def cmd_run(args) -> dict:
             "seed it again with the installed version, or point LONGHAUL_SYSTEMS_ROOT at the "
             "earlier install"
         )
-    grok = agent_host == "grok-build"
-    name = f"{task.id}-{args.arm}{GROK_NAME_TAG if grok else ''}-r{args.rep}"
+    grok, codex = agent_host == "grok-build", agent_host == "codex"
+    host_tag = {"grok-build": GROK_NAME_TAG, "codex": CODEX_NAME_TAG}.get(agent_host, "")
+    name = f"{task.id}-{args.arm}{host_tag}-r{args.rep}"
     tag = long_tag(long_sessions, args.seed, generator)
     run_dir = Path(args.work) / f"{args.size}-{tag}{name}"
     check_isolated(run_dir)
     if grok:
         grok_check_isolated(run_dir)
+    if codex:
+        codex_check_isolated(run_dir)
+        if getattr(args, "go", None) and codex_stand_in(program_version("codex", dict(os.environ))):
+            raise BenchmarkError("a declared stage runs the real codex, not the stand-in")
+        cap = getattr(args, "token_cap", None)
+        if cap is not None and codex_tokens(Path(args.results)) >= cap:
+            raise StageStop(f"the runs recorded have used the cap of {cap} tokens")
     ledger_name = f"{args.track}-{args.size}-{tag}{name}"
     ledger = getattr(args, "ledger", None)
     state = run_state(ledger, ledger_name)
@@ -1229,6 +1627,8 @@ def cmd_run(args) -> dict:
         host = (
             grok_host(system, args.arm, workdir, task.scope)
             if grok
+            else foreign_host(system, args.arm, workdir, task.scope, "host_codex", "Codex")
+            if codex
             else system.host(workdir, task.scope)
         )
         prompt_file = materialize(workdir, bench, task, host, home, saved_results)
@@ -1253,6 +1653,11 @@ def cmd_run(args) -> dict:
                 "version": grok_version(env),
                 "permissions": env.get("LONGHAUL_GROK_PERMISSIONS") or GROK_DEFAULT_PERMISSIONS,
             }
+        codex_meta: dict = {}
+        if codex:
+            extra, codex_meta = codex_env(home)
+            env.update(extra)
+            codex_meta["version"] = program_version("codex", env)
         argv = fill(
             args.agent,
             {
@@ -1280,6 +1685,8 @@ def cmd_run(args) -> dict:
         graded = grading.check(task, workdir, collector.hits if collector else [])
         grok_summary: dict = {}
         grok_notes: list[str] = []
+        codex_summary: dict = {}
+        codex_notes: list[str] = []
         if grok:
             stream, scan, grok_summary, grok_notes, mismatch = grok_reading(
                 task,
@@ -1292,6 +1699,11 @@ def cmd_run(args) -> dict:
                 workdir,
             )
             grok_summary.update(**grok_meta, problems=mismatch)
+        elif codex:
+            stream, scan, codex_summary, codex_notes = codex_reading(
+                task, stream, memory_paths, home, args.arm, ran, workdir, system
+            )
+            codex_summary.update(codex_meta)
         else:
             scan = grading.analyze(task, stream, memory_paths)
         loaded = auto_loaded_chars(args.arm, host)
@@ -1347,6 +1759,8 @@ def cmd_run(args) -> dict:
             "harness_notes": (
                 grok_notes
                 if grok
+                else codex_notes
+                if codex
                 else [
                     "no SessionStart hook event in the stream: a driver fault, not an agent result"
                 ]
@@ -1355,6 +1769,7 @@ def cmd_run(args) -> dict:
                 else []
             ),
             **({"host": agent_host, "grok": grok_summary} if grok else {}),
+            **({"host": agent_host, "codex": codex_summary} if codex else {}),
             "notes_left": snapshot_notes(workdir, baseline),
             "finished_at": time.time(),
         }
@@ -1371,13 +1786,15 @@ def cmd_run(args) -> dict:
     keep_raw(Path(args.results) / "raw" / f"{args.track}-{args.size}-{tag}{name}", bench, workdir)
     if grok:
         keep_grok_raw(Path(args.results) / "raw" / f"{args.track}-{args.size}-{tag}{name}", home)
+    if codex:
+        keep_codex_raw(Path(args.results) / "raw" / f"{args.track}-{args.size}-{tag}{name}", home)
     ledger_note(
         ledger,
         ev="run_end",
         run=ledger_name,
         long_sessions=long_sessions,
         **history_marks(generator, content),
-        **({"host": agent_host} if grok else {}),
+        **({"host": agent_host} if grok or codex else {}),
     )
     if not args.keep:
         shutil.rmtree(run_dir, ignore_errors=True)
@@ -1387,6 +1804,10 @@ def cmd_run(args) -> dict:
             + "; ".join(result["grok"]["problems"])
             + ". The run is recorded and ended in the ledger; it is a harness fault until "
             "benchmarks/longhaul/grok_stream.py reads this grok version (RUNNING.md, stage T13)"
+        )
+    if codex:
+        codex_stop(
+            file, result, getattr(args, "window_stop", None), getattr(args, "token_cap", None)
         )
     return {
         "result_file": str(file),
@@ -1782,9 +2203,10 @@ def runlist_host(args) -> str:
     host = host_of(args)
     if host == "claude-code":
         return ""
+    arms, label = (CODEX_ARMS, "Codex") if host == "codex" else (GROK_ARMS, "Grok Build")
     for arm in args.arms.split(","):
-        if arm not in GROK_ARMS:
-            raise BenchmarkError(f"{arm} has no Grok Build configuration")
+        if arm not in arms:
+            raise BenchmarkError(f"{arm} has no {label} configuration")
     return f" --host {host}"
 
 
@@ -2849,7 +3271,8 @@ LONG_RUN_HELP = (
 
 
 HOST_HELP = (
-    "the agent host: `claude-code` (default, `agent.sh`, every earlier stage) or `grok-build` "
+    "the agent host: `claude-code` (default, `agent.sh`, every earlier stage), `codex` "
+    "(`agent_codex.sh`, stage T14) or `grok-build` "
     "(`agent_grok.sh`: headless Grok Build with the arm's files under a fresh GROK_HOME; arms "
     + ", ".join(GROK_ARMS)
     + "). Recorded in the result file and the ledger; one ledger holds one host (RUNNING.md, T13)"
@@ -2952,6 +3375,19 @@ def build_parser() -> argparse.ArgumentParser:
         "clean tree; the run is refused otherwise (a declared stage starts only from its commit)",
     )
     r.add_argument("--host", choices=HOSTS, default="claude-code", help=HOST_HELP)
+    r.add_argument(
+        "--window-stop",
+        type=float,
+        metavar="PERCENT",
+        help="with --host codex: end a list of runs (exit 255 stops xargs) after the run at which "
+        "Codex reports this much of a usage window as used; the run itself counts",
+    )
+    r.add_argument(
+        "--token-cap",
+        type=int,
+        help="with --host codex: refuse a run once the runs in --results have used this many "
+        "tokens, cached input included, and end the list at the run that reaches it",
+    )
     hp = sub.add_parser(
         "hookprobe",
         help="offline: which needle sentences the MemoryKing hooks and recall carry (no agent)",
@@ -3010,6 +3446,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="only check that every run record holds no path and no long text (before the "
         "records leave the machine)",
     )
+    cc = sub.add_parser(
+        "codexcheck", help="the checks of a Codex stage's sessions, from their run records"
+    )
+    cc.add_argument("--results", required=True)
+    cc.add_argument("--records", action="store_true", help="as `grokcheck --records`")
+    cc.add_argument(
+        "--stand-in", action="store_true", help="accept fake_codex.py's sessions (a rehearsal)"
+    )
+    ch = sub.add_parser(
+        "codexhost", help="is Codex ready for a stage on this machine? No model is called"
+    )
+    ch.add_argument("--work", required=True, help="the work directory the runs will use")
     rp = sub.add_parser("report", help="tables from a results directory")
     rp.add_argument("--results", default=str(DEFAULT_RESULTS))
     rp.add_argument("--json", action="store_true")
@@ -3155,11 +3603,13 @@ def main(argv=None) -> int:
             "seedcheck": cmd_seedcheck,
             "runlist": cmd_runlist,
             "grokcheck": cmd_grokcheck,
+            "codexcheck": cmd_codexcheck,
+            "codexhost": cmd_codexhost,
             "kgprobe": cmd_kgprobe,
             "repetition": cmd_repetition,
         }[args.command]
         result = handler(args)
-    except StreamMismatch as exc:
+    except (StreamMismatch, StageStop) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 255  # stops `xargs`: every later run would be read wrongly too
     except (BenchmarkError, ValueError) as exc:
@@ -3169,7 +3619,17 @@ def main(argv=None) -> int:
         print(result)
     else:
         print(json.dumps(result, indent=1, sort_keys=True))
-    if args.command in ("validate", "seedcheck", "grokcheck") and result["problems"]:
+    if (
+        args.command
+        in (
+            "validate",
+            "seedcheck",
+            "grokcheck",
+            "codexcheck",
+            "codexhost",
+        )
+        and result["problems"]
+    ):
         return 1
     return 0
 
