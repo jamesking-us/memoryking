@@ -290,6 +290,19 @@ class LexicalCases:
         self.assertEqual("no_relevant_memory", packet["status"])
         self.assertEqual(["kubernetes"], packet["coverage"]["unrecorded_words"])
 
+    def test_a_reader_who_may_see_no_record_gets_the_plain_answer(self):
+        """With nothing the reader may see, no floor is set and no word is named as missing:
+        an empty store answers as it always did, and so does one whose records are all
+        hidden from the reader."""
+        question = "Did we decide on a Kubernetes policy for the workers?"
+        for number in range(2):
+            packet = self.brief(question)
+            self.assertEqual("no_relevant_memory", packet["status"])
+            self.assertNotIn("relevance_floor", self.lexical_trace(packet))
+            self.assertNotIn("unrecorded_words", packet["coverage"])
+            self.assertNotIn("holds `", self.brief(question, format="text")["text"])
+            self.capture(f"h{number}", "Kubernetes hiring plan.", readers=["someone_else"])
+
     def test_a_missing_word_that_only_shapes_the_question_sets_no_floor(self):
         for number in range(12):
             self.capture(f"g{number}", f"We decided the policy for the workers (item{number}).")

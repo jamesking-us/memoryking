@@ -1434,8 +1434,13 @@ class Retrieval:
         authorization (and the time asked for), never taken from the project's statistics, so
         records hidden from the reader neither set the floor nor lift it. Words that only shape
         the question (`lexicon.ASKING`) are left out on both sides. The counts are only
-        made when the words read so far leave the question open."""
+        made when the words read so far leave the question open. Never where the reader may
+        see no record at all: nothing is there to hold back, and an empty store's answer is
+        the plain one."""
         if not unmatched:
+            return False
+        readable = int(self.db.execute(self.READABLE + when + "1=1", scope).fetchone()[0])
+        if not readable:
             return False
         partly = {term.key for term in uncounted}
         counts = {key: n for key, n in held.items() if key not in partly}
@@ -1451,7 +1456,6 @@ class Retrieval:
                     (*scope, scope[0], self.s.dialect.lexical_expression([term.alternatives()])),
                 ).fetchone()[0]
             )
-        readable = int(self.db.execute(self.READABLE + when + "1=1", scope).fetchone()[0])
         general = max(GENERAL_SHARE * readable, GENERAL_MIN_RECORDS)
         return all(n >= general for key, n in counts.items() if key not in unmatched)
 
