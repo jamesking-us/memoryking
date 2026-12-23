@@ -684,7 +684,8 @@ class RefusalTests(unittest.TestCase):
             env=env,
             timeout=30,
         )
-        self.assertEqual(2, hook.returncode)
+        # Refused on stderr; the exit code is 0, since a host reads 2 from a hook as "block this".
+        self.assertEqual(0, hook.returncode)
         refused = "socket_required" if os.name == "nt" else "per_folder_unsupported"
         self.assertEqual(refused, json.loads(hook.stderr)["error"])
 
