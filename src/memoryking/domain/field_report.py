@@ -208,7 +208,8 @@ DELIVERY_KINDS = words(
 CHECKS = words(
     "python", "store_directory", "control_directory", "directory_layout", "socket_path", "socket",
     "schema", "lexical_index", "journal", "clock", "tokenizer", "embeddings_runtime",
-    "embedding_model", "reranker_model", "backups", "capacity", "daemon", "semantic_index",
+    "embedding_model", "reranker_model", "backups", "capacity", "daemon", "service",
+    "semantic_index",
     "claude_hooks", "claude_store", "codex_hooks", "codex_store", "grok_hooks", "grok_store",
     OTHER,
 )  # fmt: skip
