@@ -155,6 +155,13 @@ def transcript(path: Path, prompt: str, fact: str) -> None:
     path.write_text("".join(json.dumps(line) + "\n" for line in lines), encoding="utf-8")
 
 
+def reported(err: str) -> bool:
+    """Whether a hook reported that it could not reach its store (an unknown profile, a store
+    that is gone, a command line it cannot parse). A hook exits 0 for these too, so that it
+    never fails its host; the replay reads what it wrote on stderr instead."""
+    return any(line.lstrip().startswith(('{"error"', "usage: ")) for line in err.splitlines())
+
+
 def run(shell: list[str], command: Command, event: dict[str, Any]) -> tuple[int, str, str, float]:
     """One hook: a string through `shell`, or the shell-free form's argv with no shell."""
     started = time.monotonic()
@@ -223,7 +230,7 @@ def replay(settings: Path) -> tuple[bool, list[str]]:
             for label, kind, fields, expect in steps:
                 event = {**base, **fields, "hook_event_name": EVENTS[kind]}
                 code, out, err, seconds = run(shell, found[kind], event)
-                passed = code == 0 and (expect is None or expect in out)
+                passed = code == 0 and not reported(err) and (expect is None or expect in out)
                 note = f"{seconds * 1000:.0f} ms"
                 if kind == "prompt":
                     within = seconds <= PROMPT_DEADLINE + 1.0
@@ -536,7 +543,7 @@ def grok_replay(hooks_file: Path, bridge: list[str] | None) -> tuple[bool, list[
             seconds = time.monotonic() - started
             out = done.stdout.decode("utf-8", errors="replace")
             err = done.stderr.decode("utf-8", errors="replace")
-            passed = done.returncode == 0
+            passed = done.returncode == 0 and not reported(err)
             note = f"{seconds * 1000:.0f} ms"
             if kind == "session-start":
                 passed = passed and not out.strip()
@@ -782,7 +789,7 @@ def codex_replay(hooks_file: Path) -> tuple[bool, list[str]]:
         ]
         for label, kind, event, expect in steps:
             code, out, err, seconds = run(shell, found[kind], event)
-            passed = code == 0 and (expect is None or expect in out)
+            passed = code == 0 and not reported(err) and (expect is None or expect in out)
             note = f"{seconds * 1000:.0f} ms"
             if kind == "prompt":
                 within = seconds <= PROMPT_DEADLINE + 1.0

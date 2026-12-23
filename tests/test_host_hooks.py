@@ -432,6 +432,97 @@ class HostHookTests(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         self.assertIn("# Briefing: retry", run.stdout)
 
+    def test_no_hook_exits_with_the_code_a_host_reads_as_block_this(self):
+        # Exit code 2 from a prompt hook blocks the user's prompt in Claude Code, and from the
+        # hook before a compaction blocks the compaction: no hook returns it, through either
+        # command, when its profile is unknown, its store is gone or its options are not its own.
+        env = {
+            k: v
+            for k, v in os.environ.items()
+            if k not in {"PYTHONPATH", "PYTHONHOME"} and not k.startswith("MEMORYKING_")
+        }
+        with tempfile.TemporaryDirectory() as home:
+            env.update(HOME=home, USERPROFILE=home)
+            gone = ["--socket", str(Path(home) / "gone.sock"), "--credential", "/nonexistent"]
+            for module in ("memoryking", "memoryking.hook_cli"):
+                for kind in ("session-start", "prompt", "pre-compact", "session-end", "turn"):
+                    for before, after in (
+                        (["--profile", "no-such-profile"], ["--per-folder"]),
+                        ([], ["--project", "demo", *gone]),
+                        ([], ["--no-such-option"]),
+                        ([], ["--per-folder", "--project", "demo"]),
+                    ):
+                        for strict in ([], ["--strict"]):
+                            argv = [*before, "hook", kind, "--host", "claude", *after, *strict]
+                            run = subprocess.run(
+                                [sys.executable, "-m", module, *argv],
+                                input=json.dumps({"session_id": "s", "prompt": "hello"}),
+                                capture_output=True,
+                                text=True,
+                                env=env,
+                            )
+                            # A hook with nothing to do (a prompt too short to look up) says
+                            # nothing and exits 0; one that failed says why on stderr.
+                            failed = bool(run.stderr.strip())
+                            self.assertEqual(1 if strict and failed else 0, run.returncode, argv)
+                            self.assertTrue(failed or "prompt" in argv, argv)
+                            self.assertEqual("", run.stdout, argv)
+            # Any other command keeps exit code 2 for a refusal, even one about hooks.
+            run = subprocess.run(
+                [
+                    sys.executable,
+                    "-m",
+                    "memoryking",
+                    "--profile",
+                    "no-such-profile",
+                    "grep",
+                    "hook",
+                ],
+                capture_output=True,
+                text=True,
+                env=env,
+            )
+            self.assertEqual(2, run.returncode, run.stderr)
+
+    def test_the_replay_fails_a_hook_that_reports_an_error_and_exits_zero(self):
+        # A hook whose profile is gone exits 0, so that it never blocks its host; `doctor
+        # --replay-hooks` reads what it reported and still shows the hook as failed.
+        from memoryking import hook_check
+
+        with tempfile.TemporaryDirectory() as tmp:
+            settings = Path(tmp) / "settings.json"
+            hooks = {
+                event: [
+                    {
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": sys.executable,
+                                "args": [
+                                    "-m",
+                                    "memoryking.hook_cli",
+                                    "--profile",
+                                    "no-such-profile",
+                                    "hook",
+                                    kind,
+                                    "--host",
+                                    "claude",
+                                    "--per-folder",
+                                ],
+                            }
+                        ]
+                    }
+                ]
+                for kind, event in hook_check.EVENTS.items()
+            }
+            settings.write_text(json.dumps({"hooks": hooks}), encoding="utf-8")
+            with patch.dict("os.environ", {"HOME": tmp, "USERPROFILE": tmp}):
+                passed, lines = hook_check.replay(settings)
+        self.assertFalse(passed, lines)
+        failed = [line for line in lines if line.startswith("FAIL")]
+        self.assertEqual(6, len(failed), lines)
+        self.assertTrue(all("profile_unknown" in line for line in failed), lines)
+
     def test_install_merges_idempotently_and_removes_cleanly(self):
         cwd, home = self.root / "repo", self.root / "home"
         cwd.mkdir()

@@ -2001,6 +2001,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> int:
+    words = sys.argv[1:]
+    if hook_cli.command_word(words) == "hook":
+        # A hook never exits with the code a host reads as a decision; see `never_two`.
+        return hook_cli.never_two(_main, words)
+    return _main()
+
+
+def _main() -> int:
     platform_support.utf8_stdio()
     if sys.argv[1:2] == ["mcp"]:
         # The bridge has its own options; argparse would claim the ones that start with `--`.

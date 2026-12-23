@@ -20,6 +20,7 @@ import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -432,21 +433,39 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     return parser
 
 
-def main(argv: list[str] | None = None) -> int:
-    words = list(sys.argv[1:] if argv is None else argv)
-    at = words.index("hook") + 1 if "hook" in words else len(words)
-    if words[at : at + 1] != ["turn"]:
-        return _main(argv)
-    # A host reads exit code 2 from a hook run at the end of a turn as "do not stop, go on" (the
-    # reason being the hook's stderr): the after-turn hook never exits with it, not even for a
-    # command line it cannot parse. Its errors are on stderr and it exits 0, or 1 with --strict.
+def command_word(words: list[str]) -> str | None:
+    """The command of a `memoryking` command line: its first word after the options that come
+    before the command, each of which takes a value."""
+    at = 0
+    while at < len(words):
+        word = words[at]
+        if not word.startswith("-"):
+            return word
+        at += 1 if "=" in word or word in ("-h", "--help", "--version") else 2
+    return None
+
+
+def never_two(run_it: Callable[[], int], words: list[str]) -> int:
+    """Run a hook and never return exit code 2, whatever went wrong.
+
+    A host reads exit code 2 from a hook as "stop, do not do this", with the hook's stderr as
+    the reason: Claude Code's hooks reference says it blocks the user's prompt
+    (`UserPromptSubmit`), blocks a compaction (`PreCompact`) and keeps a turn going (`Stop`).
+    A memory hook never decides any of that. A store that is gone, an unknown profile or a
+    command line it cannot parse is reported on stderr, and the hook exits 0, or 1 with
+    `--strict`."""
     try:
-        status = _main(argv)
+        status = run_it()
     except SystemExit as exc:
-        status = exc.code if isinstance(exc.code, int) else 1
+        status = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
     if status == 2:
         return 1 if "--strict" in words else 0
     return status
+
+
+def main(argv: list[str] | None = None) -> int:
+    words = list(sys.argv[1:] if argv is None else argv)
+    return never_two(lambda: _main(argv), words)
 
 
 def _main(argv: list[str] | None = None) -> int:

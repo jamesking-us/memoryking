@@ -33,7 +33,7 @@ anything is stored (a best-effort safety net, see `scrub`). Hook checkpoints go 
 own stream, `<task>--mkhook`, so they never replace a checkpoint the agent wrote.
 
 A hook never fails the host: every error is reported on stderr and the exit code stays
-zero. Captures use deterministic event ids, so a hook that fires twice replays.
+zero (1 with `--strict`, and never 2, which a host reads as "block this"). Captures use deterministic event ids, so a hook that fires twice replays.
 """
 
 from __future__ import annotations
