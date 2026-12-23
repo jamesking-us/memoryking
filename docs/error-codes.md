@@ -891,6 +891,12 @@ cannot drift from what the service says. Codes are grouped by their first word.
 | `replay_missing` | No artifact with that receipt for this principal and project. |
 | `replay_purged` | A source of the artifact was purged; request a fresh briefing. |
 
+## report
+
+| Code | What to do |
+| --- | --- |
+| `report_output_exists` | The report's file name is taken by a file that is not a MemoryKing report; choose another with `--output FILE`. |
+
 ## repository
 
 | Code | What to do |

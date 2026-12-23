@@ -68,6 +68,7 @@ Version 1.0 makes the promise below; until then a release may still change any o
 ### What is experimental
 
 - **Commands:** `consolidate`, `draft-proposals`, `egress-audit`, `unreviewed`, and `embeddings` (use `semantic`). **Options:** `--egress-policy`, `--provider` and `--model` wherever they appear, and the `--consolidate-...` options of `serve`; also the egress policy file.
+- **The file `memoryking report` writes:** its fields may change until 1.0, and are then stable like other JSON; the command and its options are stable. That it holds no text, names or paths will not change.
 - **Protocols:** embedding, processing, experience (procedures, outcomes, ranking), inference, knowledge, repository, inspection and viewer, and the Python client's methods for them (`embedding`, `processing`, `experience`, `inference_status`, `knowledge`, `repository`, `inspection`, `atlas`, `user`, `user_project`). The commands `review`, `pin`, `trust`, `health`, `influence` and `user`, which use some of them, are stable, and so are the arguments of `memory_feedback`.
 - **The shared PostgreSQL service:** `memoryking-shared`, its HTTP routes, its image and Compose file. It has not been qualified in production. Its database and archives are still upgraded as described below.
 - **Integrations:** `memoryking.integrations`, because each follows a framework that changes, `memoryking.memory_tool`, `memoryking.providers`, `memoryking.harness_context` and the reference agent.
@@ -950,6 +951,128 @@ The dashboard shows the agent-reported lifecycle separately from computed progre
 ## Projects per folder
 
 `memoryking setup HOST` without `--project` files memory by folder ([design](design.md#each-folder-is-its-own-project)); with `--project NAME` everything is one project, as before. The hook and the bridge take `--per-folder` in place of `--project`, and the user-level hooks also carry `--user-level`. `memoryking --profile default folders [list|point FOLDER PROJECT|remove FOLDER] [--json]` lists the record in the control directory (`folders.json`), points a folder at a named project (granting the agent on it with the owner's authority, making the project when new) or forgets a folder's entry (the project and its memory stay). On Windows the record is on the store side (WSL2 or the container): the hooks and the bridge resolve the session's folder on Windows and pass its key (`c:\users\me\src\app`: lower case, backslashes, no long-path prefix) to the relay, `memoryking relay --folder KEY`, which finds or makes the project there and names it in its first line; `memoryking --relay wsl:DISTRO folders ...` typed on Windows runs the same command on the store side with the relay profile (default `default`). Limits: the local profile, on macOS and Linux or through a Windows store side; with the shared PostgreSQL profile setup without `--project` stops with `per_folder_unsupported`, as does a per-folder hook or bridge that reaches a relay from macOS or Linux. The record holds at most 1,000 folders. The error codes `per_folder_unsupported`, `folder_path_unsupported`, `folder_record_invalid`, `folder_project_unavailable` and `folder_unknown` are in [error codes](error-codes.md).
+
+## The field report
+
+`memoryking report` writes one JSON file about an installation that is safe to send to somebody else: what is needed to understand a problem, and no word of yours. It is written to `memoryking-report.json` in the current directory, or to `--output FILE`, for you to read; a summary goes to the terminal. Nothing is sent. Only an earlier report is replaced (`report_output_exists` for any other file).
+
+It takes the same options as `doctor` (`--profile`, or `--store`, `--control`, `--socket`, `--credential`, `--backup-dir`, `--backup-every`); without a profile or a store it uses the profile `default`, or the first there is. It starts, changes and upgrades nothing: it reads the store beside a running service or without one, and asks the service for `status` only when it answers. What it cannot read is null with a code in `not_reported`, and the rest is still written: with the service down, a store in an older format, or a damaged store or control directory. On Windows, or with `--relay`, the store is on the other side, so only the sections about this side are filled; run it there for the rest.
+
+**What it can hold.** Every value is a whole number, true or false, a version made of digits, or a word from a fixed set in the code (`memoryking/domain/field_report.py`). That is a closed list which every value is checked against, not a filter over text: a value that does not fit is left out with the code `value_refused`. A source, error or name that is not MemoryKing's own is counted as `other`. The counts themselves (how many records, projects and credentials, how large, how old) do say something about how much you use it; read the file before you send it.
+
+**Who counts what.** With an administrator's credential (the owner's profile, as for `doctor`) everything is counted. With an agent's credential only the records it may read and its own deliveries are; the sections about the whole store (`store`, `credentials`, `capacity`, `word_index`, `semantic`, `hook_runs`, `service_log`, `backups`) are `not_permitted`, and `records.held`, `purged` and `claims` are null.
+
+**The hooks' log.** Each run of a hook adds one line to `hook-log` in the profile's control directory: the time, which hook and host, how long it took, how many characters it gave the host, and the error code if it failed. Nothing of the session, its folder or its text is written. The file is cut over to `hook-log.old` at 256 KiB. A hook through a relay leaves no line.
+
+`*` stands for a word of a fixed set, `[]` for the entries of a list. A section that was not gathered is null as a whole.
+
+| Field | What it holds |
+| --- | --- |
+| `report` | Always `memoryking-field-report`. |
+| `format` | The version of this list of fields, 1. |
+| `created_ms` | When the report was made, in milliseconds since 1970 (UTC). |
+| `authority` | Whose counts these are: `administrator` (everything), `credential` (only what the credential may read) or `none` (no store could be counted). |
+| `versions.memoryking` | The installed package. A version is digits and dots with a pre-release suffix; a local suffix (`+...`) is left out. |
+| `versions.python` | Python. |
+| `versions.sqlite` | The SQLite library Python uses. |
+| `versions.onnxruntime` | Semantic search's runtime; null when it is not installed, as for the next three. |
+| `versions.numpy` | numpy. |
+| `versions.tokenizers` | tokenizers. |
+| `versions.tiktoken` | tiktoken, the exact token counter. |
+| `platform.system` | `linux`, `macos`, `windows` or `other`. |
+| `platform.machine` | `x86_64`, `arm64` or `other`. |
+| `platform.wsl` | Whether it runs inside WSL. |
+| `platform.container` | Whether it runs inside a container. |
+| `profiles` | How many profiles the profiles file has; null when it cannot be read. |
+| `distinct_stores` | How many different stores those profiles name. |
+| `hosts.*.hooks[]` | For `claude-code`, `codex` and `grok-build`: the MemoryKing hooks the host has (`session-start`, `prompt`, `turn`, `pre-compact`, `session-end`). |
+| `hosts.*.memory_tools` | Whether the host has a MemoryKing MCP entry. |
+| `hosts.*.one_store` | Whether its hooks and its memory tools use the same store; null when it has not both or they cannot be compared. |
+| `service.running` | Whether the service answers on its socket. |
+| `service.starts_on_demand` | Whether the profile lets it start by itself; null without a profile. |
+| `service.answer_ms` | How long it took to answer `status`; null when it was not asked or refused. |
+| `service.version` | The version the running service wrote down when it started; null when it wrote none, as releases before that did not. |
+| `service.version_matches` | Whether that is the installed package's version. |
+| `store.format` | The store's format (SQLite `user_version`). |
+| `store.current_format` | The format this package brings a store to. |
+| `store.position` | How many events the store has recorded. |
+| `store.database_bytes` | Size of the database file. |
+| `store.free_bytes` | Bytes in it that hold nothing any more. |
+| `store.write_ahead_bytes` | Size of its write-ahead file. |
+| `store.text_files` | Files that hold record text. |
+| `store.text_bytes` | Their size together. |
+| `store.control_bytes` | Size of the control directory. |
+| `records.total` | Records that are not purged. |
+| `records.held` | Of those, how many are held for review. |
+| `records.purged` | Records purged. |
+| `records.private` | Records that name who may read them. |
+| `records.claims` | Claims, in any state. |
+| `records.distinct_sources` | How many different sources the records name. |
+| `records.by_length.*` | Records by bytes of text: `under_200`, `under_500`, `under_1000`, `under_2000`, `under_4000`, `under_8000`, `under_16000`, `16000_or_more`, `unknown`. |
+| `records.by_age.*` | Records by when they were observed: `under_1_day`, `under_7_days`, `under_30_days`, `under_90_days`, `under_1_year`, `1_year_or_more`, `in_the_future`. |
+| `records.by_source.*` | Records by MemoryKing's own sources: `HOST-session`, `HOST-compact`, `HOST-tool`, `user-HOST`, `user-HOST-preference` for the hosts `claude`, `codex` and `grok`; `agent`, `cli`, `setup`; every other source together as `other`. |
+| `projects.total` | Projects that hold records. |
+| `projects.user_scopes` | User scopes that hold records. |
+| `projects.largest_records` | Records in the largest of either. |
+| `credentials.principals` | Principals with a grant. |
+| `credentials.grants` | Grants. |
+| `credentials.expired` | Grants that have expired. |
+| `capacity.*.used` | For each bounded resource that `status` lists: how much is used. |
+| `capacity.*.limit` | Its limit. |
+| `word_index.state` | `current`, `rebuilding` or `legacy`. |
+| `word_index.configuration` | The format in use: `lexical-v1`, `lexical-v2` or `other`. |
+| `word_index.percent_complete` | How much of it is in the current format. |
+| `word_index.records_left` | Records still to rewrite. |
+| `semantic.loaded` | Whether the service has a model loaded; null when it was not asked. |
+| `semantic.model` | Which: `bge-small-en-v1-5-onnx`, `minilm-l6-v2-onnx` or `other`. |
+| `semantic.indexes[].model` | One entry per project and model, without the project's name: the model, recognised by its fingerprint. |
+| `semantic.indexes[].enabled` | Whether the index is on. |
+| `semantic.indexes[].in_use` | Whether it is of the loaded model; null when the service was not asked. |
+| `semantic.indexes[].vectors` | Vectors in it. |
+| `semantic.indexes[].records` | Records of its project (0 when the index is off, as for the next four). |
+| `semantic.indexes[].indexed` | Of those, how many have a vector. |
+| `semantic.indexes[].withheld` | Records the indexer may not read. |
+| `semantic.indexes[].failed` | Records that failed. |
+| `semantic.indexes[].left` | Records still to index. |
+| `semantic.indexes[].percent_indexed` | The share indexed. |
+| `semantic.indexes[].stalled` | `no_jobs` or `no_progress` when it cannot get further; else null. |
+| `semantic.indexes[].error` | The code its last claim failed with, when it is stalled. |
+| `semantic.indexes[].jobs.*` | Its jobs by state: `pending`, `leased`, `complete`, `noop`, `dead`, `withheld`, `other`. |
+| `semantic.indexes[].never_attempted` | Pending jobs nobody has tried yet. |
+| `deliveries.*.total` | Deliveries still kept, by kind: `brief` (a briefing as text), `brief_packet` (one as JSON, as the prompt hook asks for), `session_start`, `grep`, `checkpoint_resume`, `adapter_resume`, `atlas`, `other`. |
+| `deliveries.*.last_7_days` | Of those, the ones of the last seven days. |
+| `deliveries.*.nothing_relevant` | How many found no relevant memory. |
+| `deliveries.*.over_budget` | How many did not fit their budget. |
+| `deliveries.*.at_least_90_percent_of_budget` | How many used at least nine tenths of it. |
+| `deliveries.*.median_tokens` | Median size in tokens. |
+| `deliveries.*.largest_tokens` | The largest. |
+| `deliveries.*.median_budget` | Median budget in tokens. |
+| `deliveries.*.median_bytes` | Median size in bytes. |
+| `hook_runs.by_hook.*.total` | Runs of each hook in the hooks' log. |
+| `hook_runs.by_hook.*.last_7_days` | Of those, the ones of the last seven days. |
+| `hook_runs.by_hook.*.failed` | How many ended in an error. |
+| `hook_runs.by_hook.*.median_ms` | Median time of a run, without the start of Python. |
+| `hook_runs.by_hook.*.p90_ms` | The time nine in ten runs stayed within. |
+| `hook_runs.by_hook.*.largest_ms` | The longest. |
+| `hook_runs.by_hook.*.median_output_chars` | Median length of what the hook gave the host. |
+| `hook_runs.by_hook.*.failures.*` | Failed runs by error code. |
+| `hook_runs.in_background` | Captures a background worker did for a hook. |
+| `hook_runs.background_failures.*` | Those that failed, by error code. |
+| `hook_runs.unreadable_lines` | Lines of the log that are not in its form. |
+| `hook_runs.captures_waiting` | Captures still waiting for a worker. |
+| `hook_runs.captures_retried` | Of those, the ones that have failed before. |
+| `service_log.bytes` | Size of `daemon.log`. |
+| `service_log.events.*` | Lines in its newest 2 MiB that tell of trouble: `internal_error`, `service_busy`, `attempt_failed`, `paused`, `enable_skipped`, `child_failed`. |
+| `service_log.errors.*` | The errors those lines name: an error code, one of Python's or SQLite's own exception names, or `other`. |
+| `backups.scheduled` | Whether the profile schedules backups. |
+| `backups.complete` | Complete backups in its directory. |
+| `backups.newest_age_hours` | Age of the newest. |
+| `doctor[].check` | One entry per finding of `doctor`: which check, by its name with `_` for spaces, or `other`. |
+| `doctor[].level` | `ok`, `warn` or `fail`. |
+| `doctor[].error` | The error code of a check that met one. |
+| `not_reported.*` | For each section that is null or could only be filled in part (or `authority`): why. |
+
+A reason in `not_reported` is one of the [error codes](error-codes.md) or: `not_permitted` (the credential may not count it), `no_store` (no profile and no store), `store_missing`, `store_unreadable` (damaged or locked), `older_format` (the store's format lacks what is counted, until the service upgrades it), `control_unreadable`, `credential_unreadable`, `file_unreadable`, `value_refused`, `unexpected`.
 
 ## Troubleshooting
 
