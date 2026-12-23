@@ -37,14 +37,15 @@ A cloud session does part A, then gives the owner the exact state (commit, tag, 
    - `docs/getting-started.md`: the version it names (two places).
    - `docs/roadmap.md`: done items and the phase table name the release instead of "unreleased".
    - `git grep -n "<old version>"` outside `benchmarks/`, `CHANGELOG.md` and the lock files, and read every hit.
-4. **Test at an immutable commit.** Run `tools/check.py` with the project Python, then the clean-checkout job on the full commit hash:
+4. **Check the upgrade from every earlier release.** `python tools/upgrade_matrix.py` builds an installation with each tagged release's own code and runs the new code on it (a step of `tools/check.py` too, so the job below also runs it; it needs every tag, so run `git fetch --tags origin` first). Each release must be `pass`, or `limit` with the repair that `docs/deployment.md` (Upgrading from an earlier release) gives. Bring that section's versions and table up to date.
+5. **Test at an immutable commit.** Run `tools/check.py` with the project Python, then the clean-checkout job on the full commit hash:
    ```sh
    python tools/local_ci.py --revision <full sha> --output <new empty directory> --postgres-bin <PostgreSQL 16 bin directory>
    ```
    It must end with `"passed": true` in `job.json`. It builds the wheel and runs the release build on a clean clone. PostgreSQL will not run as root; run the job as an unprivileged user if the session is root.
-5. **Merge to `main`** with the tested commit as the head (a squash merge with the expected head hash, if direct pushes to `main` are refused).
-6. **Tag the commit on `main`** and push the tag: `git tag -a vX.Y.Z -m "MemoryKing X.Y.Z" <commit on main>`, `git push origin vX.Y.Z`. A cloud session's push of a tag is refused (HTTP 403); say so and leave the tag to the owner's machine.
-7. **Build at the commit on `main`.** Running the clean-checkout job once more on that exact commit gives both a pass at the released commit and the release files (`distributions/` in its output, with `SHA256SUMS` and `RELEASE.json`). The archive times come from the commit, so the squash commit on `main` has different hashes from the working-branch commit with the same tree. The build is reproducible: another machine at the same commit must give the same hashes. Post the two hashes for the publishing session.
+6. **Merge to `main`** with the tested commit as the head (a squash merge with the expected head hash, if direct pushes to `main` are refused).
+7. **Tag the commit on `main`** and push the tag: `git tag -a vX.Y.Z -m "MemoryKing X.Y.Z" <commit on main>`, `git push origin vX.Y.Z`. A cloud session's push of a tag is refused (HTTP 403); say so and leave the tag to the owner's machine. The tag is what adds this release to the upgrade check: once it exists, run `python tools/upgrade_matrix.py --release vX.Y.Z` and see it pass. Without the tag the check fails on the next version (`no tag here for vX.Y.Z`).
+8. **Build at the commit on `main`.** Running the clean-checkout job once more on that exact commit gives both a pass at the released commit and the release files (`distributions/` in its output, with `SHA256SUMS` and `RELEASE.json`). The archive times come from the commit, so the squash commit on `main` has different hashes from the working-branch commit with the same tree. The build is reproducible: another machine at the same commit must give the same hashes. Post the two hashes for the publishing session.
 
 ## Part B: publish (owner's machine)
 

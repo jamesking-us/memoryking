@@ -309,7 +309,13 @@ class FileBlobStore:
     def sync(self) -> None:
         with self._guard:
             touched, self._touched = self._touched, set()
-        sync_directories(touched)
+        for path in sorted(touched):
+            try:
+                sync_dir(path)
+            except FileNotFoundError:
+                # A shard emptied after it was remembered: `delete` removed it and remembered
+                # its parent, whose sync makes the removal durable.
+                pass
 
     def maintain(self, budget_s: float = 0.2, tenant: str | None = None) -> bool:
         return migrate(self.root, budget_s=budget_s, tenant=tenant)

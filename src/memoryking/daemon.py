@@ -32,6 +32,7 @@ LOCK = "daemon.lock"
 LOG_LIMIT = 1_048_576
 START_SECONDS = 20.0
 STOP_SECONDS = 15.0
+STOP_AGAIN_SECONDS = 4.0
 
 
 def alive(socket_path: Path) -> bool:
@@ -43,6 +44,19 @@ def alive(socket_path: Path) -> bool:
         except OSError:
             return False
     return True
+
+
+def answers(socket_path: Path) -> bool:
+    """True when the service replies, if only to refuse the line sent: it is still serving. One
+    that is shutting down may accept a connection (the kernel queues it) but replies to none."""
+    with unix_stream_socket() as probe:
+        probe.settimeout(1)
+        try:
+            probe.connect(str(socket_path))
+            probe.sendall(b"\n")
+            return bool(probe.recv(1))
+        except OSError:
+            return False
 
 
 def read_pid(store: Path) -> int | None:
@@ -167,7 +181,11 @@ def start(name: str, profile: dict[str, Any], config: Path | None = None) -> dic
 
 
 def stop(profile: dict[str, Any]) -> dict[str, Any]:
-    """Ask the daemon to shut down cleanly (SIGTERM) and wait for its socket to go."""
+    """Ask the daemon to shut down cleanly (SIGTERM) and wait for its process to end.
+
+    A service of 0.2.0 or earlier loses the signal when it arrives just as a connection does,
+    and goes on serving. One that still answers after a while is therefore asked again; one that
+    is busy shutting down answers nothing and is left to finish."""
     require_local_store()
     store, path = Path(profile["store"]), Path(profile["socket"])
     if not alive(path):
@@ -177,9 +195,14 @@ def stop(profile: dict[str, Any]) -> dict[str, Any]:
         raise LocalError("daemon_stop_failed")
     os.kill(pid, signal.SIGTERM)
     deadline = time.monotonic() + STOP_SECONDS
+    again = time.monotonic() + STOP_AGAIN_SECONDS
     while time.monotonic() < deadline:
         reap(pid)  # a daemon this process started is its child: reap it, or it lingers as a zombie
         if not process_alive(pid):
             return {"running": False, "stopped": True}
+        if time.monotonic() > again:
+            again = time.monotonic() + STOP_AGAIN_SECONDS
+            if answers(path) and _ours(pid):
+                os.kill(pid, signal.SIGTERM)
         time.sleep(0.05)
     raise LocalError("daemon_stop_failed")

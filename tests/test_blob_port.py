@@ -62,6 +62,18 @@ class BlobStoreContract:
         self.blobs.sync()
         self.assertEqual([], self.blobs.digests("t1"))
 
+    def test_deleting_two_blobs_with_one_hash_prefix_can_be_synced(self):
+        kept: dict[str, bytes] = {}
+        for number in range(1000):
+            content = b"blob %d" % number
+            other = kept.setdefault(hashlib.sha256(content).hexdigest()[:2], content)
+            if other != content:
+                break
+        digests = [self.blobs.put("t1", other), self.blobs.put("t1", content)]
+        self.assertEqual([1, 1], [self.blobs.delete("t1", digest) for digest in digests])
+        self.blobs.sync()
+        self.assertEqual([], self.blobs.digests("t1"))
+
     def test_put_stream_verifies_the_name(self):
         digest = hashlib.sha256(b"restored").hexdigest()
         self.blobs.put_stream("t1", digest, io.BytesIO(b"restored"))
