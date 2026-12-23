@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 from memoryking import hook_log, hook_spool, profiles
-from memoryking.adapters import platform_support
+from memoryking.adapters import local_client, platform_support
 from memoryking.domain.local import LocalError
 from memoryking.relay_client import connect
 
@@ -34,6 +34,19 @@ BINDING_HELP = (
     "MEMORYKING_BINDINGS and the named profile's bindings"
 )
 KINDS = ("session-start", "pre-compact", "session-end", "prompt", "turn")
+
+
+# How long a hook waits when the running service is older than this package and is restarted
+# (`daemon.ensure`), within the time its host gives it. The prompt hook asks for the restart
+# and goes on: the old service may still answer, and its own deadline ends a lookup that finds
+# neither. A session end has too little time for a restart and is not repeated, so it uses the
+# service there is and leaves the restart to the next caller.
+RESTART_WAIT: dict[str, float | None] = {
+    "session-start": 15.0,
+    "pre-compact": 5.0,
+    "prompt": 0.0,
+    "session-end": None,
+}
 
 
 TURN_OFF = "MEMORYKING_TURN_HOOK"  # set to 0, off, false or no to save nothing after each turn
@@ -207,7 +220,14 @@ def autostart(args: Any) -> None:
     if profile.get("autostart") and Path(args.socket) == Path(profile["socket"]):
         from memoryking import daemon
 
-        daemon.ensure(args.profile, args.config)
+        seconds: float | None = daemon.RESTART_SECONDS
+        if args.command == "hook" and not args.spool:
+            seconds = RESTART_WAIT.get(args.kind, 0)
+        notice = daemon.restart_notice(
+            daemon.ensure(args.profile, args.config, seconds=seconds), args.profile
+        )
+        if notice:
+            print(notice, file=sys.stderr)
 
 
 def foreign_host(args: argparse.Namespace, raw: str, environ: dict[str, str] | None = None) -> bool:
@@ -495,6 +515,10 @@ def _main(argv: list[str] | None = None) -> int:
         else:
             if hook_spool.eligible(args) and hook_spool.hand_off(args, words):
                 return 0  # a worker does the capture; see `hook_spool`
+            if args.kind == "turn" and not args.spool:
+                # Nor for a restart: a request then finds no service, and the text is stored by
+                # the next save hook.
+                local_client.restart_wait = 5.0 if args.background else 0.0
             if args.kind != "turn" or args.spool:
                 # A turn's capture done here has a second at most: it does not wait for a
                 # daemon to start, and leaves what it could not store to the next save hook.

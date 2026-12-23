@@ -10,7 +10,7 @@ import unittest
 from unittest import mock
 
 from memoryking import __version__, relay, relay_client
-from memoryking.adapters import local_ipc
+from memoryking.adapters import local_client, local_ipc
 from memoryking.domain.local import LocalError
 from memoryking.relay_client import RelayCredential, RelayEndpoint, credential_token, relay_argv
 
@@ -42,7 +42,9 @@ class RelayClientTests(unittest.TestCase):
         self.assertEqual(relay_client.RESPONSE_LIMIT, relay.RESPONSE_LIMIT)
         self.assertEqual(relay_client.REPLY_DETAIL, local_ipc.REPLY_DETAIL)
         self.assertEqual(relay_client.PROTOCOL, relay.PROTOCOL)
-        reads = re.findall(r"response\.readline\((\d+)\)", inspect.getsource(local_ipc.request))
+        reads = re.findall(
+            r"response\.readline\((\d+)\)", inspect.getsource(local_client._exchange)
+        )
         self.assertEqual(reads, [str(relay_client.RESPONSE_LIMIT)])
 
     def test_one_relay_carries_many_requests_and_the_token_stays_in_memory(self) -> None:

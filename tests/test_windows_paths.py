@@ -799,6 +799,26 @@ class PerFolderSetupTests(WindowsCase):
         self.assertTrue(any(p.suffix == ".json" for p in cursors.iterdir()))
         self.assertEqual(NEEDED, self.store.agent_grants()["beta"])
 
+    def test_a_service_older_than_the_upgraded_store_side_is_restarted_there(self):
+        # The store side's package is upgraded (by hand, or by setup when the old service could
+        # not be stopped) and its service still runs the old code: the relay a hook starts,
+        # which is the new package, restarts it.
+        from memoryking import daemon
+
+        store = self.store.home / ".memoryking" / "default" / "store"
+        self.windows.hook("session-start", self.app)
+        record = json.loads((store / daemon.RECORD).read_text())
+        (store / daemon.RECORD).write_text(json.dumps({**record, "version": "0.1.0"}))
+        code, _, err = self.windows.hook("session-start", self.app)
+        self.assertEqual((0, ""), (code, err))
+        daemon.await_restart(store, 60)
+        found = daemon.service(store)
+        self.assertEqual(
+            ("current", __version__, True), (found["state"], found["version"], found["on_demand"])
+        )
+        self.assertNotEqual(record["pid"], found["pid"])
+        self.assertIn("service", self.store.mk("--profile", "default", "doctor").stdout)
+
     def test_the_bridge_through_the_relay_files_by_folder(self):
         gamma = make_repo(self.windows.root / "src" / "Gamma")
         (saved,) = self.windows.bridge(

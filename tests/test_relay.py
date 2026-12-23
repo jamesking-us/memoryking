@@ -16,7 +16,7 @@ import unittest
 from pathlib import Path
 
 from memoryking import __version__, relay
-from memoryking.adapters import local_ipc
+from memoryking.adapters import local_client, local_ipc
 from memoryking.adapters.platform_support import LOCAL_STORE_SUPPORTED
 from memoryking.contracts.canonical import canonical_bytes
 
@@ -34,7 +34,9 @@ def raw_request(path: Path, line: bytes) -> bytes:
 class LimitTests(unittest.TestCase):
     def test_the_relay_uses_the_daemons_and_the_clients_limits(self) -> None:
         self.assertEqual(relay.REQUEST_LIMIT, local_ipc.WIRE_LIMIT)
-        reads = re.findall(r"response\.readline\((\d+)\)", inspect.getsource(local_ipc.request))
+        reads = re.findall(
+            r"response\.readline\((\d+)\)", inspect.getsource(local_client._exchange)
+        )
         self.assertEqual(reads, [str(relay.RESPONSE_LIMIT)])
 
 
