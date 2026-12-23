@@ -161,6 +161,31 @@ class BlobCases(ScaleCase):
             LocalStore.restore(self.root, self.control, backup, clock=self.clock)
         self.store = LocalStore(self.root, self.control, clock=self.clock)
 
+    def test_restore_over_newer_records_whose_blobs_share_a_shard(self):
+        # The sweep after a restore deletes the blobs the backup does not know. When two of them
+        # shared a shard directory, the second deletion removed it, and syncing it then failed the
+        # restore (`local_io_or_configuration_error`), leaving the store fenced until a second try.
+        texts, seen = [], {}
+        for number in range(200):
+            text = f"newer {number}"
+            shard = digest(text)[:2]
+            if shard in seen:
+                texts = [seen[shard], text]
+                break
+            seen[shard] = text
+        self.assertEqual(digest(texts[0])[:2], digest(texts[1])[:2])
+        self.capture(0, "in the backup")
+        backup = self.base / "before"
+        self.store.backup(backup)
+        for number, text in enumerate(texts, 1):
+            self.capture(number, text)
+        self.store.close()
+        self.store = None
+        LocalStore.restore(self.root, self.control, backup, clock=self.clock)
+        self.store = LocalStore(self.root, self.control, clock=self.clock)
+        self.assertEqual({"in the backup"}, self.texts())
+        self.assertEqual([digest("in the backup")], list(self.blob_files()))
+
     def test_restore_accepts_a_backup_that_recorded_flat_blob_paths(self):
         for number in range(2):
             self.capture(number, f"body {number}")
