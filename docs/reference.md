@@ -74,7 +74,7 @@ Version 1.0 makes the promise below; until then a release may still change any o
 - **TypeScript:** `@memoryking/client`, until it is published; `@memoryking/contracts` stays internal.
 - **The dashboard's agent endpoint** (`POST /api/v1/retrieval`) as a way in; the commands it carries are `retrieval-v1`. Metric names. The file layout of a Markdown vault.
 
-Internal: the dashboard's pages and its other routes, `memoryking relay` and what the two sides of a relay say to each other, the socket's own framing, the worker and migration programs, every Python module not named above, and the files inside a store, a control directory and a backup. Read and change those only through the commands. A client, a relay and the service they talk to must be the same version; after an upgrade stop the service once, and on Windows run setup again, which upgrades both sides.
+Internal: the dashboard's pages and its other routes, `memoryking relay` and what the two sides of a relay say to each other, the socket's own framing, the worker and migration programs, every Python module not named above, and the files inside a store, a control directory and a backup. Read and change those only through the commands. A client, a relay and the service they talk to must be the same version; after an upgrade a service that was started on demand restarts by itself ([deployment guide](deployment.md#upgrades-retention-and-removal)), one started another way is restarted by hand, and on Windows run setup again, which upgrades both sides.
 
 ### Older stores and backups
 
@@ -564,6 +564,20 @@ Each imported row becomes restricted historical evidence; legacy approval and ro
 ### Influence report
 
 `memoryking influence OBSERVATION --project P` (or `--json`), the Memory view **Where did this go**, and the `inspection` socket operation's `influence` action list every record built on one observation and who received them: the claims that cite it; the checkpoints, handoffs, summaries and experience records that recorded a dependency on it or on anything derived from it (the same fixed point a purge follows, read without changing anything); the retained briefings, fetches, reruns and graph pages that included it, each with its principal and time; and the sorted set of principals those reached. Lists are bounded to 256 entries each and truncation is named. It requires the admin capability, because it reveals who read what. It covers recorded dependencies in this project and retained deliveries only: a delivery whose retention expired, a prior export, a provider dispatch or a backup leaves no record here, and the report says so in its coverage field. This is the causal-attribution view the memory-poisoning literature asks for, built from the receipts MemoryKing already keeps.
+
+### The running service in `status` and `doctor`
+
+`memoryking status` on the store's own machine has a `Service` line, and `status --json` an object `service` (not through a relay, where Windows' `doctor` shows the store side's checks). `doctor` has the same as a finding, a warning when the service is older or newer.
+
+| Field | Meaning |
+|---|---|
+| `state` | `current`, `older` or `newer` than the installed package; `unknown` when it cannot be told |
+| `version` | The running service's version; null for a release before 0.10, which did not record it (`state` is then `older`) |
+| `installed` | The version of the package that ran the command |
+| `on_demand` | true when MemoryKing started the service, false when someone else did, null when that cannot be told |
+| `pid` | The service's process |
+| `restart_failed` | The error code of a restart that failed in the last ten minutes, or null |
+| `advice` | What to do, or null when nothing is needed |
 
 ### Memory health
 

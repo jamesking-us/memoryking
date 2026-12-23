@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from memoryking import __version__, daemon, hook_cli, profiles, session_bindings
-from memoryking.adapters import platform_support
+from memoryking.adapters import local_client, platform_support
 from memoryking.adapters.dashboard import Dashboard
 from memoryking.adapters.local_embeddings import MODEL
 from memoryking.adapters.local_files import atomic, private_dir
@@ -254,6 +254,8 @@ def render_status(result: dict[str, Any], version: str) -> str:
             )
             flag = "  warning" if value.get("warning") else ""
             lines.append(f"  {name:<20}{shown:>22}  {bar(used, limit)}{flag}")
+    if result.get("service"):
+        lines.append(f"Service    {daemon.service_line(result['service'])}")
     if result.get("daemon"):
         info = result["daemon"]
         lines.append(
@@ -784,6 +786,7 @@ def doctor(
     backup_every: str | None = None,
     *,
     reranker_model: Path | None = None,
+    profile: str | None = None,
 ) -> list[tuple[str, str, str]]:
     """Health checks an operator can run while the daemon is up. Each is (level, name, detail)."""
     import sqlite3
@@ -821,6 +824,11 @@ def doctor(
         record("ok", "socket", f"{sock} present")
     else:
         record("warn", "socket", f"{sock} absent; is `memoryking serve` running?")
+    if platform_support.LOCAL_STORE_SUPPORTED and len(os.fsencode(sock)) <= 100:
+        running = daemon.describe(store, sock, profile)
+        if running["state"] != "stopped":
+            settled = running["state"] in ("current", "unknown")
+            record("ok" if settled else "warn", "service", daemon.service_line(running))
     database = store / "store.sqlite"
     if database.exists():
         try:
@@ -1207,6 +1215,8 @@ def build_parser() -> argparse.ArgumentParser:
                 help="Name this deployment for the instance lease; set it on every process of a multi-host deployment (default: derived from the control directory)",
             )
         if name == "serve":
+            # Set by the on-demand start alone (`daemon.start_command`), never by a person.
+            cmd.add_argument(daemon.ON_DEMAND, action="store_true", help=argparse.SUPPRESS)
             cmd.add_argument(
                 "--dashboard-port",
                 type=int,
@@ -2336,6 +2346,7 @@ def _main() -> int:
                 args.backup_dir,
                 args.backup_every,
                 reranker_model=args.reranker_model,
+                profile=args.profile,
             )
             from memoryking.hook_check import host_findings
 
@@ -2647,6 +2658,8 @@ def _main() -> int:
             )
             if args.profile:
                 result["daemon"] = daemon.state(profiles.resolve(args.profile, args.config))
+            if isinstance(args.socket, Path):  # not through a relay: the store is here
+                result["service"] = daemon.describe(args.socket.parent, args.socket, args.profile)
             if args.json:
                 sys.stdout.buffer.write(canonical_bytes(result) + b"\n")
             else:
@@ -2706,8 +2719,15 @@ def _main() -> int:
                         0 if args.summary_idle in {"0", "off"} else duration_ms(args.summary_idle)
                     )
 
+                    # The server once it exists: from then on a stop ends the accept loop between
+                    # two connections, and the requests in hand are answered.
+                    serving: list[Server] = []
+
                     def stop(signum: int, frame: object) -> None:
-                        raise KeyboardInterrupt
+                        if serving and not serving[0].finishing:
+                            serving[0].finish()
+                        else:
+                            raise KeyboardInterrupt
 
                     signal.signal(signal.SIGTERM, stop)
                     dashboard = None
@@ -2755,10 +2775,14 @@ def _main() -> int:
                         dashboard = Dashboard(store, args.dashboard_port)
                         store.dashboard = dashboard
                         dashboard.start()
-                    pid_file = store.root / daemon.PID
+                    # A request of the service to itself never waits for a restart: during one,
+                    # this is the service that is going.
+                    local_client.restart_wait = 0
                     try:
+                        # Before the socket answers, so that whoever connects can tell the version.
+                        daemon.write_record(store.root, args.on_demand, args.profile, args.config)
                         with Server(store, workers=args.workers, waiters=args.waiters) as server:
-                            atomic(pid_file, (str(os.getpid()) + "\n").encode())
+                            serving.append(server)
                             print(
                                 json.dumps({"ready": True, "socket": str(server.path)}), flush=True
                             )
@@ -2778,7 +2802,7 @@ def _main() -> int:
                     except KeyboardInterrupt:
                         pass
                     finally:
-                        pid_file.unlink(missing_ok=True)
+                        daemon.clear_record(store.root)
                         if consolidation_loop is not None:
                             consolidation_loop.stop()
                         if embeddings is not None:

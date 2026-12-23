@@ -303,10 +303,16 @@ def main(argv: list[str] | None = None) -> int:
         bindings = session_bindings.resolve(args.binding, profile=args.store_profile)
         restart = None
         if not args.relay and name and profiles.resolve(name).get("autostart"):
-            daemon.ensure(name)  # the profile lets the bridge start the daemon
+            # The profile lets the bridge start the daemon, and restart an older one. The wait
+            # ends before a host gives up on a tool server that does not answer.
+            notice = daemon.restart_notice(daemon.ensure(name, seconds=15.0), name)
+            if notice:
+                print(notice, file=sys.stderr, flush=True)
 
             def restart() -> bool:
-                return bool(daemon.ensure(name)["started"])
+                # Whoever started it: the request never reached a service, so it is sent again.
+                daemon.ensure(name, seconds=15.0)
+                return True
 
         client: Any
         if args.per_folder:

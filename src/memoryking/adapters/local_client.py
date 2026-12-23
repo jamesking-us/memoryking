@@ -7,10 +7,16 @@ for on every call. `local_ipc` re-exports these names unchanged.
 
 from __future__ import annotations
 
+import json
+import time
 from pathlib import Path
 from typing import Any
 
-from memoryking.adapters.platform_support import owned_by_current_user, unix_stream_socket
+from memoryking.adapters.platform_support import (
+    owned_by_current_user,
+    process_alive,
+    unix_stream_socket,
+)
 from memoryking.contracts.canonical import canonical_bytes, load_strict
 from memoryking.domain.local import LocalError
 from memoryking.relay_client import RelayEndpoint
@@ -30,6 +36,35 @@ def own_socket(path: Path) -> bool:
     return owned_by_current_user(owner) or owned_by_current_user(0)
 
 
+# Beside the socket while an older service is being restarted on a newer version (`daemon`).
+RESTART = "daemon.restart"
+RESTART_LIMIT = 180.0  # seconds after which a restart that never ended is ignored
+# How long a request that found no service waits for a restart under way. The service itself
+# and hooks with little time set it lower.
+restart_wait = 20.0
+
+
+def read_marker(store: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads((store / RESTART).read_bytes())
+    except (OSError, ValueError):
+        return None
+    if not isinstance(value, dict) or not isinstance(value.get("at"), (int, float)):
+        return None
+    return value
+
+
+def restarting(store: Path) -> bool:
+    """Whether a restart of the store's service is under way."""
+    marker = read_marker(store)
+    if marker is None or marker.get("state") != "running":
+        return False
+    age = abs(time.time() - marker["at"])
+    pid = marker.get("pid")
+    # The process that asked may be gone before the one that restarts has written its own pid.
+    return age < 10 or (age < RESTART_LIMIT and isinstance(pid, int) and process_alive(pid))
+
+
 def request(
     socket_path: Socket, credential: str, operation: str, args: dict[str, Any]
 ) -> dict[str, Any]:
@@ -40,6 +75,22 @@ def request(
     )
     if len(payload) + 1 > WIRE_LIMIT:
         raise LocalError("invalid_request")
+    deadline = time.monotonic() + restart_wait
+    while True:
+        try:
+            return _exchange(socket_path, payload)
+        except LocalError as exc:
+            # It never left this process: once the restart is over, send it.
+            if (
+                exc.code != "transport_unavailable"
+                or time.monotonic() >= deadline
+                or not restarting(socket_path.parent)
+            ):
+                raise
+        time.sleep(0.05)
+
+
+def _exchange(socket_path: Path, payload: bytes) -> dict[str, Any]:
     with unix_stream_socket() as stream:
         stream.settimeout(10)
         try:

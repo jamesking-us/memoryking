@@ -15,7 +15,7 @@ memoryking --version
 
 This puts the `memoryking` command in uv's tool directory (`uv tool dir --bin`, usually `~/.local/bin`); if the command is not found, `uv tool update-shell` adds that directory to your shell's `PATH` (open a new terminal afterwards). The commands in this guide are written for the manual route below: with uv, leave out `.venv/bin/` (`memoryking setup claude-code`) and write `memoryking` for `.venv/bin/python -m memoryking`.
 
-The hooks and the memory tools that setup writes call `memoryking` by name, or, when you ran it by its full path because the command is not on your `PATH`, the full path of the tool's own Python inside uv's tool directory. Neither points into uv's cache, so `uv cache clean` does not affect them, and `uv tool upgrade memoryking` keeps them working: run `memoryking --profile default stop` afterwards so that the next use starts the service on the new version. `pipx install memoryking` works the same way.
+The hooks and the memory tools that setup writes call `memoryking` by name, or, when you ran it by its full path because the command is not on your `PATH`, the full path of the tool's own Python inside uv's tool directory. Neither points into uv's cache, so `uv cache clean` does not affect them, and `uv tool upgrade memoryking` keeps them working. The service that is still running the old code restarts by itself at the next use, when MemoryKing started it (see [after an upgrade](#after-an-upgrade)). `pipx install memoryking` works the same way.
 
 What was tried: uv 0.11.32 on Linux (x86_64), from an empty home directory. It installed the released 0.4.0 package both with a Python 3.12 present and with none (uv fetched its own), `memoryking setup` ran with a stand-in `claude` command, and the hooks, the memory tools and the service started on demand all answered after `uv tool upgrade` (to a newer build made locally) and after `uv cache clean`. pipx 1.19.2 was tried the same way for install and upgrade. macOS and Windows were not tried; on Windows follow [the Windows path](#on-windows) below.
 
@@ -75,6 +75,18 @@ On Windows the same happens with the entry on the Windows side and the store in 
 
 The service rebuilds a word index left in an older version's format by itself, in batches, when it starts (`memoryking reindex` is no longer needed after an upgrade, and still starts it at once). Until it finishes, `grep` answers by reading the records the rebuild has not reached and says so in its reply; `status` and `doctor` show the progress. `memoryking doctor` lists the hooks each host has, and warns when a host has the memory tools but no hooks; `memoryking doctor --host codex` checks that Codex's hooks and memory tools use the same store, and `--replay-hooks` replays two Codex sessions through the installed hooks.
 
+### After an upgrade
+
+Upgrade the package the way you installed it (`uv tool upgrade memoryking`, `pip install -U memoryking`), after a backup if you may want to go back: a newer release can move the store to a newer format. The service that is running still has the old code. The next session, memory tool session or command that uses the profile sees that and restarts it on the new version, once, after the requests it has in hand; nothing has to be stopped by hand. A session that is open during the upgrade keeps its memory tools on the old package until you start a new one.
+
+These you restart yourself, and `memoryking --profile default status` and `memoryking --profile default doctor` name the running version, the installed one and the step:
+
+- a service you started with `memoryking serve`, or that a supervisor or a container runs: restart it the way you started it (a container from the new image);
+- on macOS, a service that a release before 0.10 started: run `memoryking --profile default stop` once. Later upgrades need nothing;
+- a service that could not be restarted: the hooks and commands say so, keep using it and try again after ten minutes. `memoryking --profile default stop` settles it at once.
+
+A service newer than the package is never replaced by the older one.
+
 ### Grok Build
 
 `memoryking setup grok-build` does the same for Grok Build 2.0, the `grok` command: the store, the agent credential, the memory tools in `~/.grok/config.toml`, the save hooks in `~/.grok/hooks/memoryking.json`, each folder its own project, backups, `--dry-run` and `--remove`. It has been tried in real Grok Build sessions with `grok` 1.0.106 (the version Grok Build 2.0 reports) on Linux.
@@ -101,7 +113,7 @@ Restart the host, ask it to "remember that the deploy script needs the VPN", and
 .venv/bin/memoryking --profile default status
 ```
 
-`status` includes whether the service is running, whether it starts on demand and where its log is (`daemon.log` in the store directory). To rotate the credential later, use `credential issue --rotate` (see the reference below).
+`status` includes whether the service is running, its version beside the installed one, whether it starts on demand and where its log is (`daemon.log` in the store directory). To rotate the credential later, use `credential issue --rotate` (see the reference below).
 
 ### On Windows
 

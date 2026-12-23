@@ -182,6 +182,8 @@ class Handler(socketserver.StreamRequestHandler):
         self.request.settimeout(5)
         try:
             raw = self.rfile.readline(WIRE_LIMIT + 1)
+            if not raw:
+                return  # a client that only looked whether the service answers (`daemon.alive`)
             if len(raw) > WIRE_LIMIT or not raw.endswith(b"\n"):
                 raise LocalError("invalid_request")
             value = load_strict(raw)
@@ -220,6 +222,7 @@ class Server(socketserver.ThreadingMixIn, UnixStreamServer):
     max_concurrent = 8
     max_waiting = 16
     wait_seconds = 5
+    finish_seconds = 10.0
 
     def __init__(self, store: StoreCore, *, workers: int | None = None, waiters: int | None = None):
         """`workers` requests run at once and up to `waiters` more wait for a worker (defaults 8
@@ -246,6 +249,8 @@ class Server(socketserver.ThreadingMixIn, UnixStreamServer):
             if not stat.S_ISSOCK(info.st_mode) or not owned_by_current_user(info.st_uid):
                 raise LocalError("unsafe_socket")
             self.path.unlink()
+        self.finishing = False
+        self.finished = threading.Event()  # set once the last request was answered
         self.operations: LocalOperations = StoreOperations(store)
         self.store = store
         store.concurrency_gauge = self.saturation
@@ -324,10 +329,43 @@ class Server(socketserver.ThreadingMixIn, UnixStreamServer):
             "local_waiters": (self.max_waiting, waiting),
         }
 
+    def finish(self) -> None:
+        """Stop serving at the accept loop's next turn (what SIGTERM asks for). Interrupting it
+        where it stands could drop a connection between its accept and its worker."""
+        self.finishing = True
+
     def service_actions(self) -> None:
-        """Called by the accept loop between polls. It does nothing: draining, housekeeping and
-        scheduled backups run on the maintenance thread, because a backup or a long expiry on
-        the accept thread would stop the daemon accepting connections for as long as it ran."""
+        """Called by the accept loop between polls; ends it once `finish` was called. Draining,
+        housekeeping and scheduled backups run on the maintenance thread, because a backup or a
+        long expiry on the accept thread would stop the daemon accepting connections for as long
+        as it ran."""
+        if self.finishing:
+            raise KeyboardInterrupt
+
+    def finish_requests(self) -> None:
+        """Answer every client that reached this service, for up to `finish_seconds`, before it
+        goes: worker threads end with the process, and a connection still in the kernel's queue
+        would be closed with its request unread. New clients find no socket, which tells them
+        that their request never left."""
+        self.path.unlink(missing_ok=True)
+        deadline = time.monotonic() + self.finish_seconds
+        self.socket.setblocking(False)
+        idle = 0
+        while idle < 2 and time.monotonic() < deadline:
+            try:
+                request, client_address = self.get_request()
+            except OSError:
+                # Nothing is queued. Twice, for a client that was connecting at the unlink.
+                busy = any(used for _, used in self.saturation().values())
+                idle = 0 if busy else idle + 1
+                time.sleep(0.01)
+                continue
+            idle = 0
+            try:
+                self.process_request(request, client_address)
+            except Exception as exc:
+                failure("local_ipc", exc)
+                self.shutdown_request(request)
 
     def maintain(self) -> None:
         """One maintenance pass: complete trivial audit jobs so the queue never fills, then
@@ -359,7 +397,17 @@ class Server(socketserver.ThreadingMixIn, UnixStreamServer):
             super().serve_forever(poll_interval)
         finally:
             stop.set()
+            try:
+                self.finish_requests()
+            finally:
+                self.finished.set()
             thread.join(60)
+
+    def shutdown(self) -> None:
+        """End `serve_forever`, run on another thread, and wait until it has let go of the
+        socket: its path may be another server's right after this."""
+        super().shutdown()
+        self.finished.wait()
 
     def server_close(self) -> None:
         super().server_close()
