@@ -14,7 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
-from memoryking import __version__, daemon, hook_cli, profiles, session_bindings
+from memoryking import __version__, daemon, hook_cli, hook_log, profiles, session_bindings
 from memoryking.adapters import platform_support
 from memoryking.adapters.dashboard import Dashboard
 from memoryking.adapters.local_embeddings import MODEL
@@ -784,8 +784,10 @@ def doctor(
     backup_every: str | None = None,
     *,
     reranker_model: Path | None = None,
+    codes: dict[str, str] | None = None,
 ) -> list[tuple[str, str, str]]:
-    """Health checks an operator can run while the daemon is up. Each is (level, name, detail)."""
+    """Health checks an operator can run while the daemon is up. Each is (level, name, detail).
+    `codes` receives, by check name, the error code of each one that met an error."""
     import sqlite3
 
     from memoryking.adapters.local_files import Control, private_dir
@@ -793,8 +795,10 @@ def doctor(
 
     findings: list[tuple[str, str, str]] = []
 
-    def record(level: str, name: str, detail: str) -> None:
+    def record(level: str, name: str, detail: str, code: str | None = None) -> None:
         findings.append((level, name, detail))
+        if codes is not None and code is not None:
+            codes[name] = code
 
     if sys.version_info[:2] in {(3, 12), (3, 13)}:
         record("ok", "python", sys.version.split()[0])
@@ -806,14 +810,24 @@ def doctor(
             record("ok", label + " directory", f"{path} is owner-private")
         except (LocalError, OSError) as exc:
             code = exc.code if isinstance(exc, LocalError) else type(exc).__name__
-            record("fail", label + " directory", f"{path}: {code}; chmod 700 and check ownership")
+            record(
+                "fail",
+                label + " directory",
+                f"{path}: {code}; chmod 700 and check ownership",
+                code,
+            )
     try:
         from memoryking.adapters.local_store import paths
 
         paths(store, control)
         record("ok", "directory layout", "store and control are independent")
     except LocalError as exc:
-        record("fail", "directory layout", f"{exc.code}; neither directory may contain the other")
+        record(
+            "fail",
+            "directory layout",
+            f"{exc.code}; neither directory may contain the other",
+            exc.code,
+        )
     sock = socket or store / "service.sock"
     if len(os.fsencode(sock)) > 100:
         record("fail", "socket path", f"{len(os.fsencode(sock))} bytes; must fit in 100")
@@ -882,11 +896,12 @@ def doctor(
                 "clock, so every request fails with clock_untrusted until the clock reaches it "
                 "(a clock that jumped forward and was corrected leaves this); see the deployment "
                 "guide, Clock recovery",
+                "clock_untrusted",
             )
         else:
             record("ok", "clock", "system clock is at or after the latest recorded time")
     except LocalError as exc:
-        record("fail", "journal", f"{exc.code}; stay offline and use the recovery guide")
+        record("fail", "journal", f"{exc.code}; stay offline and use the recovery guide", exc.code)
     except OSError as exc:
         record("fail", "journal", f"{type(exc).__name__} reading {control}")
     try:
@@ -922,6 +937,7 @@ def doctor(
                 "fail",
                 "embedding model",
                 f"{embedding_model}: {code}; run `python -m memoryking.model_install --destination DIR`",
+                code,
             )
     else:
         from memoryking import semantic
@@ -951,6 +967,7 @@ def doctor(
                 "fail",
                 "reranker model",
                 f"{reranker_model}: {code}; run `python -m memoryking.model_install --model reranker --destination DIR`",
+                code,
             )
     from memoryking.backups import check as backup_check
 
@@ -970,7 +987,7 @@ def doctor(
             for finding in semantic_findings(result.get("semantic", {})):
                 record(*finding)
         except LocalError as exc:
-            record("fail", "daemon", f"status request failed: {exc.code}")
+            record("fail", "daemon", f"status request failed: {exc.code}", exc.code)
         except OSError as exc:
             record("fail", "daemon", f"socket unreachable: {type(exc).__name__}")
     return findings
@@ -1490,6 +1507,24 @@ def build_parser() -> argparse.ArgumentParser:
         help="Claude Code settings file whose hooks to check; default ~/.claude/settings.json",
     )
     doc.add_argument("--backup-every", help="Backup policy interval the directory should meet")
+    rep = commands.add_parser(
+        "report",
+        help="Write a report of this installation that is safe to send: numbers and codes only, "
+        "no text, names or paths; nothing is sent",
+    )
+    rep.add_argument("--store", type=Path)
+    rep.add_argument("--control", type=Path)
+    rep.add_argument("--socket", type=Path)
+    rep.add_argument("--credential", type=Path, help="Default: the profile's")
+    rep.add_argument("--backup-dir", type=Path, help="Scheduled backup directory to check")
+    rep.add_argument("--backup-every", help="Backup policy interval the directory should meet")
+    rep.add_argument(
+        "--output",
+        type=Path,
+        default=Path("memoryking-report.json"),
+        help="The file to write; default memoryking-report.json in this directory",
+    )
+    rep.set_defaults(embedding_model=None, reranker_model=None)  # the profile's, for `doctor`
     journal = commands.add_parser(
         "journal", help="Inspect the control journal (offline; stop the daemon first)"
     )
@@ -2076,7 +2111,15 @@ def _main() -> int:
                     for field, value in values.items():
                         print(f"  {field} = {value}")
             return 0
+        if args.command == "report":
+            # Before the profile is resolved: a report says what it could not find, and never
+            # starts the service it reports on.
+            from memoryking import field_report
+
+            return field_report.run(args, doctor)
         profiles.apply(args, args.profile, args.config)
+        if args.command == "hook":
+            hook_log.note(args)
         if args.relay and args.command == "folders":
             pass  # runs on the store side as a command of its own (`folders.through_relay`)
         elif args.relay:
@@ -2816,10 +2859,14 @@ def _main() -> int:
         extra = dict(exc.detail) if isinstance(exc, LocalError) else {}
         if code == "transport_unavailable" and "start" not in extra:
             extra["start"] = daemon.start_hint(args.profile)
+        if args.command == "hook":
+            hook_log.note(code=code)
         print(json.dumps({"error": code, "hint": hint(code), **extra}), file=sys.stderr)
         return 2
     except (OSError, ValueError):
         code = "local_io_or_configuration_error"
+        if args.command == "hook":
+            hook_log.note(code=code)
         print(json.dumps({"error": code, "hint": hint(code)}), file=sys.stderr)
         return 2
 

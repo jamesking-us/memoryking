@@ -115,6 +115,7 @@ Configuration comes from CLI flags and authorized API operations. There is no ge
 | `doctor --host codex [--replay-hooks]` | Shows the Codex hooks file and memory tools entry it reads (under `CODEX_HOME`, or this directory's `.codex/hooks.json`) and whether both use the same store. `--replay-hooks` runs the installed hooks as Codex does, through the shell, with events and a session file in Codex's shape: a session's start, a prompt, a compaction and its end, then a second session whose start and prompt must bring back the fact the first one saved; it reports pass or fail per step. `doctor --replay-hooks` alone does the same when only Codex has hooks here. The store's own `doctor` also lists each host's hooks and warns about a host with the memory tools but no hooks. |
 | `doctor --host claude-code [--replay-hooks]` | Shows Claude Code's hooks and every `memoryking` MCP entry a session in this folder could use (yours for every folder, yours for this one, `.mcp.json`), and whether they use one store; exit 1 when they do not, or when the hooks or the tools are missing. `--replay-hooks` replays two sessions through the hooks. On Windows this is plain `doctor`. |
 | `doctor --host grok-build [--replay-hooks]` | Shows what Grok Build is set up with: the `grok` version, the memory tools block and the hooks file it reads, and what `grok inspect` reports loading (the hooks, the tools and whether this folder is trusted). `--replay-hooks` runs the installed hooks with events in the shape live Grok Build sessions sent (start, a turn, a compaction, the `Stop` sent as the session closes, the end) in a scratch session, checks the start hook prints nothing, then asks the memory tools for what was saved. Exit 1 when a step fails. |
+| `report [--output FILE]` | Writes a report of the installation that is safe to send, to `memoryking-report.json` in the current directory unless told otherwise: numbers, versions and codes, no text, names or paths. Nothing is sent. See [sending a report](#sending-a-report). |
 | `credential issue NAME --project P --capabilities a,b [--expires 30d] [--rotate] --output FILE` | Issues a scoped credential into a new private file; `--rotate` replaces the principal's credential so every earlier one stops working. `credential list` shows every grant with validity; `credential revoke NAME --project P` removes one. All take `--socket` and an admin `--credential`. |
 | `credential rotate-owner --store`, `--control` | Offline: replaces `owner.credential` with a new credential and retires the old one. The daemon must be stopped. See [rotating credentials](#rotating-credentials). |
 | `capture --project P [--text T \| --file PATH] [--source S] [--event E]` | Saves one observation from `--text`, from `--file` (`-` is stdin) or from stdin with a stable event id (text with quotes, brackets or parentheses needs no shell quoting from a file or stdin); `recall --project P --query Q` prints a cited Markdown briefing (`--json` for the packet). Both accept `--profile` or `MEMORYKING_SOCKET`, `MEMORYKING_CREDENTIAL` and `MEMORYKING_PROJECT` (the default for `--project`, here and in `grep` and `summarize`). |
@@ -430,6 +431,21 @@ Diagnose it with `memoryking doctor --store ... --control ...`. The `clock` chec
 3. If the offset is too large to wait out, there is no lighter override and none should be added, because one would also remove the rollback protection. The only existing path is a full restore under [Backup and recovery](#backup-and-recovery): restore creates a new history incarnation (old credentials, namespaces, watermarks and handles are retired) and sets the recorded time to the current clock. A local restore does this directly; a shared restore refuses while the clock is behind the record, so it needs the lost-anchor form (`--lost-anchor-journal-head`, which requires an independently retained current journal checkpoint and an absent anchor). Use it only when the clock is known to be right.
 
 The shared profile has the same rule per tenant (`doctor` covers the local profile only).
+
+### Sending a report
+
+When something does not work and `memoryking doctor` does not settle it, a report gives somebody else the same picture of your installation without showing them your work:
+
+```bash
+memoryking report
+```
+
+1. Run it on the machine that has the store, in the folder where the problem shows (a folder can have hooks of its own). With a profile of another name than `default`, use `memoryking --profile NAME report`. Use the owner's profile, not an agent's, whose report covers only what that agent may read. On Windows, run it inside WSL2 or the container.
+2. Leave things as they are first: the service need not run, and a damaged or older store is reported as far as it can be read. The report starts and repairs nothing.
+3. Read `memoryking-report.json`. It holds counts, sizes, times, versions and MemoryKing's own codes: how many records of which length and age, the state of the word index and of semantic indexing, how long the hooks took and what they failed with, how full the briefings were, and what `doctor` finds. It has no field for text, so no note, question, project, folder, file, host, user or profile name, path or credential is in it. The [reference](reference.md#the-field-report) lists every field.
+4. Send the file yourself, to whomever you ask for help. MemoryKing sends nothing.
+
+The service's log (`daemon.log`) and the output of `status` and `doctor` do hold paths and project names; do not send those in its place without reading them. The report covers the local profile only, not the shared service.
 
 ### Operating the shared service
 

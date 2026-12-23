@@ -1432,6 +1432,7 @@
    "replay_integrity_failure",
    "replay_missing",
    "replay_purged",
+   "report_output_exists",
    "repository_audience_conflict",
    "repository_audience_invalid",
    "repository_capture_configuration_missing",
@@ -1727,7 +1728,7 @@
       "--credential": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 1},
       "--embedding-model": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 1},
       "--host": {
-       "choices": ["codex", "grok-build"],
+       "choices": ["claude-code", "codex", "grok-build"],
        "number": false,
        "repeats": false,
        "required": false,
@@ -2122,6 +2123,20 @@
       "--project": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 1},
       "--socket": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 1},
       "--wait": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 0}
+     },
+     "positionals": []
+    },
+    "report": {
+     "commands": {},
+     "exclusive": [],
+     "options": {
+      "--backup-dir": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 1},
+      "--backup-every": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 1},
+      "--control": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 1},
+      "--credential": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 1},
+      "--output": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 1},
+      "--socket": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 1},
+      "--store": {"choices": null, "number": false, "repeats": false, "required": false, "takes": 1}
      },
      "positionals": []
     },

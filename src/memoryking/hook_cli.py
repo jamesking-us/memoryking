@@ -24,7 +24,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from memoryking import hook_spool, profiles
+from memoryking import hook_log, hook_spool, profiles
 from memoryking.adapters import platform_support
 from memoryking.domain.local import LocalError
 from memoryking.relay_client import connect
@@ -300,6 +300,7 @@ def run(args: argparse.Namespace) -> int:
     """The `hook` command once its connection is resolved; never fails unless --strict."""
     from memoryking import host_hooks
 
+    hook_log.note(args)
     try:
         raw = getattr(args, "stdin_text", None)
         if raw is None:
@@ -351,33 +352,33 @@ def run(args: argparse.Namespace) -> int:
                 )
                 if value is not None
             }
-            sys.stdout.write(
-                host_hooks.prompt(
-                    payload,
-                    binding=args.binding,
-                    host=args.host,
-                    tools=args.tools,
-                    **chosen,
-                    **where,
-                )
+            text = host_hooks.prompt(
+                payload,
+                binding=args.binding,
+                host=args.host,
+                tools=args.tools,
+                **chosen,
+                **where,
             )
+            hook_log.note(chars=len(text))
+            sys.stdout.write(text)
         elif args.kind == "session-start" and args.host == "grok":
             # Grok Build does not give this output to its model: the hook only restarts the
             # captures a killed hook left behind (after `run`, as for every host).
             pass
         elif args.kind == "session-start":
-            sys.stdout.write(
-                host_hooks.session_start(
-                    payload,
-                    query=args.query,
-                    task=args.task,
-                    budget=args.budget or 6000,
-                    binding=args.binding,
-                    tools=args.tools,
-                    host=args.host,
-                    **where,
-                )
+            text = host_hooks.session_start(
+                payload,
+                query=args.query,
+                task=args.task,
+                budget=args.budget or 6000,
+                binding=args.binding,
+                tools=args.tools,
+                host=args.host,
+                **where,
             )
+            hook_log.note(chars=len(text))
+            sys.stdout.write(text)
         else:
             timing: dict[str, Any] = {}
             if args.kind == "turn" and args.background:
@@ -408,6 +409,7 @@ def run(args: argparse.Namespace) -> int:
                 hook_spool.hand_off(args, words)
     except (LocalError, OSError, ValueError, KeyError) as exc:
         code = exc.code if isinstance(exc, LocalError) else type(exc).__name__
+        hook_log.note(code=code)
         print(f"memoryking hook {args.kind}: {code}", file=sys.stderr)
         if args.strict:
             return 1
@@ -453,11 +455,15 @@ def never_two(run_it: Callable[[], int], words: list[str]) -> int:
     (`UserPromptSubmit`), blocks a compaction (`PreCompact`) and keeps a turn going (`Stop`).
     A memory hook never decides any of that. A store that is gone, an unknown profile or a
     command line it cannot parse is reported on stderr, and the hook exits 0, or 1 with
-    `--strict`."""
+    `--strict`. How long the run took and the code it failed with go into the hooks' log
+    (`hook_log`)."""
+    started = time.monotonic()
     try:
         status = run_it()
     except SystemExit as exc:
         status = exc.code if isinstance(exc.code, int) else (0 if exc.code is None else 1)
+    finally:
+        hook_log.finish(started)
     if status == 2:
         return 1 if "--strict" in words else 0
     return status
@@ -483,6 +489,7 @@ def _main(argv: list[str] | None = None) -> int:
             args.stdin_text = "" if sys.stdin.isatty() else platform_support.read_stdin_text()
             if silent(args, args.stdin_text, words):
                 return 0
+        hook_log.note(args)
         if args.relay:
             attach_relay(args)
         else:
@@ -494,6 +501,7 @@ def _main(argv: list[str] | None = None) -> int:
                 autostart(args)
     except LocalError as exc:
         # Exactly what `memoryking hook` reports when the connection cannot be resolved.
+        hook_log.note(code=exc.code)
         from memoryking import daemon
         from memoryking.domain.hints import hint
 
@@ -506,6 +514,7 @@ def _main(argv: list[str] | None = None) -> int:
         from memoryking.domain.hints import hint
 
         code = "local_io_or_configuration_error"
+        hook_log.note(code=code)
         print(json.dumps({"error": code, "hint": hint(code)}), file=sys.stderr)
         return 2
     if args.spool:
