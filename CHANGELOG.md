@@ -6,6 +6,8 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 
 - On Windows, `memoryking setup codex` (or `grok-build`) now refuses with `windows_host_unsupported`, whose hint says to run the host inside WSL2 and set it up there, and `memoryking doctor --host codex` (or `--host grok-build`) names that step instead of a setup that Windows refuses.
 - The deployment guide's example image digest is 0.9.0's, and the release steps start `cosign sign` with `--timeout 30m`, since a sign-in that waits longer than cosign's three-minute limit fails.
+- Upgrading is now checked from every release: an installation made by each version since 0.1.0a1 with that version's own code is started, searched, resumed, indexed, backed up, restored and set up again by the current one, and the backup that version made is restored. All of it works; the [deployment guide](https://github.com/jamesking-us/memoryking/blob/main/docs/deployment.md#upgrading-from-an-earlier-release) gives the extra step for two cases in installations begun before 0.2.0: `memoryking setup claude-code` needs `--profile NAME` to keep the store in use, and an agent credential issued by hand is issued again by hand after a restore.
+- `memoryking stop`, the first step after an upgrade, now also stops a service of 0.2.0 that missed the request. Such a service could lose the signal when a connection arrived at the same moment and went on serving, and the command ended with `daemon_stop_failed`; it is now asked again while it still answers.
 
 ## 0.9.0 (2026-12-18)
 
