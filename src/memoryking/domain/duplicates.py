@@ -28,7 +28,7 @@ from bisect import bisect_right
 from typing import Any
 
 from memoryking.domain.anchors import extract
-from memoryking.domain.lexicon import analyze
+from memoryking.domain.lexicon import words_in
 
 NEGATIONS = frozenset({"not", "no", "never", "none", "nor", "without", "cannot", "t"})
 MINIMUM_WORDS = 8
@@ -53,7 +53,7 @@ class Shape:
     @property
     def words(self) -> frozenset[str]:
         if self._words is None:
-            self._words = frozenset(token for token, _ in analyze(self.text))
+            self._words = words_in(self.text)
         return self._words
 
     @property

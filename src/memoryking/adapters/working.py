@@ -29,7 +29,7 @@ from memoryking.application.retention import (
 from memoryking.application.storage import insert_ignore
 from memoryking.application.store_core import StoreCore
 from memoryking.contracts.canonical import ContractError, canonical_bytes, canonical_hash
-from memoryking.domain.briefing import budget_scope, counted
+from memoryking.domain.briefing import budget_scope, counted, least_budget
 from memoryking.domain.briefing_text import fit_resume, render_resume
 from memoryking.domain.checkpoint import dependencies, operation_transition, stream_name
 from memoryking.domain.local import Decision, LocalError, Released
@@ -894,6 +894,8 @@ class Working:
                 if trial_used <= args["max_output_tokens"] and len(trial) <= 262144:
                     base, raw, used = fitted, trial, trial_used
         if not raw or used > args["max_output_tokens"] or len(raw) > 262144:
+            if raw and not text_mode:  # the text of a resume does not state its budget
+                minimum = least_budget(base, used, lambda packet: counted(packet, count)[1])
             base.update(
                 status="budget_insufficient",
                 reason="essential_set_does_not_fit" if raw else "essential_serialization_limit",

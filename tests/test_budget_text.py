@@ -9,8 +9,35 @@ from test_lexical_search import LexicalCases
 
 from memoryking.adapters.retrieval import Retrieval
 from memoryking.adapters.token_count import counter, estimate
+from memoryking.domain.briefing import pack
 
 ESTIMATE = "chars-estimate-v1"
+
+
+class StatedMinimumTests(unittest.TestCase):
+    def test_the_stated_minimum_is_a_budget_the_packet_fits(self):
+        """The packet states the budget it was given, a longer number under a larger one, so
+        what it counted under a small budget can be one token less than under that count."""
+
+        def render(packet):
+            return packet["text"] + f" budget {packet['usage']['max_output_tokens']} tokens"
+
+        def ask(length, budget, form):
+            usage = {"max_output_tokens": budget, "budget_compliant": True}
+            base = {"status": "partial", "text": "x" * length, "constraints": [], "usage": usage}
+            raw, used, _, _ = pack(base, [], estimate, budget, form)
+            return json.loads(raw), used
+
+        for form in (render, None):
+            for length in range(200, 320):
+                refused, _ = ask(length, 9, form)
+                self.assertEqual("budget_insufficient", refused["status"])
+                minimum = refused["minimum_required_tokens"]
+                packet, used = ask(length, minimum, form)
+                self.assertEqual("partial", packet["status"], (length, form))
+                self.assertLessEqual(used, minimum)
+                # ... and no more than it needs, to the token a longer number takes
+                self.assertEqual("budget_insufficient", ask(length, minimum - 2, form)[0]["status"])
 
 
 class BudgetCases(LexicalCases):

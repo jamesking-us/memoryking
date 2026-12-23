@@ -44,13 +44,14 @@ from memoryking.domain.briefing import (
     NEIGHBOUR_OF,
     budget_scope,
     counted,
+    least_budget,
     pack,
     relevance,
     term_window,
     terms,
 )
 from memoryking.domain.briefing_dates import section_trace
-from memoryking.domain.briefing_text import render_brief, textualize
+from memoryking.domain.briefing_text import Page, render_brief, textualize
 from memoryking.domain.duplicates import duplicate_clusters, family, holders, shape
 from memoryking.domain.lexicon import (
     ASKING,
@@ -58,17 +59,16 @@ from memoryking.domain.lexicon import (
     RESCUE_PASSAGES,
     STOP,
     Corpus,
+    Scorer,
     Term,
-    analyze,
-    best_sentence,
     idf,
     index_text,
     query_terms,
     rescued,
+    words_in,
 )
 from memoryking.domain.lexicon import K1 as BM25_K1
 from memoryking.domain.lexicon import B as BM25_B
-from memoryking.domain.lexicon import score as bm25
 from memoryking.domain.local import Decision, LocalError, Released, is_user_project
 from memoryking.domain.passages import EXCERPT_BYTES, further, split
 from memoryking.domain.passages import excerpt as quote
@@ -157,6 +157,8 @@ SPREAD_POOL = 24  # items from which a word counts as common to the pool
 LABEL_PAGE = 4  # records on a page from which each says what it names
 LABEL_NAMES = 3  # names a record's label holds at most
 LABEL_CHARS = 48  # characters of one name in a label
+SCORED = 8  # questions whose records' scores are kept for their next page
+SCORED_RECORDS = 1024  # records of one such question from which it starts again
 RERANK_TEXT_BYTES = 16384  # the reranker's per-text limit
 SALIENCE_WEIGHT = (
     45_000  # a tenth of a typical full match (about 1/(K1+1) of the scale), in millionths
@@ -263,6 +265,8 @@ class Retrieval:
         self.models: dict[tuple[Any, ...], Any] | None = None
         if not hasattr(store, "retrieval_cache"):
             store.retrieval_cache = {}
+        if not hasattr(store, "retrieval_scores"):
+            store.retrieval_scores = {}
 
     def execute(self, credential: str, command: dict[str, Any]) -> Released:
         if len(canonical_bytes(command)) > 131072 or not VALIDATOR.is_valid(command):
@@ -450,8 +454,8 @@ class Retrieval:
         """What the budget counts: the text the model reads when the caller asked for text."""
         if args.get("format") != "text":
             return None
-        dates = Retrieval._dates(args)
-        return lambda packet: render_brief(packet, dates)[0]
+        dates, page = Retrieval._dates(args), Page()
+        return lambda packet: render_brief(packet, dates, page)[0]
 
     def textual(
         self, args: dict[str, Any], kind: str, raw: bytes, diag: dict[str, Any]
@@ -995,8 +999,9 @@ class Retrieval:
                 base["warnings"].append("optional_conflict_possible")
             if any(t.get("candidate_limit_reached", False) for t in trace):
                 base["warnings"].append("optional_candidate_limit")
+        render = self.renderer(args)
         raw, used, selected, omitted = pack(
-            base, groups, count, args["max_output_tokens"], self.renderer(args), contiguous
+            base, groups, count, args["max_output_tokens"], render, contiguous
         )
         if (
             paging is not None
@@ -1010,7 +1015,7 @@ class Retrieval:
             if any(t.get("candidate_limit_reached") for t in trace):
                 base["page"]["at_least"] = True
             raw, used, selected, omitted = pack(
-                base, groups, count, args["max_output_tokens"], self.renderer(args), True
+                base, groups, count, args["max_output_tokens"], render, True
             )
         output = json.loads(raw)
         rendered_items = output["constraints"] + selected
@@ -1627,8 +1632,10 @@ class Retrieval:
         user = self.s.user_scope(who, "read", at)
         corpus = self._readable_corpus(who, args["project"], user, qterms, corpus)
 
+        scores_of = Scorer(qterms, corpus)
+
         def scorer(text: str) -> int:
-            return bm25(qterms, text, corpus) if lexical_current else relevance(query, text)
+            return scores_of.score(text) if lexical_current else relevance(query, text)
 
         def ranked_score(text: str, value: int) -> int:
             """A record's score for the order: its word score `value` and how much of the
@@ -1637,7 +1644,7 @@ class Retrieval:
             its time)."""
             if not value or not lexical_current or args.get("min_score_ppm"):
                 return value
-            sentence = best_sentence(qterms, text, corpus)
+            sentence = scores_of.sentence(text)
             return max(1, value + (sentence - value) * SENTENCE_SHARE_PPM // 1_000_000)
 
         every = args.get("match") == "all"
@@ -1859,6 +1866,36 @@ class Retrieval:
         # A question that asks for a count is answered by many short statements: a long record
         # is first quoted more briefly still.
         first_bytes = BREADTH_FIRST_BYTES if self._breadth(args) else TEXT_FIRST_BYTES
+
+        def measured(full: str, long: bool) -> tuple[int, list[Any], list[int]]:
+            """A text's score for the order, its passages when it is `long`, and their scores.
+
+            Only a long observation is read as passages: to quote the one that answers, and
+            (lexical-v2 rescue) to score a long capture by its best passage when that beats
+            the whole, which length normalisation would otherwise bury."""
+            parts = split(full) if long else []
+            passage_scores = [0] * len(parts)
+            if parts and lexical_current:
+                passage_scores = scores_of.read(full, [full[p.start : p.end] for p in parts])
+                score = rescued(scorer(full), passage_scores)
+            else:
+                score = scorer(full)
+                if parts and score:
+                    passage_scores = [scorer(full[p.start : p.end]) for p in parts]
+            return ranked_score(full, score), parts, passage_scores
+
+        known = (
+            self._scored(
+                qterms,
+                corpus,
+                [
+                    *(who["tenant"], who["principal"], args["project"], user),
+                    *(quoted, bool(args.get("min_score_ppm"))),
+                ],
+            )
+            if lexical_current
+            else {}
+        )
         for observation in considered:
             row = rows.get(observation)
             if row is None or not self.s._visible(who, row, at):
@@ -1876,17 +1913,10 @@ class Retrieval:
             full = raw.decode()
             if every and not holds_all(full):
                 continue
-            score = scorer(full)
-            # Only a long observation is read as passages: to quote the one that answers,
-            # and (lexical-v2 rescue) to score a long capture by its best passage when that
-            # beats the whole, which length normalisation would otherwise bury.
-            parts = split(full) if len(raw) > quoted else []
-            passage_scores = [0] * len(parts)
-            if parts and (score or lexical_current):
-                passage_scores = [scorer(full[p.start : p.end]) for p in parts]
-                if lexical_current:
-                    score = rescued(score, passage_scores)
-            score = ranked_score(full, score)
+            kept = known.get(observation)
+            if kept is None or kept[0] != row["revision"]:
+                kept = known[observation] = (row["revision"], *measured(full, len(raw) > quoted))
+            _, score, parts, passage_scores = kept
             anchor_hits = 0
             if anchors:
                 # Exact overlap of the query's anchors with the record's, in millionths. It is
@@ -2285,6 +2315,32 @@ class Retrieval:
                 }
             )
         return presented, trace, "hit" if hit else "miss", behind
+
+    def _scored(
+        self, terms: list[Term], corpus: Corpus, asked: list[Any]
+    ) -> dict[str, tuple[int, int, list[Any], list[int]]]:
+        """The scores already worked out for one question, by record: its revision, its score,
+        its passages' places and their scores. The next page of a list scores the same records
+        again (the prompt hook reads two pages), and the score is a function of the question,
+        the statistics as this reader may read them and the record's text, which never changes
+        under one id. Numbers only: no text is kept, and which records are looked at is decided
+        afresh for every request. Each reader has its own, so that nobody's lookup is quicker for
+        what somebody else asked. The last SCORED questions are kept."""
+        key = canonical_hash(
+            [
+                [[t.key, list(t.words), t.stemmed, corpus.frequency(t.key)] for t in terms],
+                [corpus.documents, corpus.tokens],
+                asked,
+            ]
+        )
+        kept: dict[str, Any] = self.s.retrieval_scores
+        known = kept.pop(key, None)
+        if known is None or len(known) > SCORED_RECORDS:
+            known = {}
+            while len(kept) >= SCORED:
+                kept.pop(next(iter(kept)), None)
+        kept[key] = known
+        return cast("dict[str, tuple[int, int, list[Any], list[int]]]", known)
 
     REFERENCES_SHOWN = 16  # references named in an item's own list; the receipt depends on all
 
@@ -2877,7 +2933,7 @@ class Retrieval:
                 words.append(
                     frozenset(
                         token
-                        for token, _ in analyze(entry[2][0]["text"])
+                        for token in words_in(entry[2][0]["text"])
                         if len(token) >= 3 and token not in STOP
                     )
                 )
@@ -3084,6 +3140,7 @@ class Retrieval:
         )
         body, used = counted(result, count)
         if used > args["max_output_tokens"]:
+            used = least_budget(result, used, lambda packet: counted(packet, count)[1])
             result.update(status="budget_insufficient", excerpt="", minimum_required_tokens=used)
             result["usage"]["budget_compliant"] = False
             body, used = counted(result, count)

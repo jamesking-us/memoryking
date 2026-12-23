@@ -292,6 +292,11 @@ class OperatorCommandTests(unittest.TestCase):
                     "observed_at_ms": 1,
                 },
             )
+        # The server's maintenance would start this very rebuild at its first pass, which on a
+        # busy machine comes only now: it is stopped before the index is made an older one.
+        self.server.shutdown()
+        self.thread.join(timeout=30)
+        self.assertFalse(self.thread.is_alive())
         tenant = self.store.db.execute("SELECT tenant FROM tenants").fetchone()[0]
         with self.store.transaction():
             self.store.db.execute("DELETE FROM lexical_state WHERE tenant=?", (tenant,))

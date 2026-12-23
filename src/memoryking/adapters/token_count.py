@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import re
 from functools import lru_cache
 from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
@@ -54,14 +55,38 @@ def estimate(text: str) -> int:
     budget. `utf8-byte-estimate-v1` (one token per byte) remains selectable and is far
     more conservative.
     """
-    ascii_chars = sum(1 for ch in text if ch < "\x80")
+    ascii_chars = len(text) if text.isascii() else len(text.encode("ascii", "ignore"))
     return -(-ascii_chars // CHARS_PER_TOKEN) + (len(text) - ascii_chars)
+
+
+# Places no token crosses, whatever stands around them: before the first character of a line
+# (a token that holds a line break ends with it) and before the space after a citation mark
+# (a space only ever begins a token or a run of white space). The count of a text is therefore
+# the sum of the counts of its pieces.
+_PIECES = re.compile(r"(?<=\n)(?=\S)|(?<=\]\*\*)(?= )")
+
+
+class _Exact:
+    """Exact token counts for one request. A page is counted at every step of its packing, and
+    most of its lines are the same each time, so the count of each piece of text is kept."""
+
+    def __init__(self, enc: Any):
+        self._encode = enc.encode_ordinary
+        self._counts: dict[str, int] = {}
+
+    def __call__(self, text: str) -> int:
+        counts, total = self._counts, 0
+        for piece in _PIECES.split(text):
+            found = counts.get(piece)
+            if found is None:
+                found = counts[piece] = len(self._encode(piece))
+            total += found
+        return total
 
 
 def counter(name: str) -> tuple[Callable[[str], int], dict[str, Any]]:
     if name == "cl100k_base":
-        enc = encoding()
-        return lambda text: len(enc.encode_ordinary(text)), {
+        return _Exact(encoding()), {
             "counting": "exact",
             "tokenizer": name,
             "revision": "tiktoken-0.12.0:" + VOCAB_HASH,
