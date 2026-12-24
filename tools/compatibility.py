@@ -448,6 +448,7 @@ class Session:
             finally:
                 server.shutdown()
                 thread.join(timeout=5)
+        self.cli("doctor", "doctor", *where, "--json")
         self.cli("journal pending", "journal", "pending", *where)
         self.cli("backup", "backup", *where, "--backup", str(self.base / "backup"))
         self.cli("gc", "gc", *where)
@@ -479,6 +480,8 @@ class Session:
         ask("resume", "resume", *project, "--task", "retry-fix", "--json")
         ask("summarize", "summarize", *project, "--task", "retry-fix", "--json")
         ask("status", "status", *project, "--json")
+        ask("semantic status", "semantic", "status", "--json")
+        ask("semantic disable", "semantic", "disable", *project, "--json")
         ask("reindex", "reindex", *project, "--json")
         ask("health", "health", *project, "--json")
         ask("influence", "influence", first, *project, "--json")

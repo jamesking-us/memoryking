@@ -824,7 +824,7 @@ class DoctorOutputTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "settings.json"
             path.write_text(json.dumps(config), encoding="utf-8")
-            args = mock.Mock(replay_hooks=False, settings=str(path))
+            args = mock.Mock(replay_hooks=False, json=False, settings=str(path))
             if folders_reply is None:
                 connect = mock.patch(
                     "memoryking.relay_client.connect", side_effect=LocalError("relay_unavailable")

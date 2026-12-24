@@ -448,8 +448,22 @@ class ClaudeInstallationTests(test_setup_existing.OldInstallation):
         self.assertIn(
             f"FAIL store: the memory tools use {self.store} but the hooks use", done.stdout
         )
+        told = self.mk("doctor", "--host", "claude-code", "--json", check=False)
+        self.assertEqual(1, told.returncode)
+        report = json.loads(told.stdout)
+        self.assertFalse(report["passed"])
+        self.assertIn("memoryking setup claude-code", report["next_step"])
+        levels = {check["name"]: check["level"] for check in report["checks"]}
+        self.assertEqual({"hooks": "ok", "MCP bridge": "ok", "store": "fail"}, levels)
         plain = self.mk("--profile", "default", "doctor", check=False).stdout
         self.assertIn("WARN  claude store", plain)
+        told = self.mk("--profile", "default", "doctor", "--json", check=False)
+        shown = [line for line in plain.splitlines() if line[:4] in ("OK  ", "WARN", "FAIL")]
+        self.assertEqual(len(shown), len(json.loads(told.stdout)["checks"]), plain)
+        self.assertIn(
+            ("warn", "claude store"),
+            [(check["level"], check["name"]) for check in json.loads(told.stdout)["checks"]],
+        )
         self.settings.unlink()
         plain = self.mk("--profile", "default", "doctor", check=False).stdout
         self.assertIn("WARN  claude hooks", plain)

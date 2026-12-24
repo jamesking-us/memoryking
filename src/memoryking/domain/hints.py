@@ -69,7 +69,7 @@ HINTS: dict[str, str] = {
     "request_too_large": "The request exceeds 256 KiB; reduce the payload.",
     "request_key_required": "Mutations need a stable `key` so retries replay instead of duplicating.",
     "invalid_tool_arguments": "A tool argument is wrong: `path`, `problem` and `expected` in this reply name the field; fix it and call again.",
-    "unknown_profile": "The MCP profile is `lean` (the default) or `full`; select it with `?profile=` on the endpoint URL.",
+    "tool_profile_unknown": "The MCP profile is `lean` (the default) or `full`; select it with `?profile=` on the endpoint URL.",
     "unknown_tool": "No tool with that name; call tools/list for the catalog.",
     "mcp_protocol_unsupported": "The host asked for an MCP protocol version this bridge does not speak.",
     "tool_input_limit": "Tool input exceeds the frame limit; shorten it.",
@@ -479,7 +479,6 @@ HINTS: dict[str, str] = {
     "legacy_target_mismatch": "The plan targets a different store.",
     "legacy_total_limit": "The source exceeds 64 MiB of canonical row data.",
     "legacy_value_unsupported": "A legacy value type is not supported.",
-    "transition_invalid": "That state change is not allowed.",
 }
 
 FAMILIES: tuple[tuple[str, str], ...] = (

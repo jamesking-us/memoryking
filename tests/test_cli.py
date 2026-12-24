@@ -969,7 +969,10 @@ class CaptureCommandTests(OperatorCommandTests):
         self.assertIn("Regression passes", again)
         self.assertIn("Update the changelog", again)
         packet = json.loads(run("resume", "--task", "cli-task", "--json").stdout)
-        self.assertEqual(packet["format"], "text")
+        self.assertNotIn("text", packet)
+        self.assertEqual(packet["checkpoint"]["revision"], 2)
+        self.assertIn("Regression passes", json.dumps(packet["checkpoint"]))
+        self.assertIn("Update the changelog", json.dumps(packet["checkpoint"]))
         # Malformed --failed is refused by the parser.
         bad = run(
             "save-progress",
@@ -1032,6 +1035,24 @@ class EmbeddingsCommandTests(OperatorCommandTests):
         status = json.loads(self.cli("embeddings", "status", "--project", "demo", *common))
         self.assertEqual(status["state"], "experimental")
         self.assertEqual(status["generation"], 1)
+        note = subprocess.run(
+            [sys.executable, "-m", "memoryking", "embeddings", "status", "--project", "demo"]
+            + common,
+            capture_output=True,
+            text=True,
+        ).stderr
+        self.assertIn("deprecated", note)
+        self.assertIn("`memoryking semantic status`", note)
+        report = json.loads(self.cli("status", "--project", "demo", "--json", *common))
+        shown = [item["state"] for item in report["semantic"]["partitions"]]
+        self.assertEqual(["enabled"], shown)
+        asked = json.loads(self.cli("semantic", "status", "--json", *common))
+        self.assertEqual(report["semantic"], asked["semantic"])
+        off = json.loads(self.cli("semantic", "disable", "--project", "demo", "--json", *common))
+        self.assertEqual((True, "demo", None), (off["done"], off["project"], off["reason"]))
+        self.assertEqual("disabled", off["semantic"]["partitions"][0]["state"])
+        on = json.loads(self.cli("semantic", "rebuild", "--project", "demo", "--json", *common))
+        self.assertEqual("enabled", on["semantic"]["partitions"][0]["state"])
         findings = doctor(
             self.store_dir, self.control_dir, None, None, Path(self.temp.name) / "nomodel"
         )

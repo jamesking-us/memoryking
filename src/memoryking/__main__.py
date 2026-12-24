@@ -22,6 +22,7 @@ from memoryking.adapters.local_files import atomic, private_dir
 from memoryking.adapters.local_ipc import Server, request
 from memoryking.adapters.local_store import CAPABILITIES, SCHEMA_VERSION, LocalStore
 from memoryking.application.lexical_index import RATE_PER_SECOND
+from memoryking.command_line import Parser
 from memoryking.contracts.canonical import ContractError, canonical_bytes, load_strict
 from memoryking.domain.hints import hint
 from memoryking.domain.local import LocalError, SystemClock
@@ -138,7 +139,7 @@ def semantic_line(semantic: dict[str, Any]) -> str:
         )
     parts = []
     for item in semantic.get("partitions", []):
-        if not item["current_model"] or item["state"] != "experimental":
+        if not item["current_model"] or item["state"] == "disabled":
             continue
         done = item["percent_indexed"]
         text = f"{item['project']} {item['vectors']:,} vectors" + (
@@ -167,7 +168,7 @@ def semantic_findings(semantic: dict[str, Any]) -> list[tuple[str, str, str]]:
     model, a warning with the repair step when it cannot progress or leaves records out."""
     findings = []
     for item in semantic.get("partitions", []):
-        if not item["current_model"] or item["state"] != "experimental":
+        if not item["current_model"] or item["state"] == "disabled":
             continue
         share = (
             f"{item['project']}: {item['records_indexed']:,} of {item['records']:,} records "
@@ -326,7 +327,8 @@ def lean_command(args: Any) -> dict[str, Any]:
             if value:
                 arguments[key] = value
     else:
-        arguments["budget"] = args.budget
+        # The structured packet repeats what the text says once, and is read by a program.
+        arguments["budget"] = args.budget or (65536 if args.json else 12000)
     if not LEAN_VALIDATORS[name].is_valid(arguments):
         raise LocalError("invalid_tool_arguments")
     socket, credential, project = hooks.connection_files(
@@ -337,7 +339,10 @@ def lean_command(args: Any) -> dict[str, Any]:
         config=args.config,
     )
     bindings = session_bindings.resolve(args.binding, profile=args.profile, config=args.config)
-    return lean.call(LocalClient(socket, credential, project, bindings=bindings), name, arguments)
+    client = LocalClient(socket, credential, project, bindings=bindings)
+    if name == "resume" and args.json:
+        return lean.resume(client, arguments, "json")
+    return lean.call(client, name, arguments)
 
 
 def user_command(args: Any) -> int:
@@ -1120,38 +1125,62 @@ def semantic_configure(args: Any, token: str, project: str, state: str) -> dict[
 
 
 def semantic_command(args: Any) -> int:
-    """`semantic enable|disable|status`: the whole job of turning semantic search on."""
+    """`semantic enable|disable|rebuild|status`: the whole job of turning semantic search on.
+
+    With `--json` stdout holds one object, and what is said on the way goes to stderr:
+    `semantic` is the `semantic` object of `status --json` (null when it was not read); a change
+    also has `done` (it took effect), `reason` (why not, else null) and `project` (null: every
+    project)."""
     from memoryking import model_install, semantic
 
     token = read_credential(args.credential)
 
     def say(text: str) -> None:
-        print(text, flush=True)
+        print(text, flush=True, file=sys.stderr if args.json else sys.stdout)
+
+    def index() -> dict[str, Any]:
+        found = request(args.socket, token, "status", {"project": "main"}).get("semantic", {})
+        return dict(found)
 
     if args.semantic_command == "status":
-        result = request(args.socket, token, "status", {"project": "main"})
-        say("Semantic   " + semantic_line(result.get("semantic", {})))
+        found = index()
+        if args.json:
+            sys.stdout.buffer.write(canonical_bytes({"semantic": found}) + b"\n")
+        else:
+            say("Semantic   " + semantic_line(found))
         return 0
     project = args.project or os.environ.get("MEMORYKING_PROJECT")
+
+    def finish(done: bool, reason: str | None = None, status: int = 0) -> int:
+        if args.json:
+            result = {
+                "done": done,
+                "project": project or None,
+                "reason": reason,
+                "semantic": index() if done else None,
+            }
+            sys.stdout.buffer.write(canonical_bytes(result) + b"\n")
+        return status
+
     if args.semantic_command == "disable":
         if not project:
             raise LocalError("project_required")
         semantic_configure(args, token, project, "disabled")
         say(f"Semantic search is off for project {project}; its vectors are kept until reindexed.")
-        return 0
+        return finish(True)
     if args.semantic_command == "rebuild":
         if not project:
             raise LocalError("project_required")
         semantic.rebuild(args.socket, token, project)
         say(f"The semantic index of project {project} is being built again from its records.")
         say("Search uses keywords for what is not yet indexed; `memoryking status` shows progress.")
-        return 0
+        return finish(True)
     problem = semantic.runtime_problem()
     if problem is not None:
         say(f"Semantic search is not enabled: {problem}.")
         say("Install them, then run `memoryking semantic enable` again.")
         say("Search stays on keywords until then.")
-        return 1
+        return finish(False, "runtime_missing", 1)
     if semantic.verified():
         say(f"Model {semantic.MODEL} is already installed and verified.")
     else:
@@ -1164,7 +1193,7 @@ def semantic_command(args: Any) -> int:
             )
             say("Nothing partial was kept. Run `memoryking semantic enable` again to retry.")
             say("Search stays on keywords until then.")
-            return 1
+            return finish(False, "model_not_installed", 1)
         say(f"Model {outcome['status'].replace('_', ' ')} in {semantic.model_dir()}.")
     status = request(args.socket, token, "status", {"project": "main"})
     if status.get("semantic", {}).get("model") != semantic.MODEL:
@@ -1178,10 +1207,10 @@ def semantic_command(args: Any) -> int:
                 say(
                     f"Start the daemon again (`{daemon.start_hint(args.profile)}`) to load the model."
                 )
-                return 0
+                return finish(False, "restart_needed")
         else:
             say("Restart `memoryking serve` so that the daemon loads the model.")
-            return 0
+            return finish(False, "restart_needed")
     if project:
         semantic_configure(args, token, project, "experimental")
         say(f"Semantic search is on for project {project}.")
@@ -1190,11 +1219,11 @@ def semantic_command(args: Any) -> int:
     status = request(args.socket, token, "status", {"project": "main"})
     say("Semantic   " + semantic_line(status.get("semantic", {})))
     say("Indexing runs in the background; `memoryking status` shows its progress.")
-    return 0
+    return finish(True)
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument("--version", action="version", version=f"memoryking {__version__}")
     add_global_arguments(parser)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1517,6 +1546,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Claude Code settings file whose hooks to check; default ~/.claude/settings.json",
     )
     doc.add_argument("--backup-every", help="Backup policy interval the directory should meet")
+    doc.add_argument("--json", action="store_true", help="Print the checks as JSON")
     rep = commands.add_parser(
         "report",
         help="Write a report of this installation that is safe to send: numbers and codes only, "
@@ -1684,7 +1714,7 @@ def build_parser() -> argparse.ArgumentParser:
     opener.add_argument(
         "--print-only", action="store_true", help="Print the sign-in link instead of opening it"
     )
-    emb = commands.add_parser("embeddings", help="Enable or inspect local semantic search")
+    emb = commands.add_parser("embeddings", help="Deprecated, gone in 1.0: use `semantic`")
     emb_commands = emb.add_subparsers(dest="embeddings_command", required=True)
     for name in ("enable", "status"):
         item = emb_commands.add_parser(name)
@@ -1710,6 +1740,9 @@ def build_parser() -> argparse.ArgumentParser:
                 help="Project to switch (enable: default every project; disable and rebuild: "
                 "required, or MEMORYKING_PROJECT)",
             )
+        item.add_argument(
+            "--json", action="store_true", help="Print the result as JSON; progress goes to stderr"
+        )
     cap = commands.add_parser("capture", help="Save one observation from text, a file or stdin")
     cap.add_argument("--socket", type=Path)
     cap.add_argument("--credential", type=Path)
@@ -1851,7 +1884,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="A failed attempt and why; repeatable",
     )
     sp.add_argument("--share-with", action="append", metavar="PRINCIPAL", help="Repeatable")
-    res.add_argument("--budget", type=int, default=12000)
+    res.add_argument("--budget", type=int, help="Default 12000, with --json 65536")
     rv = commands.add_parser(
         "review", help="Review waiting proposals and retirement requests from the terminal"
     )
@@ -2199,6 +2232,11 @@ def _main() -> int:
         elif args.command == "semantic":
             return semantic_command(args)
         elif args.command == "embeddings":
+            print(
+                "`memoryking embeddings` is deprecated and goes in 1.0: use `memoryking semantic "
+                f"{args.embeddings_command}`.",
+                file=sys.stderr,
+            )
             from memoryking.adapters.local_embeddings import model_manifest
             from memoryking.domain.embeddings import fingerprint
 
@@ -2418,6 +2456,13 @@ def _main() -> int:
             from memoryking.hook_check import host_findings
 
             findings += host_findings(Path.home(), Path.cwd())
+            if args.json:
+                passed = all(level != "fail" for level, _, _ in findings)
+                checks = [{"level": lv, "name": n, "detail": d} for lv, n, d in findings]
+                sys.stdout.buffer.write(
+                    canonical_bytes({"passed": passed, "checks": checks}) + b"\n"
+                )
+                return 0 if passed else 1
             width = max(len(name) for _, name, _ in findings)
             for level, name, detail in findings:
                 print(f"{level.upper():<5} {name.ljust(width)}  {detail}")

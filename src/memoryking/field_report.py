@@ -405,7 +405,7 @@ class Report:
             indexes.append(
                 {
                     "model": names.get(item["fingerprint"], shape.OTHER),
-                    "enabled": item["state"] == "experimental",
+                    "enabled": item["state"] != "disabled",
                     "in_use": running.get("current_model"),
                     "vectors": item["vectors"],
                     "records": item.get("records", 0),

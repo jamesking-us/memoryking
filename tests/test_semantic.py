@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import importlib.metadata
 import io
+import json
 import unittest
 from unittest.mock import patch
 
@@ -91,6 +92,7 @@ class SemanticTests(DaemonCase):
             project=None,
             profile=None,
             config=None,
+            json=False,
         )
         with (
             patch.object(
@@ -115,6 +117,7 @@ class SemanticTests(DaemonCase):
             project="p",
             profile=None,
             config=None,
+            json=False,
         )
         self.store.embedder = FakeModel()  # the daemon already holds the model
         installed = {"status": "installed_verified"}
@@ -209,6 +212,7 @@ class SemanticTests(DaemonCase):
             project="p",
             profile=None,
             config=None,
+            json=False,
         )
         with (
             patch.object(semantic, "runtime_problem", return_value=None),
@@ -220,6 +224,25 @@ class SemanticTests(DaemonCase):
         self.assertIn("not enabled", output.getvalue())
         self.assertIn("semantic enable", output.getvalue())
         self.assertEqual(self.partitions(), {})
+        args.json, raw = True, io.BytesIO()
+        with (
+            patch.object(semantic, "runtime_problem", return_value=None),
+            patch.object(semantic, "verified", return_value=False),
+            patch("memoryking.model_install.install", side_effect=OSError("offline")),
+            contextlib.redirect_stdout(io.TextIOWrapper(raw, encoding="utf-8")),
+            contextlib.redirect_stderr(io.StringIO()) as said,
+        ):
+            self.assertEqual(cli.semantic_command(args), 1)
+            self.assertEqual(
+                {
+                    "done": False,
+                    "project": "p",
+                    "reason": "model_not_installed",
+                    "semantic": None,
+                },
+                json.loads(raw.getvalue()),
+            )
+        self.assertIn("not enabled", said.getvalue())
 
     def test_a_checksum_mismatch_never_leaves_a_loadable_model(self):
         import os

@@ -580,7 +580,7 @@ class RecoverableErrorTests(BridgeCase):
             timeout=30,
             env=self.env,
         )
-        self.assertEqual(1, run.returncode)
+        self.assertEqual(2, run.returncode)
         body = json.loads(run.stderr)
         self.assertEqual("denied", body["error"])
         self.assertEqual("read", body["required_capability"])

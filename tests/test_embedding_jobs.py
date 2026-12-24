@@ -202,7 +202,7 @@ class EmbeddingJobCases:
         (item,) = [
             item
             for item in self.store.status(self.owner, "p")["semantic"]["partitions"]
-            if item["state"] == "experimental"
+            if item["state"] == "enabled"
         ]
         return item
 
@@ -227,7 +227,7 @@ class EmbeddingJobCases:
         done = [
             item
             for item in self.store.status(self.owner, "p")["semantic"]["partitions"]
-            if item["state"] == "experimental"
+            if item["state"] == "enabled"
         ][0]
         self.assertNotIn("records_left", done)
         self.assertEqual(done["percent_indexed"], 100)
