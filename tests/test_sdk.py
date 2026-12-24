@@ -591,7 +591,7 @@ class SDKTests(unittest.TestCase):
             capture_output=True,
             timeout=30,
         )
-        self.assertEqual(run.returncode, 1)
+        self.assertEqual(run.returncode, 2)
         self.assertIn(b"invalid_binding", run.stderr)
 
     def test_lean_tool_schemas_take_no_bindings(self):
