@@ -711,7 +711,7 @@ class RefusalTests(unittest.TestCase):
             env=env,
             timeout=30,
         )
-        self.assertEqual(1, both.returncode)
+        self.assertEqual(2, both.returncode)
         self.assertIn("invalid_request", both.stderr)
 
 

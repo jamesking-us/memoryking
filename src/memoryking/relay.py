@@ -35,6 +35,7 @@ from memoryking.adapters.platform_support import (
     require_local_store,
     unix_stream_socket,
 )
+from memoryking.command_line import Parser
 from memoryking.domain.hints import hint
 from memoryking.domain.local import LocalError
 
@@ -144,7 +145,7 @@ def serve(
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="memoryking relay", description=__doc__.split("\n")[0])
+    parser = Parser(prog="memoryking relay", description=__doc__.split("\n")[0])
     parser.add_argument("--socket", type=Path, help="The daemon's socket")
     parser.add_argument(
         "--credential", type=Path, help="Private credential file whose token the client uses"

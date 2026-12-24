@@ -671,7 +671,7 @@ class SharedHTTPTests(unittest.TestCase):
         for version in HANDSHAKE_VERSIONS:
             self.assertEqual(200, send(version)[0], version)
         self.assertEqual(
-            "unknown_profile", json.loads(send("2025-11-25", "?profile=x")[1])["error"]
+            "tool_profile_unknown", json.loads(send("2025-11-25", "?profile=x")[1])["error"]
         )
 
     def test_the_stateless_2026_07_28_revision_lists_and_calls_tools(self):

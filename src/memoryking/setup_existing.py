@@ -110,6 +110,8 @@ def bridge_options(command: str, args: list[str]) -> argparse.Namespace | None:
             break
     if start is None:
         return None
+    # Abbreviations are read here, though the bridge takes none: an entry written by hand with
+    # one still says which store it means.
     parser = argparse.ArgumentParser(add_help=False, exit_on_error=False)
     for name in ("--socket", "--credential", "--project", "--store-profile", "--relay"):
         parser.add_argument(name)

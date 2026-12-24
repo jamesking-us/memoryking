@@ -879,7 +879,7 @@ class MemoryKing:
             mine = [
                 p
                 for p in status.get("partitions", [])
-                if p["project"] == project and p["current_model"] and p["state"] == "experimental"
+                if p["project"] == project and p["current_model"] and p["state"] != "disabled"
             ]
             if mine:
                 last = mine[0]

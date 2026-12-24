@@ -31,6 +31,7 @@ from memoryking.adapters.postgres_recovery import (
 from memoryking.adapters.postgres_store import PostgresStore
 from memoryking.adapters.shared_http import create_app
 from memoryking.adapters.shared_service import SharedService
+from memoryking.command_line import Parser
 from memoryking.contracts.canonical import canonical_bytes, load_strict
 from memoryking.domain.local import LocalError
 from memoryking.observability import LEVELS, configure
@@ -56,7 +57,7 @@ def dsn(path: Path) -> str:
 
 
 def parser() -> argparse.ArgumentParser:
-    result = argparse.ArgumentParser(description=__doc__)
+    result = Parser(description=__doc__)
     commands = result.add_subparsers(dest="command", required=True)
     for name in (
         "provision-roles",

@@ -26,6 +26,7 @@ from typing import Any
 
 from memoryking import hook_log, hook_spool, profiles
 from memoryking.adapters import local_client, platform_support
+from memoryking.command_line import Parser
 from memoryking.domain.local import LocalError
 from memoryking.relay_client import connect
 
@@ -443,14 +444,14 @@ def run(args: argparse.Namespace) -> int:
     return 0
 
 
-class QuietParser(argparse.ArgumentParser):
+class QuietParser(Parser):
     """A parser that raises `ValueError` on a bad command line instead of exiting."""
 
     def error(self, message: str) -> Any:
         raise ValueError(message)
 
 
-def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser) -> Any:
+def build_parser(parser_class: type[Parser] = Parser) -> Any:
     parser = parser_class(prog="memoryking", description=__doc__.split("\n")[0])
     add_global_arguments(parser)
     commands = parser.add_subparsers(dest="command", required=True)

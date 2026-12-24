@@ -1846,7 +1846,8 @@ class StoreCore:
             current = self.embedder is not None and row["fingerprint"] == self.embedder.fingerprint
             item: dict[str, Any] = {
                 "project": row["project"],
-                "state": row["state"],
+                # The stored word is from when the feature was new; the embedding protocol keeps it.
+                "state": "enabled" if row["state"] == "experimental" else row["state"],
                 "current_model": current,
                 "vectors": vectors,
                 "indexed_position": row["frontier"],

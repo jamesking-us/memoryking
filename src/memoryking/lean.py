@@ -583,6 +583,23 @@ def _latest(client: LocalClient, task: str, run: str | None) -> dict[str, Any] |
     return {"revision": checkpoint["revision"], "state": checkpoint["state"]}
 
 
+def resume(client: LocalClient, arguments: dict[str, Any], form: str) -> dict[str, Any]:
+    """The task's latest checkpoint, as the text a model reads or (`json`) the packet."""
+    return client.tool(
+        "memory_resume",
+        {
+            "action": "resume",
+            "args": {
+                "task": arguments["task"],
+                "run": arguments.get("run"),
+                "checkpoint": None,
+                "max_output_tokens": arguments.get("budget", 12000),
+                "format": form,
+            },
+        },
+    )
+
+
 def _event(source: str, text: str, observed_ms: int, project: str) -> str:
     return (
         "ev-"
@@ -1055,19 +1072,7 @@ def call(
             save_args["readers"] = sorted({principal, *arguments["share_with"]})
         return client.tool("memory_checkpoint", {"action": "save", "args": save_args})
     if name == "resume":
-        return client.tool(
-            "memory_resume",
-            {
-                "action": "resume",
-                "args": {
-                    "task": arguments["task"],
-                    "run": arguments.get("run"),
-                    "checkpoint": None,
-                    "max_output_tokens": arguments.get("budget", 12000),
-                    "format": "text",
-                },
-            },
-        )
+        return resume(client, arguments, "text")
     if name == "hand_off":
         latest = client.tool(
             "memory_resume",

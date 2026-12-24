@@ -1094,14 +1094,9 @@ cannot drift from what the service says. Codes are grouped by their first word.
 | `tool_input_limit` | Tool input exceeds the frame limit; shorten it. |
 | `tool_outside_declared_scope` | The tool touched a path outside its declared root. |
 | `tool_path_invalid` | Tool paths must be relative and normalized. |
+| `tool_profile_unknown` | The MCP profile is `lean` (the default) or `full`; select it with `?profile=` on the endpoint URL. |
 | `tool_readback_mismatch` | The file read back differs from what was written. |
 | `tool_target_exists` | The target file already exists. |
-
-## transition
-
-| Code | What to do |
-| --- | --- |
-| `transition_invalid` | That state change is not allowed. |
 
 ## transport
 
@@ -1125,7 +1120,6 @@ cannot drift from what the service says. Codes are grouped by their first word.
 
 | Code | What to do |
 | --- | --- |
-| `unknown_profile` | The MCP profile is `lean` (the default) or `full`; select it with `?profile=` on the endpoint URL. |
 | `unknown_tool` | No tool with that name; call tools/list for the catalog. |
 
 ## unrelated

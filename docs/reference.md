@@ -52,9 +52,9 @@ Version 1.0 makes the promise below; until then a release may still change any o
 
 | Surface | What you can rely on | What may change |
 | --- | --- | --- |
-| Command line: `memoryking`, `memoryking mcp`, `memoryking-hook` | Commands, options, arguments and their accepted values, except those named experimental below. Write options in full: an abbreviation (`--proj`) works today but is not covered, because a new option can make it ambiguous. | Defaults such as budgets and time limits, with a changelog entry. The wording of `--help`. |
-| Output of a command | The JSON a command prints, with `--json` or always (`capture`, `init`, `backup`, `restore`, `gc`, `credential issue`, `request` and others): fields and types. Refusals: `{"error", "hint"}` as JSON on stderr. | Text is for people and may change in any release, including the text of `status`, `doctor`, `setup`, `recall` and `grep`. The entries of a map of counts (`capacity`, `jobs`, `by_status`). |
-| Exit codes | `0`: done. `1`: it ran and something is wrong (`doctor` with a failed check, `vault import` with files skipped, `semantic enable` that could not enable), or the MCP bridge could not start. `2`: refused, or the command line was not understood. A hook (`memoryking hook`, `memoryking-hook`) never exits `2`, which a host reads as "block this": whatever went wrong is on stderr and it exits `0`, or `1` with `--strict`. | Nothing. |
+| Command line: `memoryking`, `memoryking mcp`, `memoryking-hook` | Commands, options, arguments and their accepted values, except those named experimental below. Options are written in full: a shortened one (`--proj`) is refused, because a later option could make it mean something else. | Defaults such as budgets and time limits, with a changelog entry. The wording of `--help`. |
+| Output of a command | The JSON a command prints, with `--json` or always (`capture`, `init`, `backup`, `restore`, `gc`, `credential issue`, `request` and others): fields and types. Refusals: `{"error", "hint"}` as JSON on stderr. | Text is for people and may change in any release, including the text of `status`, `doctor`, `setup`, `recall` and `grep`; `setup` has no JSON form. The `detail` of a check in `doctor --json` is such text; its `level` is `ok`, `warn`, `fail` or `skip`. The entries of a map of counts (`capacity`, `jobs`, `by_status`). |
+| Exit codes | `0`: done. `1`: it ran and something is wrong (`doctor` with a failed check, `vault import` with files skipped, `semantic enable` that could not enable). `2`: refused, the MCP bridge could not start, or the command line was not understood. A hook (`memoryking hook`, `memoryking-hook`) never exits `2`, which a host reads as "block this": whatever went wrong is on stderr and it exits `0`, or `1` with `--strict`. | Nothing. |
 | Lean memory tools (`memoryking mcp`, the default) | Tool names, their arguments and limits; a reply is one text; a refusal is a JSON object with `error` and `hint`. | Descriptions and the wording and layout of a reply: a model reads them. A program uses `--json` or the full tools. |
 | Full memory tools (`--profile full`) | The same, and the fields of the JSON results. | A receipt's `diagnostics`, which explain how a briefing was put together. |
 | Commands in a host's files | Every hook and MCP bridge command line that `memoryking setup` or `hooks install` of any release wrote, and the bridge lines the guides gave before `setup` existed. They are accepted for all of 1.x, with no deprecation. | What a new `setup` run writes. What a hook adds to a session is text for a model. |
@@ -67,7 +67,7 @@ Version 1.0 makes the promise below; until then a release may still change any o
 
 ### What is experimental
 
-- **Commands:** `consolidate`, `draft-proposals`, `egress-audit`, `unreviewed`, and `embeddings` (use `semantic`). **Options:** `--egress-policy`, `--provider` and `--model` wherever they appear, and the `--consolidate-...` options of `serve`; also the egress policy file.
+- **Commands:** `consolidate`, `draft-proposals`, `egress-audit`, `unreviewed`, and `embeddings` (deprecated: use `semantic`). **Options:** `--egress-policy`, `--provider` and `--model` wherever they appear, and the `--consolidate-...` options of `serve`; also the egress policy file.
 - **The file `memoryking report` writes:** its fields may change until 1.0, and are then stable like other JSON; the command and its options are stable. That it holds no text, names or paths will not change.
 - **Protocols:** embedding, processing, experience (procedures, outcomes, ranking), inference, knowledge, repository, inspection and viewer, and the Python client's methods for them (`embedding`, `processing`, `experience`, `inference_status`, `knowledge`, `repository`, `inspection`, `atlas`, `user`, `user_project`). The commands `review`, `pin`, `trust`, `health`, `influence` and `user`, which use some of them, are stable, and so are the arguments of `memory_feedback`.
 - **The shared PostgreSQL service:** `memoryking-shared`, its HTTP routes, its image and Compose file. It has not been qualified in production. Its database and archives are still upgraded as described below.
@@ -92,7 +92,7 @@ Internal: the dashboard's pages and its other routes, `memoryking relay` and wha
 - **Deprecated** means that it still works and has a replacement. It keeps working for the rest of the major version and for at least six months after the release that deprecated it. You are told in three places: a **Deprecated** section of that release's changelog, this page, and a line on stderr when a command uses it (for a tool argument, its description says so). A hook never prints such a line, because a host may show it or give it to a model.
 - **The exception** is a security fix that cannot keep the old behavior. It may come in any release, and the changelog says what breaks.
 
-Nothing is deprecated today.
+Deprecated today: the command `embeddings`, since 0.10.0. `memoryking semantic enable`, `disable`, `rebuild` and `status` do its work. It was always experimental, so it goes in 1.0 without the wait above.
 
 ### What checks this
 

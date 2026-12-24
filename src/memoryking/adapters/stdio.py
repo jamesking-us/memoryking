@@ -19,6 +19,7 @@ from typing import Any, BinaryIO, Callable
 from memoryking import daemon, profiles, session_bindings
 from memoryking.adapters import mcp_common
 from memoryking.adapters.mcp_common import LEAN_VALIDATORS
+from memoryking.command_line import Parser
 from memoryking.contracts.canonical import ContractError, canonical_bytes, load_strict
 from memoryking.domain.hints import hint
 from memoryking.domain.local import LocalError
@@ -216,7 +217,7 @@ def relayed_client(args: argparse.Namespace) -> Callable[[], LocalClient]:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = Parser(description=__doc__)
     parser.add_argument("--socket", type=Path, help="Default: the store profile's socket")
     parser.add_argument("--credential", type=Path, help="Default: the store profile's credential")
     parser.add_argument("--project", help="The project; with --per-folder, omit it")
@@ -336,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
         code = exc.code if isinstance(exc, LocalError) else "transport_unavailable"
         detail = dict(exc.detail) if isinstance(exc, LocalError) else {}
         print(json.dumps({"error": code, "hint": hint(code), **detail}), file=sys.stderr)
-        return 1
+        return 2
     return 0
 
 

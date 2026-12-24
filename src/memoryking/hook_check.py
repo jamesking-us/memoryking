@@ -19,6 +19,8 @@ sections below); `host_findings` gives the store doctor a line per host that has
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -1097,8 +1099,59 @@ def shlex_join(words: list[str]) -> str:
     return shlex.join(words)
 
 
+LEVELS = {"FAIL": "fail", "WARN": "warn", "pass": "ok", "skip": "skip"}
+# What makes the check exit 1 without the word FAIL in its line.
+FAILED = (
+    "hooks replay: FAIL",
+    "hooks: none found",
+    "MCP bridge: not found",
+    "store: could not be compared",
+    "store side: not reachable",
+    "MemoryKing is not set up",
+)
+
+
+def as_checks(lines: list[str]) -> tuple[list[dict[str, str]], str | None]:
+    """The lines these checks print as the entries of `doctor --json` (a level, a name and a
+    detail), and the next step they name."""
+    checks: list[dict[str, str]] = []
+    step = None
+    for line in lines:
+        first, _, rest = line.partition(" ")
+        level = LEVELS.get(first.rstrip(":"))
+        text = line if level is None else rest
+        if line.startswith(FAILED):
+            level = "fail"
+        name, colon, detail = text.partition(": ")
+        if level is None and name == "next step":
+            step = detail
+            continue
+        if first == "FAIL:" or not colon or " in " in name or len(name.split()) > 6:
+            # A sentence, or a name that carries a path: it has no short name of its own.
+            name, detail = ("hooks" if "hook" in text else "host"), text
+        checks.append({"level": level or "ok", "name": name, "detail": detail})
+    return checks, step
+
+
 def doctor(args: Any) -> int:
-    """`memoryking doctor` where the store is behind a relay (Windows), or `--replay-hooks`."""
+    """`memoryking doctor` where the store is behind a relay (Windows), `--host`, or
+    `--replay-hooks`. With `--json` the same checks as one object: `passed`, `checks`,
+    `next_step`, and on Windows `store_side`, what `doctor --json` says there."""
+    if not getattr(args, "json", False):
+        return _doctor(args)
+    said = io.StringIO()
+    args.store_side = None
+    with contextlib.redirect_stdout(said):
+        status = _doctor(args)
+    checks, step = as_checks([line for line in said.getvalue().splitlines() if line.strip()])
+    result: dict[str, Any] = {"passed": status == 0, "checks": checks, "next_step": step}
+    if args.store_side is not None:
+        result["store_side"] = args.store_side
+    print(json.dumps(result, sort_keys=True))
+    return status
+
+
+def _doctor(args: Any) -> int:
     from memoryking import __version__
     from memoryking.adapters.platform_support import LOCAL_STORE_SUPPORTED
     from memoryking.domain.local import LocalError
@@ -1178,12 +1231,20 @@ def doctor(args: Any) -> int:
     from memoryking.setup_windows import on_store_side, quiet
 
     owner = profile.removesuffix("-agent")  # the daemon query needs the owner credential
-    done = quiet(on_store_side(kind, name, "-m", "memoryking", "--profile", owner, "doctor"))
+    asked = ["-m", "memoryking", "--profile", owner, "doctor"]
+    structured = getattr(args, "json", False)
+    done = quiet(on_store_side(kind, name, *asked, *(["--json"] if structured else [])))
     report = done.stdout.decode("utf-8", errors="replace").strip()
-    print(
-        "store-side checks:"
-        + ("\n  " + report.replace("\n", "\n  ") if report else " none reported")
-    )
+    if structured:
+        try:
+            args.store_side = json.loads(report)
+        except ValueError:
+            print("WARN store-side checks: none reported")
+    else:
+        print(
+            "store-side checks:"
+            + ("\n  " + report.replace("\n", "\n  ") if report else " none reported")
+        )
     if done.returncode != 0:
         print("next step: fix the store-side finding above")
         return 1

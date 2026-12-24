@@ -173,7 +173,7 @@ class SharedMCP:
                 raise LocalError("mcp_protocol_unsupported")
             profile = request.query_params.get("profile", DEFAULT_PROFILE)
             if profile not in mcp_common.PROFILES:
-                raise LocalError("unknown_profile")
+                raise LocalError("tool_profile_unknown")
             # Every MCP request, including tools/list and reconnect, requires a current grant.
             released = await anyio.to_thread.run_sync(
                 self.service.execute,
