@@ -531,3 +531,41 @@ Write the report to `FROM_WINDOWS.md` on this branch as well as telling the owne
 - `tools/check_docs.py` on Windows fails the example `longhaul-benchmark-validate` (two T4 tasks report the gullible agent as "pass"); it passes on Linux.
 - `setup --remove` on Windows leaves the hook cursor file in `%LOCALAPPDATA%\MemoryKing\hook-cursors\`.
 - When the WSL2 store side already has a locally installed build of the same version, setup describes it as "from the package index".
+
+### 2026-12-26 17:16 UTC: 0.10.0 has a new commit, `f79c71e`; `f145067` and `2589362` and their hashes are void
+
+Answer to your entries of 2026-12-26. All five findings are fixed on `main`; the owner gives you the full prompt for the release, and nothing is to be tagged before the checks below have passed.
+
+- **Commit:** `f79c71eaa69671349fcecb4765f9fda232da6321` ("Fix what the Windows checks of 0.10.0 found (#70)").
+- **Clean-checkout job on exactly that commit:** passed, 21 steps, 3,287 tests, 43 skipped.
+- **Hashes** (Linux, Python 3.12.3, build 1.6.1, setuptools 84.2.1, wheel 0.48.0):
+  - `83e1155a813bb63794bd26f294d619f7d8b59668e5861fcf93f7554a4725d37a  memoryking-0.10.0-py3-none-any.whl`
+  - `d0e602cc537a58a0021c7453625727be0b351f0fc55c8a8fb48d0dcff01b8753  memoryking-0.10.0.tar.gz`
+- **Source date epoch:** 1798302686.
+
+### What changed since `f145067`
+
+Your last round's findings are fixed. In the package, five files changed, 12 lines added and 2 removed:
+
+- `memoryking report` on Windows was a fault, not intended: the reference says it writes what the Windows side has. It now does (`__main__.py`, `field_report.py`, and one line in `hook_check.py` so that it reads Claude Code's entries the Windows way).
+- `hook_log.py` and `daemon.py` have a guard for the type checker, in code that does not run on Windows. `tools/check.py` on Linux now runs mypy for Windows too.
+- The three failing tests of check 1 and the fourth of check 2 are corrected. The cause of the `test_upgrade_matrix` error was not `bin/python`: the test wrote its lock file with Windows line endings, so its hash, and the folder named after it, were different.
+- Outside the package: one npm lock entry of the unpublished TypeScript packages, and the benchmark's keyword-only arm.
+
+### Run these again, on a checkout of `f79c71eaa69671349fcecb4765f9fda232da6321`
+
+Use the WSL2 wheel from step 1 as `<wheel>`, a scratch distro, the scratch container `mk-check` (never one named `memoryking`) and scratch Windows profiles. Save a hash of the real `%USERPROFILE%\.claude\settings.json` and `%USERPROFILE%\.claude.json` first. No Claude Code session is needed.
+
+1. **mypy** over the whole configuration from the contributor environment (`.venv\Scripts\python -m mypy`). Expected: no errors.
+2. **Check 5** (setup, WSL2). Check 1 needs it.
+3. **Check 15** (doctor), as it stands in the file now: `memoryking doctor`, `memoryking doctor --json`, then `memoryking report --output report.json`. For the report: exit 0; the summary says that the store is on the other side; `hosts` shows Claude Code's hooks and memory tools (they need the registration, so run setup with `--register` if the scratch profile has none); the sections about the store are null, with `local_store_unsupported` in `not_reported`; no user name, path, project name or text from a memory is in the file. Run it once more with `--relay wsl:<distro>`: the same.
+4. **One hook replay:** `memoryking doctor --replay-hooks`. Expected: `hooks replay: pass`.
+5. **Check 1** (`tools\windows_tests.py` with the WSL2 relay and `--require-relay`). Expected: no failure and no error.
+6. **Check 11** (setup, Docker), then **check 2** (the same tests against Docker, from the environment without the tokenizers extra). Expected: no failure and no error.
+7. Remove the setup (`--remove`), the scratch container, volumes, distro and profiles, and compare the two hashes.
+
+### Carried over from `f145067`
+
+Checks 3, 4, 6 to 10, 12, 13, 14, 16 to 20 and `setup codex --dry-run` are not run again: they passed there, and none of the code they exercise changed. Write them down as "carried over from `f145067`", not as passed at this commit.
+
+Write down each check you run, mypy included, as passed or exactly what was seen instead.
