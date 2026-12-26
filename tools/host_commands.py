@@ -106,6 +106,8 @@ if mode.startswith("windows"):
         say["install"] = "installed"
     def stored(kind, name, args, say, *key):
         say["store"] = "created"
+        if len(key) > 1:  # since 0.10.0: also what this side has, and the reply as it came
+            return {"agent_profile": "default-agent", "project": args.project}
         if key:
             return "default-agent", args.project
         return "default-agent"
@@ -160,7 +162,7 @@ def order(tag: str) -> tuple[Any, ...]:
     return int(major), int(minor), int(patch), stage or "z", int(number or 0)
 
 
-def runs(tag: str, source: Path) -> list[tuple[str, list[str]]]:
+def runs(source: Path) -> list[tuple[str, list[str]]]:
     planned = []
     if (source / "memoryking/setup_host.py").exists():
         for host in ("claude-code", "codex", "grok-build", "generic"):
@@ -183,6 +185,28 @@ NOT_YET = (
 )
 
 
+def probe(source: Path, home: Path, mode: str, words: list[str]) -> dict[str, Any]:
+    """One run of the code in `source`: its exit code, error, bridge and hook commands."""
+    # The launcher is the bare `memoryking` where that is on PATH, else this Python.
+    on_path = [] if mode == "setup-off-path" else [str(Path(sys.executable).parent)]
+    done = subprocess.run(
+        [sys.executable, "-c", PROBE, mode, *words, *(["--no-semantic"] * (mode != "install"))],
+        cwd=home,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        env={
+            "PATH": os.pathsep.join([*on_path, "/usr/bin", "/bin"]),
+            "HOME": str(home),
+            "PYTHONPATH": str(source),
+            "PYTHONDONTWRITEBYTECODE": "1",
+        },
+    )
+    if done.returncode:
+        raise SystemExit(f"{mode} {words}: {done.stderr[-2000:]}")
+    return json.loads(done.stdout.splitlines()[-1])
+
+
 def collect(tag: str, work: Path) -> dict[str, Any]:
     archive = subprocess.run(
         ["git", "archive", tag, "src"], cwd=ROOT, capture_output=True, check=True
@@ -195,25 +219,8 @@ def collect(tag: str, work: Path) -> dict[str, Any]:
     found: dict[str, list[Any]] = {"bridge": [], "hook": []}
     if tag in BY_HAND:
         found["bridge"] += [HAND_WRITTEN, [*HAND_WRITTEN, "--profile", "lean"]]
-    for mode, words in runs(tag, source):
-        # The launcher is the bare `memoryking` where that is on PATH, else this Python.
-        on_path = [] if mode == "setup-off-path" else [str(Path(sys.executable).parent)]
-        done = subprocess.run(
-            [sys.executable, "-c", PROBE, mode, *words, *(["--no-semantic"] * (mode != "install"))],
-            cwd=home,
-            capture_output=True,
-            text=True,
-            timeout=120,
-            env={
-                "PATH": os.pathsep.join([*on_path, "/usr/bin", "/bin"]),
-                "HOME": str(home),
-                "PYTHONPATH": str(source),
-                "PYTHONDONTWRITEBYTECODE": "1",
-            },
-        )
-        if done.returncode:
-            raise SystemExit(f"{tag} {mode} {words}: {done.stderr[-2000:]}")
-        reply = json.loads(done.stdout.splitlines()[-1])
+    for mode, words in runs(source):
+        reply = probe(source, home, mode, words)
         if reply["code"]:
             if not any(reason in reply["error"] for reason in NOT_YET):
                 raise SystemExit(f"{tag} {mode} {words}: {reply['error'][-2000:]}")
