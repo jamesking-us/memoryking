@@ -5,6 +5,7 @@ Every user-visible change, newest first. The **Unreleased** section is the draft
 ## Unreleased
 
 - The deployment guide's example image digest is 0.10.0's, and the upgrade check covers installations begun with 0.10.0.
+- Codex has been measured with real agents, on 0.10.0: finding one fact among 2,000 long sessions, MemoryKing passed 11 of 12 tasks, `grep` over the saved conversations 12 and no memory 0. `grep` read less in 10 of the 12; twelve tasks are too few to confirm a difference ([record](https://github.com/jamesking-us/memoryking/blob/main/benchmarks/longhaul/results/2026-12-26-t14-codex-bf67715.md)).
 
 ## 0.10.0 (2026-12-23)
 
