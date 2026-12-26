@@ -1528,3 +1528,5 @@ Seeded offline with no model, as in stage T13: one `memoryking` and one `log` st
 - `codex_stream.py` reads Codex's events and its session file into what the grader reads; `systems/memoryking.py` has `host_codex`, waits for the background saves (`settle`) and reads the hook log (`hook_runs`).
 - `codexhost --work DIR` checks the machine before any session, with no model call. `codexcheck --results DIR` lists the problems of the sessions run; `--records` checks that the run records hold no path and no long text.
 - `fake_codex.py --install DIR` puts the stand-in on a PATH. Its version says `stand-in`; a run with it is refused on a declared stage and named by `codexcheck`.
+
+**Record of this stage:** [results/2026-12-26-t14-codex-bf67715.md](results/2026-12-26-t14-codex-bf67715.md).
