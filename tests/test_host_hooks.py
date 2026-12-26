@@ -41,6 +41,11 @@ class StartNoteTests(unittest.TestCase):
         self.assertNotIn('--text "..."`', note)
         self.assertLess(len(note), 1100)
         self.assertIn("mcp__memoryking__remember", host_hooks.start_note("claude", "mcp"))
+        for host, grep in (("claude", "`mcp__memoryking__grep`"), ("codex", "`grep`")):
+            self.assertIn(f"or {grep} for every line", host_hooks.start_note(host, "mcp"))
+        # Codex loads a tool's description only when asked: one look for the four, not several.
+        self.assertIn("in one go", host_hooks.start_note("codex", "mcp"))
+        self.assertNotIn("in one go", host_hooks.start_note("claude", "mcp"))
 
 
 class HostHookTests(unittest.TestCase):

@@ -51,8 +51,10 @@ TOOLS: list[dict[str, Any]] = [
             "properties": {
                 "text": {**TEXT, "maxLength": 65536, "description": "What you observed."},
                 "source": {
-                    **IDENTIFIER,
-                    "description": "Where it came from, such as pytest or git. Default agent.",
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 1024,
+                    "description": "Where it came from, such as pytest or test-run. Default agent.",
                 },
                 "event": {
                     **IDENTIFIER,
@@ -117,8 +119,7 @@ TOOLS: list[dict[str, Any]] = [
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 32,
-                    "description": "At most this many items. Default: as many distinct items as fit the budget.",
+                    "description": "At most this many items, 32 at the most. Default: as many distinct items as fit the budget.",
                 },
                 "offset": {
                     "type": "integer",
@@ -502,8 +503,7 @@ TOOLS += [
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": 20,
-                    "description": "How many. Default 5.",
+                    "description": "How many, 20 at the most. Default 5.",
                 },
             },
             "additionalProperties": False,
@@ -902,6 +902,19 @@ def _feedback_revision(client: LocalClient, task: str, run: str, item: str) -> i
     return max(revisions, default=0)
 
 
+def source_name(given: str) -> str:
+    """`given` as the store keeps a source: letters, digits, `_` and `-`, at most 96.
+
+    A model writes "test run" or a path; that is a name to tidy, not a reason to refuse the
+    note. An address says that the text came from the web (`domain/provenance.py`)."""
+    if re.fullmatch(IDENTIFIER["pattern"], given):
+        return given
+    name = re.sub(r"[^a-z0-9_]+", "-", given.lower()).strip("-")
+    if "://" in given:
+        name = f"web-{name}"
+    return name[:96].strip("-") or "agent"
+
+
 def _remember(
     client: LocalClient, name: str, arguments: dict[str, Any]
 ) -> tuple[dict[str, Any], dict[str, Any] | None]:
@@ -909,7 +922,7 @@ def _remember(
     records to name, and the whole answer about them, if one came)."""
     if name == "correct":
         arguments = {"text": arguments["text"], "supersedes": arguments["memory"]}
-    source = arguments.get("source", "agent")
+    source = source_name(arguments.get("source", "agent"))
     # Replay needs identical bytes, so the default observed time is the day, not the
     # millisecond, and the derived event id folds the day in; the store's own event
     # log keeps the exact time of the capture.
@@ -969,7 +982,7 @@ def call(
                 "version": 1,
                 "incarnation": client.binding[-1],
                 "action": "catalog",
-                "args": {"project": client.project, "limit": arguments.get("limit", 5)},
+                "args": {"project": client.project, "limit": min(arguments.get("limit", 5), 20)},
             }
         )
     if name == "feedback":
@@ -996,7 +1009,7 @@ def call(
         if "task" in arguments:
             args["task"] = arguments["task"]
         if "limit" in arguments:
-            args["top_k"] = arguments["limit"]
+            args["top_k"] = min(arguments["limit"], 32)
         for name in ("offset", "match"):
             if name in arguments:
                 args[name] = arguments[name]
