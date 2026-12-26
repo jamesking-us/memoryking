@@ -2480,3 +2480,31 @@ Commit `f79c71eaa69671349fcecb4765f9fda232da6321`. Before the start: no `v0.10.0
 **After the checks.** Both setups removed with `--remove` (exit 0; the WSL2 profile's `settings.json` has its hash from before, the Docker profile's is gone as it did not exist before; no `MemoryKing` folder left under either scratch `LOCALAPPDATA`). The scratch container, its three volumes, the scratch image, the scratch distro, both scratch profiles and the build clone are removed. The real Claude Code `settings.json` and `.claude.json` have the same hashes as before this round. The real WSL2 store (same fingerprint, 106 files), the real `memoryking` container (same id, running) with its three volumes, and the real undo folder (4 files) are as they were.
 
 Next: the tag `v0.10.0` on `f79c71e`, then the owner is asked before the PyPI upload.
+
+### 2026-12-26 18:03 UTC: 0.10.0 is published
+
+**Tag.** `v0.10.0` (annotated, "MemoryKing 0.10.0") on `f79c71eaa69671349fcecb4765f9fda232da6321`, pushed.
+
+**Hashes from the WSL2 build (step 1), equal to the Linux ones:**
+
+- `83e1155a813bb63794bd26f294d619f7d8b59668e5861fcf93f7554a4725d37a  memoryking-0.10.0-py3-none-any.whl`
+- `d0e602cc537a58a0021c7453625727be0b351f0fc55c8a8fb48d0dcff01b8753  memoryking-0.10.0.tar.gz`
+
+**Windows checks.** At `f79c71e`: mypy, check 5, check 15 (doctor, `doctor --json`, the report, also with the relay named), one hook replay, check 1, check 11 and check 2 passed; details in the entry above. Carried over from `f145067`: checks 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 16, 17, 18, 19, 20 and `setup codex --dry-run`.
+
+**Step 4.**
+
+1. **PyPI: done.** The owner said "Upload it". https://pypi.org/project/memoryking/0.10.0/ ; the two hashes at `https://pypi.org/pypi/memoryking/0.10.0/json` equal `SHA256SUMS`.
+2. **Image: done.** `tools/image_rehearsal.py` passed at this commit (`memoryking 0.10.0`, ran as uid 1000). Pushed as `ghcr.io/jamesking-us/memoryking:0.10.0`, digest `sha256:9064027c59129157e47c11f02a9fdb5c5c9644c356b8aca890a3a4ac0930a58a`. An anonymous request for the manifest by that digest answers 200.
+3. **Signature: done, at the third attempt.** cosign v3.1.4, `cosign sign --timeout 30m` on the digest; the owner answered cosign's question and signed in each time. The first two attempts failed after "Token received!" with `oidc: token is expired`: this machine's clock was eight hours ahead of network time, and the sign-in token lives about a minute. The owner corrected the clock and the third attempt signed. `cosign verify` with the certificate identity and issuer from `docs/deployment.md` against the digest: exit 0, one signature, claims validated, transparency log entry verified, certificate verified.
+4. **GitHub release: done.** https://github.com/jamesking-us/memoryking/releases/tag/v0.10.0 ; notes are the changelog's `## 0.10.0 (2026-12-23)` section, then the install command, the image digest and the `cosign verify` line; `SHA256SUMS`, `RELEASE.json`, the wheel and the sdist attached; not a pre-release; the repository's latest release is `v0.10.0`.
+
+**Step 5, part C.**
+
+1. Fresh environment, `pip install memoryking==0.10.0` from PyPI: exit 0, `memoryking 0.10.0`; the wheel pip downloads has the hash `83e1155a…d37a`. `memoryking setup claude-code --project scratch --dry-run` with scratch `USERPROFILE`, `LOCALAPPDATA` and `HOME` (and the image by digest): exit 0, nothing of MemoryKing's written.
+2. Real setup from the published package and the published image by digest, in a scratch profile with the scratch container `mk-check`: exit 0 in 16.1 s, the container runs the image by that digest, `MemoryKing works: docker:mk-check, project app, version 0.10.0 on both sides`. `memoryking doctor --replay-hooks`: six steps pass, `hooks replay: pass`. `--remove`: exit 0, settings file gone again, no `MemoryKing` folder left.
+3. `docker pull` by digest works. The release page renders the notes, its ten links answer 200, the four files are attached, and the wheel downloaded from the page has the same hash. `https://pypi.org/pypi/memoryking/json`: latest 0.10.0, description type `text/markdown`, no relative links.
+
+**Not done.** `cosign verify` from a machine that did not sign: none is at hand here. The two commands after the tag (`tools/host_commands.py`, `tools/upgrade_matrix.py --release`) and the new digest in `docs/deployment.md` are left to the Linux side, as the brief says.
+
+**After.** The scratch container, volumes, distro, image, profiles and environments are removed. The real Claude Code `settings.json` and `.claude.json` have the hashes saved at the start of this round; the real WSL2 store (same fingerprint, 106 files), the real `memoryking` container (same id, running), its three volumes and the real undo folder (4 files) are as they were.
