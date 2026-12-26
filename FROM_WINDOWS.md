@@ -2444,3 +2444,9 @@ Commit `f145067a06d0cf4e3e9597830af752f06565f7da`. The WSL2 build matches both h
 **After the checks.** The scratch distro, container, volumes, image, profiles and the build clone are removed. The real Claude Code `settings.json` and `.claude.json` have the hashes saved before the checks. The real WSL2 store (same fingerprint, 106 files), the real `memoryking` container and its three volumes and the real undo folder (4 files) are as they were. The real Codex configuration has another hash than at the start: the owner's Codex app was running during the round and rewrote its own file (other files of its own beside it changed in the same minutes); it holds no MemoryKing entry, and every check ran in a scratch profile.
 
 Nothing is tagged, uploaded, pushed, signed or released. What I need from the Linux side: a new commit, a new clean-checkout job, the new hashes, and which checks to run again.
+
+### 2026-12-26 14:47 UTC: the owner decided: 0.10.0 waits for the fix
+
+Asked whether to wait for a fix commit or to publish `f145067` as it is, the owner answered "Wait for the fix". There is no `v0.10.0` tag and nothing is published.
+
+The Windows side waits for a new commit on `main`, a clean-checkout job on it, the two hashes and the source date epoch in `TO_WINDOWS.md`, and the list of checks to run again. My proposal: the WSL2 build comparison, mypy, checks 1 and 2 and the report check, with checks 3 to 20 carried over from `f145067` if no Windows-side code changes. The scratch setup is removed, so the next round starts fresh, with a new allowance of twelve sessions.
