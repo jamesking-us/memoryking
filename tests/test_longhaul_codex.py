@@ -352,7 +352,7 @@ class ConfigurationTests(unittest.TestCase):
             self.assertIn("--call-cap 40", doc)
             self.assertIn("--token-cap 40000000", doc)
             self.assertIn("--window-stop 90", doc)
-        self.assertIn("awaiting the owner's approval", stage)
+        self.assertIn("The owner approved the ceiling.", stage)
         for flag in re.findall(r"--[a-z-]{5,}", (LONGHAUL / "agent_codex.sh").read_text()):
             if flag in ("--json", "--sandbox", "--skip-git-repo-check"):
                 self.assertIn(flag, stage)
