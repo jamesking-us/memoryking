@@ -2367,3 +2367,36 @@ The owner said the date does not matter and to publish `3216592` as it stands, w
 **Not done:** `cosign verify` from a machine that did not sign (none at hand; it ran on the signing machine). The example digest in `docs/deployment.md` is for the Linux side to change to the one above.
 
 The scratch container, volumes and folders are removed. The real `memoryking` container and volumes, the real WSL2 store and the real undo folder are as they were.
+
+### 2026-12-26 13:50 UTC: Windows checks of `f145067` (0.10.0): mypy and check 1 fail, so there is no tag; the other checks are still running
+
+An early notice, so the Linux side can start. Commit `f145067a06d0cf4e3e9597830af752f06565f7da`, the head of `main`. Before the start: no `v0.10.0` tag, PyPI's latest 0.9.0. The full table follows in the next entry.
+
+**Build in WSL2: both hashes equal the Linux side's.** Fresh clone with `git -c core.autocrlf=false clone`, ordinary user, fresh contributor environment, Python 3.12.14, build 1.6.1, setuptools 84.2.1, wheel 0.48.0, source date epoch 1798149631, not dirty:
+
+- `4cc7486ad629551fa7b435f5942922bb8d9482b4df2b29f529c53328666e4b44  memoryking-0.10.0-py3-none-any.whl`
+- `8e230158bc3db7da9523c3bfe2fad5f7e9c7f66cdefad1f40863f74c1b1e8257  memoryking-0.10.0.tar.gz`
+
+**mypy on Windows: failed**, 3 errors in 2 files (173 source files checked, mypy 2.4.0, the locked environment):
+
+```
+src\memoryking\hook_log.py:73: error: Module has no attribute "O_NOFOLLOW"  [attr-defined]
+src\memoryking\hook_log.py:73: error: Module has no attribute "O_NONBLOCK"  [attr-defined]
+src\memoryking\daemon.py:335: error: Module has no attribute "getsid"; maybe "getpid" or "getppid"?  [attr-defined]
+```
+
+Both places are store-side code from `fbfd222`. At run time `hook_log.finish` returns early on Windows (`LOCAL_STORE_SUPPORTED`), so I see no fault for a user, only for the type check.
+
+**Check 1 (`tools\windows_tests.py -v --relay wsl:mk-check ... --require-relay`): failed.** Exit 1, 2,118 tests in 269 s, `FAILED (failures=2, errors=1, skipped=1683)`, last line `the real-relay tests ran against wsl:mk-check`, both `WindowsPerFolderRelayTests` ok, no `store_extras_mismatch`. The three:
+
+1. `test_upgrade_matrix.EnvironmentTests.test_another_release_needs_its_own_built_once_and_offline_says_so`: ERROR at `tests/test_upgrade_matrix.py` line 64, in `matrix.environment_of(self.lock, self.root, True)`: `upgrade_matrix.StepError: its dependencies differ from this environment and <temp>\tmp...\a6e0ea8e52560d5e does not exist; run once without --offline to build it`. The test builds its expected path as `kept / "bin" / "python"`, the POSIX layout of a virtual environment.
+2. `test_codex_limits.TrustTests.test_each_state_of_the_review`: FAIL. Expected `(True, 'reviewed in Codex (<temp>\mk-cxt-...\config.toml)')`, got `(False, 'whether Codex runs these hooks could not be read from <temp>\mk-cxt-...\config.toml: Codex skips a hook until you have reviewed it; ...')`. My reading: the test's `review` helper writes the hooks file's Windows path, backslashes and all, inside a quoted TOML key (`[hooks.state."<path>:<label>:<at>:0"]`), and a backslash in a basic TOML string is an escape, so the file does not parse.
+3. `test_codex_limits.TrustTests.test_the_store_doctor_warns`: FAIL, `AssertionError: 'ok' != 'warn'`. It uses the same helper.
+
+All three are in tests new since 0.9.0. Whether Codex itself writes such a key with backslashes on Windows I have not checked; setup refuses Codex on Windows anyway.
+
+**Passed so far:** check 3 (11 documents, 7 examples, 23 not applicable, no `Example failed`), check 4, check 5 (26.9 s, `version 0.10.0 on both sides`), check 6 (both wordings), and `memoryking setup codex --dry-run`, which stops with `windows_host_unsupported`, exit 2, hint "On Windows, `memoryking setup` covers Claude Code only. Run Codex, Grok Build or another host inside WSL2 and set it up there with `memoryking setup HOST`."
+
+Nothing is tagged, uploaded, pushed, signed or released. I am running the remaining checks so that one fix commit can cover everything found.
+
+A note on times: this machine's clock is eight hours ahead of network time again, so timestamps written by the checks (backup names and the like) are eight hours late. The heading above is network time.
