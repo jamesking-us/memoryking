@@ -203,7 +203,10 @@ class TrustTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory(prefix="mk-cxt-")
         self.addCleanup(temp.cleanup)
-        self.home = Path(temp.name)
+        # The backslash is a folder of its own on Windows and part of a name elsewhere: either
+        # way the key of a review holds one, which TOML reads as an escape unless it is written so.
+        self.home = Path(temp.name) / "of\\user"
+        self.home.mkdir(parents=True)
         self.hooks, self.config = self.home / "hooks.json", self.home / "config.toml"
         commands = {
             k: f"/py -m memoryking.hook_cli hook {k} --host codex" for k in host_hooks.KINDS
@@ -221,7 +224,8 @@ class TrustTests(unittest.TestCase):
             at = len(self.section[event]) - 1
             group = self.section[event][at]
             mark = codex_trust.definition_hash(event, group.get("matcher"), group["hooks"][0])
-            lines += [f'[hooks.state."{self.hooks}:{label}:{at}:0"]', f'trusted_hash = "{mark}"']
+            key = json.dumps(f"{self.hooks}:{label}:{at}:0")  # a TOML string, with its escapes
+            lines += [f"[hooks.state.{key}]", f'trusted_hash = "{mark}"']
             lines += [f"{k} = {v}" for k, v in more.items()]
         self.config.write_text("\n".join(lines) + "\n")
 

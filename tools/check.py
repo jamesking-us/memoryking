@@ -46,6 +46,8 @@ def main():
         [sys.executable, "-m", "ruff", "check", "src", "tools", "tests", "examples"],
         [sys.executable, "-m", "ruff", "format", "--check", "src", "tools", "tests", "examples"],
         [sys.executable, "-m", "mypy"],
+        # What a Windows check would say of the types, before a Windows session has to.
+        [sys.executable, "-m", "mypy", "--platform", "win32"],
         ["npm", "run", "format:check"],
         ["npm", "test"],
         # Windows has no store: its runner reports the store's refusal as a reasoned skip.

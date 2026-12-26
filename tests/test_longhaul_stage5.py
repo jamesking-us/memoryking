@@ -42,7 +42,9 @@ class ArmOptionTests(unittest.TestCase):
         self.assertEqual(semantic.version, plain.version)
         with mock.patch.dict(os.environ, {"LONGHAUL_MEMORYKING_MODELS": "/m"}):
             self.assertEqual(semantic._env()["MEMORYKING_MODELS"], "/m")
-            self.assertNotIn("MEMORYKING_MODELS", {k for k in plain._env() if k not in os.environ})
+        with mock.patch.dict(os.environ, {"MEMORYKING_MODELS": str(MODELS)}):
+            # whatever model the machine has, the plain arm finds none
+            self.assertFalse(Path(plain._env()["MEMORYKING_MODELS"]).exists())
 
     def test_the_receipt_trace_says_whether_the_semantic_channel_contributed(self):
         note = mk.MemoryKing._dense_note

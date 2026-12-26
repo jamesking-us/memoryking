@@ -202,6 +202,66 @@ class PlatformBranchTests(unittest.TestCase):
                 self.assertEqual(0, __main__.main())
         self.assertEqual([setup_windows, setup_host], called)
 
+    def test_a_report_on_windows_holds_this_side_and_says_where_the_rest_is(self):
+        from memoryking import __main__
+
+        home, out = self.root / "home", self.root / "report.json"
+        (home / ".claude").mkdir(parents=True)
+        shell = f"C:/py.exe -m memoryking.hook_cli --relay {SPEC} --relay-profile default-agent"
+        hook = {"type": "command", "command": f"{shell} hook prompt --host claude"}
+        settings = {"hooks": {"UserPromptSubmit": [{"hooks": [hook]}]}}
+        (home / ".claude" / "settings.json").write_text(json.dumps(settings), encoding="utf-8")
+        bridge = {
+            "type": "stdio",
+            "command": "C:/py.exe",
+            "args": ["-m", "memoryking", "mcp", "--relay", SPEC]
+            + ["--relay-profile", "default-agent", "--per-folder"],
+        }
+        servers = {"mcpServers": {"memoryking": bridge}}
+        (home / ".claude.json").write_text(json.dumps(servers), encoding="utf-8")
+        away = {name: str(home / name) for name in ("CODEX_HOME", "GROK_HOME", "LOCALAPPDATA")}
+        for more in ([], ["--relay", SPEC, "--relay-profile", "default-agent"]):
+            said = io.StringIO()
+            with (
+                mock.patch.object(platform_support, "LOCAL_STORE_SUPPORTED", False),
+                mock.patch.object(hook_check, "on_windows", return_value=True),
+                mock.patch.dict(os.environ, {"HOME": str(home), "USERPROFILE": str(home), **away}),
+                mock.patch.object(Path, "cwd", return_value=self.repo),
+                mock.patch.object(
+                    sys, "argv", ["memoryking", *more, "report", "--output", str(out)]
+                ),
+                contextlib.redirect_stdout(said),
+            ):
+                os.environ.pop("CLAUDE_CONFIG_DIR", None)
+                self.assertEqual(0, __main__.main())
+            report = json.loads(out.read_text(encoding="utf-8"))
+            self.assertEqual("none", report["authority"])
+            self.assertEqual("local_store_unsupported", report["not_reported"]["authority"])
+            self.assertEqual("local_store_unsupported", report["not_reported"]["records"])
+            for name in ("service", "store", "records", "semantic", "hook_runs"):
+                self.assertIsNone(report[name], name)
+            claude = report["hosts"]["claude-code"]
+            self.assertEqual(["prompt"], claude["hooks"])
+            self.assertTrue(claude["memory_tools"])
+            self.assertIn({"check": "claude_hooks", "level": "ok", "error": None}, report["doctor"])
+            self.assertIn("run it there for the rest", said.getvalue())
+            text = out.read_text(encoding="utf-8")
+            for private in (self.root.name, "py.exe", "Ubuntu", "default-agent"):
+                self.assertNotIn(private, text)
+
+    def test_a_command_that_opens_a_store_is_still_refused_on_windows(self):
+        from memoryking import __main__
+
+        said = io.StringIO()
+        words = ["memoryking", "init", "--store", "s", "--control", "c"]
+        with (
+            mock.patch.object(platform_support, "LOCAL_STORE_SUPPORTED", False),
+            mock.patch.object(sys, "argv", words),
+            contextlib.redirect_stderr(said),
+        ):
+            self.assertEqual(2, __main__.main())
+        self.assertEqual("local_store_unsupported", json.loads(said.getvalue())["error"])
+
 
 class InstallWordingTests(unittest.TestCase):
     """The store side's install, as `sh` runs it there, says where the installed build came

@@ -440,7 +440,7 @@ When something does not work and `memoryking doctor` does not settle it, a repor
 memoryking report
 ```
 
-1. Run it on the machine that has the store, in the folder where the problem shows (a folder can have hooks of its own). With a profile of another name than `default`, use `memoryking --profile NAME report`. Use the owner's profile, not an agent's, whose report covers only what that agent may read. On Windows, run it inside WSL2 or the container.
+1. Run it on the machine that has the store, in the folder where the problem shows (a folder can have hooks of its own). With a profile of another name than `default`, use `memoryking --profile NAME report`. Use the owner's profile, not an agent's, whose report covers only what that agent may read. On Windows, run it inside WSL2 or the container, where the store is; run on Windows itself it still writes a file, but only with the versions, hosts and hooks of that side.
 2. Leave things as they are first: the service need not run, and a damaged or older store is reported as far as it can be read. The report starts and repairs nothing.
 3. Read `memoryking-report.json`. It holds counts, sizes, times, versions and MemoryKing's own codes: how many records of which length and age, the state of the word index and of semantic indexing, how long the hooks took and what they failed with, how full the briefings were, and what `doctor` finds. It has no field for text, so no note, question, project, folder, file, host, user or profile name, path or credential is in it. The [reference](reference.md#the-field-report) lists every field.
 4. Send the file yourself, to whomever you ask for help. MemoryKing sends nothing.

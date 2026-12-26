@@ -46,7 +46,7 @@ class EnvironmentTests(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
         self.lock = self.root / "requirements-core.lock"
-        self.lock.write_text(LOCK)
+        self.lock.write_bytes(LOCK.encode())  # its hash names the environment
 
     def test_this_environment_runs_a_release_whose_pins_it_has(self):
         self.assertEqual({"attrs": "26.1.0"}, matrix.pins(self.lock))
