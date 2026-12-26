@@ -260,6 +260,10 @@ class MemoryKing:
             env["MEMORYKING_MODELS"] = os.environ.get(
                 "LONGHAUL_MEMORYKING_MODELS", "/tmp/mk-models"
             )
+        else:
+            # A model in the user's own directory would be loaded without a flag, and this arm
+            # would turn semantic part way through a run: it looks where there is none.
+            env["MEMORYKING_MODELS"] = str((self.root or Path("/nonexistent")) / "no-models")
         return env
 
     # -------------------------------------------------------------- lifecycle
