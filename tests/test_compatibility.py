@@ -9,6 +9,7 @@ import json
 import re
 import shlex
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -17,7 +18,7 @@ sys.path.insert(0, str(ROOT))
 
 from memoryking import __main__, __version__, hook_cli  # noqa: E402
 from memoryking.adapters import platform_support, stdio  # noqa: E402
-from tools import compatibility  # noqa: E402
+from tools import compatibility, host_commands  # noqa: E402
 
 HOST_COMMANDS = ROOT / "tests/fixtures/compatibility/host_commands.json"
 REFERENCE = ROOT / "docs/reference.md"
@@ -256,6 +257,21 @@ class HostCommandTests(unittest.TestCase):
         self.assertLessEqual(dated - {f"v{__version__}"}, held)
         for kind in ("bridge", "hook"):
             self.assertTrue(any(item["kind"] == kind for item in self.items))
+
+    @unittest.skipUnless(platform_support.LOCAL_STORE_SUPPORTED, "runs setup for a local store")
+    def test_the_collector_can_read_what_this_code_writes(self) -> None:
+        """Else recording a release fails only once it is tagged."""
+        for mode, words in (
+            ("setup", ["claude-code", "--project", "demo"]),
+            ("windows", ["claude-code", "--project", "demo"]),
+            ("windows-exec", ["claude-code"]),
+            ("install", host_commands.INSTALLS[0]),
+        ):
+            with self.subTest(mode=mode), tempfile.TemporaryDirectory() as home:
+                reply = host_commands.probe(ROOT / "src", Path(home), mode, words)
+                self.assertEqual(reply["code"], 0, reply["error"])
+                self.assertTrue(reply["hook"])
+                self.assertEqual(bool(reply["bridge"]), mode != "install")
 
     def test_a_command_no_release_wrote_is_refused(self) -> None:
         with self.assertRaises(Refused):
