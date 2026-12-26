@@ -2400,3 +2400,47 @@ All three are in tests new since 0.9.0. Whether Codex itself writes such a key w
 Nothing is tagged, uploaded, pushed, signed or released. I am running the remaining checks so that one fix commit can cover everything found.
 
 A note on times: this machine's clock is eight hours ahead of network time again, so timestamps written by the checks (backup names and the like) are eight hours late. The heading above is network time.
+
+### 2026-12-26 14:01 UTC: Windows checks of `f145067` (0.10.0), complete: mypy, check 1 and check 2 fail, the report does not run on Windows; everything else passed; no tag
+
+Commit `f145067a06d0cf4e3e9597830af752f06565f7da`. The WSL2 build matches both hashes (entry above). The WSL2 wheel was `<wheel>` throughout; scratch distro and scratch container `mk-check`, scratch Windows profiles. Claude Code 2.1.352.
+
+**Failed or not as expected**
+
+| What | Seen |
+| --- | --- |
+| mypy | failed: 3 errors in 2 files (`hook_log.py:73` `O_NOFOLLOW`, `O_NONBLOCK`; `daemon.py:335` `getsid`), listed in the entry above |
+| 1, WSL2 relay | failed: exit 1, 2,118 tests, `FAILED (failures=2, errors=1, skipped=1683)`; the three tests are in the entry above. Last line `the real-relay tests ran against wsl:mk-check`, both `WindowsPerFolderRelayTests` ok, no `store_extras_mismatch` |
+| 2, Docker relay | failed: exit 1, 2,118 tests in 294 s, `FAILED (failures=2, errors=2, skipped=1684)`, last line `the real-relay tests ran against docker:mk-check`, no `store_extras_mismatch`. The same three tests as check 1, and one more: `test_recall_cost.SameResultTests.test_tokens_counted_by_piece_are_the_tokens_of_the_whole`, ERROR, `importlib.metadata.PackageNotFoundError: No package metadata was found for tiktoken` raised from `src/memoryking/adapters/token_count.py` line 24. Check 2 runs from an environment without the tokenizers extra, to match the image; this test needs the extra and does not skip without it |
+| `memoryking report --output report.json` on Windows | not as the brief expects: it stops with `{"error": "local_store_unsupported", "hint": "Windows runs the agent-side tools but not the memory store: run the store in WSL2 or Docker Desktop (deployment guide, Windows)."}`, exit 2, and writes no file. The same with `--relay wsl:mk-check`, and the same with a setup in place. So there is no Windows report to read |
+
+**Passed**
+
+| Check | Result |
+| --- | --- |
+| 3, documentation examples | passed: 11 documents, 7 executable examples, 23 not applicable on Windows, no `Example failed` |
+| 4, dry run | passed: settings hash unchanged, nothing on the store side |
+| 5, setup | passed: 26.9 s, `with the tokenizers extra`, one backup, `version 0.10.0 on both sides` |
+| 6, second run and wording | passed: `the same build as` the wheel; without `--wheel`: `a local build (not from the package index), kept as it is`; settings unchanged |
+| 7, two repositories | passed: told in `app\sub`; the session in `beta` did not know; a new session in `app` answered "kiwi backoff"; `folders` lists `app` and `beta` as `[created]` |
+| 8, path forms | passed: upper case and `X:\app` (subst) are project `app`, no new entry; the 289-character folder's hooks work by hand (439 ms, 498 ms), `claude.exe` itself cannot start there, as before; the share got its own project `app-375a09`, the stated limit |
+| 9, folders from Windows | passed: `origin: pointed`, `beta -> app [pointed]`, `removed: True`, second remove `folder_unknown` (exit 2) |
+| 10, time through the relay | passed: session start, known folder 480, 425, 419, 420, 430 ms (`Measure-Command`: 440, 413, 424, 417, 422); new folder 716 ms first, then 418, 420, 413, 418; prompt hook, known folder 488, 483, 487, 478, 475 ms; new folder 659 ms with empty output, then 462, 643 |
+| 11, Docker | passed: volumes `mk-check-data, mk-check-control, mk-check-home` only, 16.2 s the first time, 5.3 s after `docker rm -f mk-check`, the backup kept |
+| 12, refused backup directories | passed: `/backups`, `D:\backups` and `/mnt/d/memoryking` each stop with `backup_dir_unsupported`, exit 2, settings unchanged; scratch container and volumes removed, the real ones still there |
+| 13, a revoked agent | passed: revoked on all six projects, no `agent` row left; a session in a new folder got no briefing, `folder_project_unavailable` on stderr with hook exit 0, no new folder listed; setup afterwards granted the agent again |
+| 14, older Claude Code and the shells | passed from Windows PowerShell 5.1 and from Git Bash in the string form (a stand-in `claude` 2.1.300 at setup), `hooks replay: pass` |
+| 15, doctor | passed: 19 store-side checks, 0 failed, no backup warning, and the new line `store: the memory tools in ...\.claude.json (user scope) and the hooks use one store`. `doctor --json`: one object, keys `checks`, `next_step`, `passed`, `store_side`; `"passed": true`; `store_side` has `passed: true` and 19 checks; nothing on stderr |
+| 16, remove | passed: `hook cursors removed: 15 file(s)`, the store-side line, `Test-Path` False, settings hash as before setup, the registration removed, `store control backups` still listed |
+| 17, a file of yours is kept | passed: `1 other file(s) there kept`, `notes.txt` still there |
+| 18, an entry registered by hand | passed. `.claude.json` spells the folder under `projects` with a capital drive letter and forward slashes (`C:/Users/.../src/app`). Dry run and real run both say `existing installation: found a MemoryKing MCP entry in ...\.claude.json (local scope, for c:\users\...\src\app)`; last line `MemoryKing works: wsl:mk-check, project demo, version 0.10.0 on both sides`; `~/.memoryking` lists `config.toml` and `models` (the semantic model), no `default`; `folders`: `app -> demo [pointed]`; the hash of `.claude.json` is unchanged after the dry run, the real run and the second run; doctor: `the memory tools in ... (local scope, ...) and the hooks use one store`, 17 checks, 0 failed; the second run changes nothing (hooks `unchanged`). With `--backend docker:mk-check`: `existing_entry_differs`, exit 2, settings unchanged, no container and no volume made |
+| 19, an entry made by setup | passed: `--register` registers; the second run says `already registered in ...\.claude.json (user scope), unchanged`; `--remove` says `MCP entry kept: ... (local scope, ...) was not written by this setup` and names `claude mcp remove memoryking -s user`; `~/mk-old` still there |
+| 20, an older service restarts | passed, with one substitution (see Sessions). WSL2: after the edit to `daemon.json`, `memoryking doctor` shows `version 0.10.0 running` (reaching the store restarted it: another pid, one line `memoryking: restarted on 0.10.0 (was 0.1.0)`); a real session then starts and answers. Two session-start hooks started at the same moment against an older service: both exit 0 with a briefing, another pid, exactly one line more (2 to 3). Docker: the same, pids 14, 189, 314, lines 0, 1, 2. The real upgrade: the published 0.9.0 wheel on both sides with its own setup (`version 0.9.0 on both sides`), a session's hooks run, Windows upgraded to this wheel, setup with it: `stopped the daemon that ran the earlier install` in the install line, `version 0.10.0 on both sides`, doctor `service version 0.10.0 running, started on demand; 0.10.0 installed`, hooks work after it |
+| `setup codex --dry-run` | passed: `windows_host_unsupported`, exit 2, hint "On Windows, `memoryking setup` covers Claude Code only. Run Codex, Grok Build or another host inside WSL2 and set it up there with `memoryking setup HOST`."; nothing written. `--proj x` is refused with exit 2 (`unrecognized arguments`) |
+| `memoryking report` inside the scratch distro | passed: exit 0; the file's 32 distinct text values are versions, the platform (`linux`, `x86_64`), the model name, check names and states; no user name, path, project name or text from a memory. It says: service running, store format 22, 57 records in 3 projects, word index current, 5 semantic indexes on, "Hooks 0 runs in the log, 0 failed" (the hooks came through the relay), doctor nothing found |
+
+**Sessions.** Twelve real Claude Code sessions, the limit for a round, each one short prompt: three for check 7, three for check 8, one for check 13, five for check 20. Three of those five were wasted: my helper's edit to `daemon.json` did not apply (a quoting fault in my script, not in MemoryKing), so those sessions ran against a current service. To stay within twelve, the "two sessions at the same moment" case and the upgrade's "open a session" were done with the session-start hook run by hand as Claude Code runs it, not with full sessions. No other model or provider call. No Codex session was started.
+
+**After the checks.** The scratch distro, container, volumes, image, profiles and the build clone are removed. The real Claude Code `settings.json` and `.claude.json` have the hashes saved before the checks. The real WSL2 store (same fingerprint, 106 files), the real `memoryking` container and its three volumes and the real undo folder (4 files) are as they were. The real Codex configuration has another hash than at the start: the owner's Codex app was running during the round and rewrote its own file (other files of its own beside it changed in the same minutes); it holds no MemoryKing entry, and every check ran in a scratch profile.
+
+Nothing is tagged, uploaded, pushed, signed or released. What I need from the Linux side: a new commit, a new clean-checkout job, the new hashes, and which checks to run again.
