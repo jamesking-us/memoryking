@@ -1027,7 +1027,7 @@ def host_findings(home: Path, cwd: Path) -> list[tuple[str, str, str]]:
         findings.append(
             ("ok", "claude hooks", f"{', '.join(sorted(commands(claude)))} in {claude}")
         )
-    entries, _ = claude_entries()
+    entries, _ = claude_entries(on_windows())
     if entries:
         own = cwd / ".claude" / "settings.json"
         claude_hooks = next(

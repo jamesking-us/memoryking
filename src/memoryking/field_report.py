@@ -733,6 +733,11 @@ def summary(report: dict[str, Any]) -> str:
             "Counted    only what this credential may read; run it with the owner's profile for "
             "the whole store"
         )
+    if report["not_reported"].get("authority") == platform_support.STORE_UNSUPPORTED:
+        lines.append(
+            "Counted    only what this side has; the store is on the other side (WSL2 or the "
+            "container): run it there for the rest"
+        )
     if report["not_reported"]:
         lines.append(
             "Left out   "

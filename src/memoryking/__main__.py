@@ -2108,7 +2108,7 @@ def _main() -> int:
             return hook_check.doctor(args)
         if (
             not platform_support.LOCAL_STORE_SUPPORTED
-            and args.command != "profile"
+            and args.command not in ("profile", "report")  # a report says what this side has
             and (hasattr(args, "store") or hasattr(args, "control"))
         ):
             # Opens a store or control tree on this machine, which cannot hold one.

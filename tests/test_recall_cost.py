@@ -7,6 +7,7 @@ often a text is scored. One bound is on time, in processor seconds of the thread
 in a store of the size users have, as a share of the hook's deadline.
 """
 
+import importlib.util
 import json
 import random
 import re
@@ -205,6 +206,7 @@ class SameResultTests(unittest.TestCase):
         with self.assertRaises(ContractError):
             serial.text({**base, "guidance": [{"text": "x" * 1_000_000}] * 2})
 
+    @unittest.skipUnless(importlib.util.find_spec("tiktoken"), "needs the tokenizers extra")
     def test_tokens_counted_by_piece_are_the_tokens_of_the_whole(self):
         encode = token_count.encoding().encode_ordinary
         count, _ = token_count.counter("cl100k_base")

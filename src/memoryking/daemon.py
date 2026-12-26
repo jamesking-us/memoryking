@@ -329,6 +329,8 @@ def _started_by_earlier_release(pid: int, store: Path) -> dict[str, Any] | None:
     --profile NAME serve --log-level info`, leading its own session, with its output in this
     store's daemon.log. All of it must hold; None when it does not, or where the system does
     not tell (no /proc: macOS), and the service then counts as started by hand."""
+    if sys.platform == "win32":  # no service there; this also tells the type checker
+        return None
     try:
         words = Path(f"/proc/{pid}/cmdline").read_bytes().decode().split("\0")[1:-1]
         output = Path(f"/proc/{pid}/fd/1").resolve(strict=True)

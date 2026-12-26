@@ -533,7 +533,7 @@ Measured local/shared workload targets have not been met. No real-task success, 
 
 | | On Windows |
 | --- | --- |
-| Runs natively | The command line, the Python client, the MCP bridge (`memoryking mcp`), the Claude Code hooks, `memoryking setup claude-code` and `memoryking doctor`, on CPython 3.12 or 3.13 (x64). |
+| Runs natively | The command line, the Python client, the MCP bridge (`memoryking mcp`), the Claude Code hooks, `memoryking setup claude-code`, `memoryking doctor` and `memoryking report` (which there holds only what the Windows side has), on CPython 3.12 or 3.13 (x64). |
 | Runs in WSL2 or the container | The store and its daemon, and every command that opens a store or its control tree (`init`, `serve`, `backup`, `restore`, `gc` and the like); on Windows those refuse with `local_store_unsupported`. |
 | Not supported | A store on Windows itself, including a Windows drive seen from WSL2 (`/mnt/c`) or a Windows folder mounted into the container, which setup refuses with `store_filesystem_unsupported`; WSL1; a machine with neither WSL2 nor Docker Desktop; Windows setup for hosts other than Claude Code. |
 

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -69,6 +70,8 @@ def finish(started: float) -> None:
 
 
 def append(control: Path, line: str) -> None:
+    if sys.platform == "win32":  # no control directory there; this also tells the type checker
+        return
     path = control / FILE
     flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW | os.O_NONBLOCK
     fd = os.open(path, flags, 0o600)
