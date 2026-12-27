@@ -38,6 +38,27 @@ The held-back stores are run once with each version, after the code is settled. 
 - **Reported but not decisive:** each question lost although the total held, and the results at half the budget.
 - No rule may key on the generator's own phrases.
 
+### Addendum: which prompt hook is kept
+
+Written and committed after the results below were known, and **before** any measurement it asks for. The held-back store did not support the changed prompt hook, so its fate is decided by a rule fixed here. `recall` is the changed one in all three versions:
+
+- **A:** the hook as it was before this change, text and budget (2,000 tokens; its old lines, quotes and folding).
+- **B:** the changed hook at 1,700 tokens, as reported below.
+- **C:** the changed hook at 2,000 tokens.
+
+**Rule.** B or C is kept only if
+
+1. on the development stores it carries at least as many facts as A on T1 seed 94, on T1 seed 2, and on T2 seeds 1 to 5 together, with no more tokens than A on each of those three; and
+2. on two **new held-back** stores, T1 seeds 96 and 97 (2,000 sessions, the same options, never generated before), it carries at least as many facts as A over the two together, with fewer tokens.
+
+If both pass 1, the one with more facts goes on to 2, on a tie the one with fewer tokens; only that one and A are run on seeds 96 and 97. If none passes, A is restored. Seed 95 is spent: it is reported and decides nothing. Tokens are the mean over a store's prompts, compared without any allowance.
+
+**A must be the real old hook:** its text is compared with that of the code before this change on every prompt of seeds 94 and 2, and must be identical apart from the random receipt ids.
+
+`recall` at the default budget is run once on seeds 96 and 97 before and after the change, as two more held-back stores.
+
+**Known when this was written.** The development figures of A and B are in the tables below; by them B fails 1 (70 facts instead of 72 on T2). While the change was being tuned, an early form of it with a hook budget of 2,000 tokens was seen to carry 16 facts for 2,622 tokens on seed 94, where A carries 13 for 2,593. C itself has not been run.
+
 ## Result
 
 **In short.** For questions that name their fact, `recall` found 128 of 128 on the development stores instead of 107, with a third to a half fewer tokens; on the held-back store 24 of 24 instead of 21, with 35 % fewer. The short notes lost nothing. The prompt hook is a different matter: it met its aim on the development stores by a single fact, and **on the held-back store it did not** (15 facts instead of 16, 9 % fewer tokens). The questions use the generator's own words for the subject and the property, which is the easiest case for a search by words; vaguer questions gained almost nothing.
