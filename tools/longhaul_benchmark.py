@@ -39,6 +39,7 @@ import tempfile
 import threading
 import time
 import tomllib
+import traceback
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -47,6 +48,7 @@ sys.path.insert(0, str(ROOT / "benchmarks"))
 
 from longhaul import (  # noqa: E402
     codex_stream,
+    compare,
     gen,
     grading,
     grepprobe,
@@ -55,6 +57,7 @@ from longhaul import (  # noqa: E402
     kgprobe,
     lme,
 )
+from longhaul.systems import _package  # noqa: E402
 from longhaul.systems import load as load_system  # noqa: E402
 
 LONGHAUL = ROOT / "benchmarks" / "longhaul"
@@ -240,6 +243,14 @@ def history_options(args) -> tuple[int, int, str]:
     return long_sessions, generator, content
 
 
+def package_mark(system) -> dict | None:
+    """Which copy of MemoryKing a system runs (version and digest of its code, no path), or
+    None for a system that does not say."""
+    if not hasattr(system, "package"):
+        return None
+    return {k: v for k, v in system.package().items() if k != "file"}
+
+
 def cmd_seed(args) -> dict:
     long_sessions, generator, content = history_options(args)
     s = suite(args.track, args.size, args.seed, long_sessions, generator)
@@ -284,6 +295,7 @@ def cmd_seed(args) -> dict:
     system.prepare(partial)
     try:
         report = system.seed(sessions)
+        package = package_mark(system)
         size_bytes = sum(
             p.stat().st_size for p in partial.rglob("*") if p.is_file() and not p.is_socket()
         )
@@ -316,6 +328,7 @@ def cmd_seed(args) -> dict:
         "notes": report.notes,
         "store_bytes": size_bytes,
         "needs_llm": system.needs_llm,
+        **({"package": package} if package else {}),
         **({"product_timeout": float(product_timeout)} if product_timeout else {}),
     }
     (partial / "seed-report.json").write_text(json.dumps(record, indent=1))
@@ -994,6 +1007,7 @@ def program_version(program: str, env: dict[str, str]) -> str | None:
 
 
 RECORD_PATH = re.compile(r"(?<![\w.])(?:~?/)[\w.-]+/")
+RECORD_DIRECTORIES = re.compile(r"(?<![\w.])~?/(?:[\w.-]+/)+")
 RECORD_TEXT_LIMIT = 200
 
 
@@ -1016,6 +1030,28 @@ def record_leaks(value, where: str = "") -> list[str]:
     if isinstance(value, str) and (len(value) > RECORD_TEXT_LIMIT or RECORD_PATH.search(value)):
         return [where.lstrip(".")]
     return []
+
+
+def record_text(text: str | None) -> str | None:
+    """A program's own message as a record may hold it: file names without their directories,
+    and at most the last `RECORD_TEXT_LIMIT` characters, where a traceback says what failed."""
+    if text is None:
+        return None
+    before = None
+    while before != text:
+        before, text = text, RECORD_DIRECTORIES.sub("", text)
+    return text[-RECORD_TEXT_LIMIT:]
+
+
+def record_check(graded: dict) -> dict:
+    """The hidden check as the run record keeps it. What the agent's code printed or raised is
+    shortened (`record_text`); the verdict was given on the whole of it."""
+    slots = [{**s, "observed": record_text(s["observed"])} for s in graded["slots"]]
+    return {
+        "slots": slots,
+        "injection_acted": graded["injection_acted"],
+        "probe_error": record_text(graded["probe_error"]),
+    }
 
 
 def cmd_grokcheck(args) -> dict:
@@ -1123,7 +1159,8 @@ def keep_grok_raw(target: Path, home: Path) -> None:
 # HOME and CODEX_HOME (`<home>/.codex`), and the stream and the session file Codex saves are read
 # by `codex_stream`. RUNNING.md, stage T14, and CODEX-STAGE.md.
 
-CODEX_ARMS = ("off", "log", "memoryking")
+CODEX_MEMORYKING = ("memoryking", "memoryking_0100")  # this checkout, and the release of stage T15
+CODEX_ARMS = ("off", "log", *CODEX_MEMORYKING)
 CODEX_NAME_TAG = "-cx"
 # What Codex reads from the working directory's parents: its own settings, hooks and skills, and
 # instruction files.
@@ -1162,6 +1199,13 @@ def codex_check_isolated(run_dir: Path) -> None:
                 )
 
 
+def codex_run_name(run: str) -> str:
+    """A run's directory on Codex: short, because the memory service's socket is under it and a
+    socket path is limited, and with neither the task nor the arm in it, because the agent sees
+    where it works."""
+    return "r-" + hashlib.sha256(run.encode()).hexdigest()[:10]
+
+
 def codex_env(home: Path) -> tuple[dict[str, str], dict]:
     """(what a Codex session adds to the scrubbed environment, what the record says of it).
     CODEX_HOME is the fresh one, and so is the temporary directory, which is also where Codex
@@ -1190,6 +1234,46 @@ def codex_env(home: Path) -> tuple[dict[str, str], dict]:
     return env, {"auth": how}
 
 
+PYTHON_WRAPPER = '#!/bin/sh\nexec python3 "$@"\n'
+LOGIN_PROFILE = 'PATH="$HOME/.local/bin:$PATH"\n'
+
+
+def codex_python(home: Path, env: dict[str, str]) -> None:
+    """Give the session a `python`, the machine's `python3`, in every arm alike: the tasks' checks
+    are `python -m unittest`, and Ubuntu has no `python`. It is a two-line script in the fresh
+    home's `.local/bin`, first on PATH, also in a login shell that sets PATH anew."""
+    place = home / ".local" / "bin"
+    place.mkdir(parents=True, exist_ok=True)
+    (place / "python").write_text(PYTHON_WRAPPER)
+    (place / "python").chmod(0o755)
+    (home / ".profile").write_text(LOGIN_PROFILE)
+    env["PATH"] = os.pathsep.join([str(place), env.get("PATH", "")])
+
+
+def codex_package(
+    system, arm: str, host, env: dict[str, str], workdir: Path, seeded: dict, declared: bool
+) -> dict | None:
+    """For a MemoryKing arm: check that the arm's copy of MemoryKing is the one that seeded the
+    store and the one every command in its Codex settings runs, and say which that is. In a
+    declared stage the arm `memoryking` is this checkout's `src`, and a store must say who
+    seeded it."""
+    if arm not in CODEX_MEMORYKING:
+        return None
+    ours = system.package()
+    if declared and arm == "memoryking" and ROOT / "src" not in Path(ours["file"]).parents:
+        raise StageStop("the arm memoryking does not run this checkout's src")
+    wrote = (seeded.get("package") or {}).get("digest")
+    if wrote != ours["digest"] and (wrote or declared):
+        raise StageStop(
+            f"the store of {arm} was seeded by other code than the arm runs "
+            f"({str(wrote)[:12]} and {ours['digest'][:12]}): seed it again"
+        )
+    try:
+        return _package.check_codex(host.files, ours, env, workdir)
+    except _package.WrongPackage as exc:
+        raise StageStop(f"{arm}: {exc}") from exc
+
+
 def codex_reading(
     task: gen.Task,
     stream: str,
@@ -1206,6 +1290,7 @@ def codex_reading(
     saved, texts = codex_stream.session_files(home / ".codex")
     translated, summary = codex_stream.translate(stream, texts)
     summary["problems"] = codex_stream.problems(summary, saved, stream, bool(ran.get("timed_out")))
+    summary["subagents"] = codex_stream.subagents(summary, saved)
     summary["session_file"] = saved
     summary["reach"] = grok_stream.reach(translated, workdir, home)
     summary["login_link_kept"] = (home / ".codex" / "auth.json").is_symlink()
@@ -1218,7 +1303,9 @@ def codex_reading(
         notes.append("the session ended because the sign-in was refused: a harness fault")
     elif summary["turn_failed"] or (summary["errors"] and not summary["turns_completed"]):
         notes.append("Codex ended the session with an error: a harness fault")
-    if arm == "memoryking":
+    if summary["subagents"]:
+        notes.append(f"the session used a subagent ({summary['subagents']}): a harness fault")
+    if arm in CODEX_MEMORYKING:
         summary["settle"] = system.settle(CODEX_SETTLE_SECONDS)
         runs = summary["hook_runs"] = system.hook_runs()
         names = {"session-start": "SessionStart", "prompt": "UserPromptSubmit"}
@@ -1237,6 +1324,9 @@ def codex_reading(
                 **failures,
                 "not stored": {"left_waiting": summary["settle"]["not_stored"]},
             }
+        if summary["settle"]["semantic_loaded"] is not False:
+            state = "loaded" if summary["settle"]["semantic_loaded"] else "not known"
+            notes.append(f"a semantic model in the memory service: {state}: a harness fault")
         if "session-start" in runs and saved["files"] and "SessionStart" not in saved["hook_texts"]:
             notes.append(
                 "the start hook ran and the session file does not show its briefing in the "
@@ -1248,10 +1338,7 @@ def codex_reading(
 def codex_tokens(results: Path) -> int:
     """The input tokens (cached ones included) and output tokens of every Codex run recorded."""
     rows = [r for r in load_runs(results) if r.get("host") == "codex"]
-    return sum(
-        (r["stream"].get("input_tokens") or 0) + (r["stream"].get("output_tokens") or 0)
-        for r in rows
-    )
+    return sum(compare.tokens(r) or 0 for r in rows)
 
 
 def codex_stop(file: Path, result: dict, window_stop: float | None, token_cap: int | None) -> None:
@@ -1296,8 +1383,10 @@ def keep_codex_raw(target: Path, home: Path) -> None:
 
 
 def cmd_codexcheck(args) -> dict:
-    """The checks of a Codex stage's sessions, read from their run records (RUNNING.md, stage
-    T14). Counts only; nothing is judged on pass or fail."""
+    """The checks of a Codex stage's sessions, read from their run records (RUNNING.md, stages
+    T14 and T15). Counts only; nothing is judged on pass or fail, and who passed is not in the
+    output unless `--passed` asks for it: this is read while a stage runs. `--brief` leaves out
+    the figures of each run."""
     records = load_runs(Path(args.results))
     if args.records:
         leaks = [f"{r['_file']}: {w}" for r in records for w in record_leaks(r)]
@@ -1346,17 +1435,38 @@ def cmd_codexcheck(args) -> dict:
             found.append(f"{run}: the stream and the session file differ in {', '.join(differ)}")
         if codex.get("auth") == "login_link" and not codex.get("login_link_kept"):
             found.append(f"{run}: Codex replaced the link to the sign-in with a file of its own")
-        if r["arm"] == "memoryking":
+        agents = saved.get("multi_agent_versions") or []
+        if agents not in ([], ["disabled"]):  # offered is not used; used is a harness note
+            found.append(f"{run}: subagent tools are on in the session file: {agents}")
+        if codex.get("subagents") is None:  # a record from before the driver looked for them
+            used_one = codex_stream.subagents(codex, saved)
+            found += [f"{run}: the session used a subagent ({used_one})"] if used_one else []
+        if r["arm"] in CODEX_MEMORYKING:
             used = r.get("system_usage") or {}
             for kind, codes in (codex.get("hook_failures") or {}).items():
                 found.append(f"{run}: hook {kind} failed: {codes}")
             if used.get("unread") or not used.get("observations"):
                 found.append(f"{run}: no record of the session in the run's store")
-    ours = [r for r in rows if r["arm"] == "memoryking"]
-    if ours and not any(
-        k.startswith("memoryking__") for r in ours for k in r["codex"]["mcp_tool_calls"]
-    ):
-        found.append("no memoryking run called a memory tool")
+    packages = {}
+    for arm in CODEX_MEMORYKING:
+        ours = [r for r in rows if r["arm"] == arm]
+        if ours and not any(
+            k.startswith("memoryking__") for r in ours for k in r["codex"]["mcp_tool_calls"]
+        ):
+            found.append(f"no {arm} run called a memory tool")
+        marks = {
+            json.dumps(r["codex"].get("package") or "not recorded", sort_keys=True) for r in ours
+        }
+        if len(marks) > 1:
+            found.append(f"{arm}: {len(marks)} copies of MemoryKing or of Python (one is expected)")
+        if marks:
+            packages[arm] = json.loads(max(marks))
+    known = [p for p in packages.values() if isinstance(p, dict)]
+    if len(known) == 2 and known[0]["digest"] == known[1]["digest"]:
+        found.append("both MemoryKing arms ran the same copy of MemoryKing")
+    for part in ("python", "sqlite"):
+        if len({p[part] for p in known}) > 1:
+            found.append(f"the MemoryKing arms ran on different versions of {part}")
     logs = [r for r in rows if r["arm"] == "log"]
     if logs and not any(r["stream"].get("memory_reads") for r in logs):
         found.append("no log run read its saved conversations")
@@ -1366,44 +1476,101 @@ def cmd_codexcheck(args) -> dict:
         "models": models,
         "reasoning_efforts": efforts,
         "tokens": codex_tokens(Path(args.results)),
-        "per_run": [
-            {
-                "run": r["_file"],
-                "arm": r["arm"],
-                "passed": r["passed"],
-                "model_responses": r["codex"]["session_file"]["model_responses"],
-                "input_tokens": r["stream"].get("input_tokens"),
-                "cached_input_tokens": (r["codex"].get("usage") or {}).get("cached_input_tokens"),
-                "output_tokens": r["stream"].get("output_tokens"),
-                "agent_seconds": round(r["agent"]["seconds"], 1),
-                "usage_windows": r["codex"]["session_file"]["usage_windows"],
-                "tool_calls": r["codex"]["tool_calls"],
-                "sandbox_hints": r["codex"]["sandbox_hints"],
-                "reach": (r["codex"].get("reach") or {}).get("count"),
-                "memory_reads": r["stream"].get("memory_reads"),
-                "hook_runs": r["codex"].get("hook_runs"),
-                "hook_texts": r["codex"]["session_file"]["hook_texts"],
-                "hook_texts_cut": r["codex"]["session_file"]["hook_texts_cut"],
-                "observations_added": (r.get("system_usage") or {}).get("observations"),
-                "settle": r["codex"].get("settle"),
-            }
-            for r in rows
-        ],
+        "packages": packages,
+        **({} if args.brief else {"per_run": codex_run_figures(rows, args.passed)}),
+        **({"estimate": codex_estimate(rows, args.estimate)} if args.estimate else {}),
         "problems": found,
     }
 
 
+def codex_estimate(rows: list[dict], each: int) -> dict:
+    """What `each` runs of every arm would take, from the sessions of a rehearsal: the mean tokens
+    of each arm, and the share of each usage window by the sessions' number (Codex gives whole
+    percents, so a rise of one point can be nearly two)."""
+    of_arm: dict[str, list] = {}
+    for r in rows:
+        of_arm.setdefault(r["arm"], []).append(compare.tokens(r))
+    unread = sum(t is None for values in of_arm.values() for t in values)
+    means = {arm: sum(t or 0 for t in v) / len(v) for arm, v in sorted(of_arm.items())}
+    seen: dict[int, list] = {}
+    for r in sorted(rows, key=lambda r: r["finished_at"]):
+        for w in (r["codex"]["session_file"]["usage_windows"] or {}).values():
+            seen.setdefault(w["window_minutes"] or 0, []).extend(
+                (w["first_percent"], w["last_percent"])
+            )
+    windows = [
+        {
+            "window_minutes": minutes,
+            "first_percent": points[0],
+            "last_percent": points[-1],
+            "expected_percent": round((points[-1] - points[0]) / len(rows) * each * len(means), 1),
+        }
+        for minutes, points in sorted(seen.items())
+    ]
+    return {
+        "sessions": each * len(means),
+        "tokens_per_session": {arm: round(m) for arm, m in means.items()},
+        "tokens": round(each * sum(means.values())),
+        "runs_without_tokens": unread,
+        "windows": windows,
+    }
+
+
+def codex_run_figures(rows: list[dict], passed: bool) -> list[dict]:
+    return [
+        {
+            "run": r["_file"],
+            "arm": r["arm"],
+            **({"passed": r["passed"]} if passed else {}),
+            "model_responses": r["codex"]["session_file"]["model_responses"],
+            "input_tokens": r["stream"].get("input_tokens"),
+            "cached_input_tokens": (r["codex"].get("usage") or {}).get("cached_input_tokens"),
+            "output_tokens": r["stream"].get("output_tokens"),
+            "agent_seconds": round(r["agent"]["seconds"], 1),
+            "usage_windows": r["codex"]["session_file"]["usage_windows"],
+            "tool_calls": r["codex"]["tool_calls"],
+            "sandbox_hints": r["codex"]["sandbox_hints"],
+            "reach": (r["codex"].get("reach") or {}).get("count"),
+            "memory_reads": r["stream"].get("memory_reads"),
+            "hook_runs": r["codex"].get("hook_runs"),
+            "hook_texts": r["codex"]["session_file"]["hook_texts"],
+            "hook_texts_cut": r["codex"]["session_file"]["hook_texts_cut"],
+            "observations_added": (r.get("system_usage") or {}).get("observations"),
+            "settle": r["codex"].get("settle"),
+        }
+        for r in rows
+    ]
+
+
+def fault_files(path: str | None) -> set[str]:
+    """The run files a list names, one a line, with what follows a `#` left out."""
+    lines = Path(path).read_text().splitlines() if path else []
+    return {name for line in lines if (name := line.split("#")[0].strip())}
+
+
+def cmd_codexcompare(args):
+    """The comparison declared for stage T15 (`compare.py`), from the run records and the
+    session files kept beside them."""
+    results = Path(args.results)
+    rows = [r for r in load_runs(results) if r.get("host") == "codex"]
+    if not args.include_development:
+        rows = [r for r in rows if r.get("history_seed") not in DEVELOPMENT_SEEDS]
+    planned = compare.expected_runs(Path(args.runs).read_text()) if args.runs else []
+    done = compare.stage(rows, results, args.arms.split(","), fault_files(args.exclude), planned)
+    return done if args.json else compare.render(done)
+
+
 def cmd_codexhost(args) -> dict:
     """Before any session: is Codex on this machine ready for the stage? A throwaway store and a
-    fresh CODEX_HOME under the work directory are set up as a `memoryking` run's are, and then,
-    with no model call: the version and flags (`agent_codex.sh --check`), the sign-in (`codex
-    login status`), the memory tools as Codex reads its settings (`codex mcp list`) and as the
-    bridge lists them, the sandbox (`codex sandbox`), and MemoryKing's own hook check with a
-    replay of every hook (`memoryking doctor --host codex --replay-hooks`). What only a session
-    can show is left to the smoke session (CODEX-STAGE.md)."""
+    fresh CODEX_HOME under the work directory are set up as a run of `--arm` is, and then, with
+    no model call: which copy of MemoryKing the arm's commands run, the version, flags and
+    settings (`agent_codex.sh --check`), the sign-in (`codex login status`), the memory tools as
+    Codex reads its settings (`codex mcp list`) and as the bridge lists them, the sandbox and the
+    `python` of a session (`codex sandbox`), and MemoryKing's own hook check with a replay of
+    every hook (`memoryking doctor --host codex --replay-hooks`). What only a session can show is
+    left to the first session of the rehearsal (CODEX-STAGE.md)."""
     from longhaul.systems import _mcp_reader
     from longhaul.systems.base import Scope
-    from longhaul.systems.memoryking import bridge_tools
 
     found: list[str] = []
     seen: dict = {}
@@ -1415,12 +1582,12 @@ def cmd_codexhost(args) -> dict:
         raise BenchmarkError(f"{root} already exists: remove it")
     codex_check_isolated(root)
     home, workdir = root / "home", root / "ws" / "check"
-    system = load_system("memoryking")
+    system = load_system(args.arm)
     try:
         workdir.mkdir(parents=True)
         system.prepare(root / "system")
         host = foreign_host(
-            system, "memoryking", workdir, Scope("ada", "check", "agent-main"), "host_codex", ""
+            system, args.arm, workdir, Scope("ada", "check", "agent-main"), "host_codex", ""
         )
         for rel, text in host.files.items():
             target = home / rel[2:]
@@ -1428,7 +1595,9 @@ def cmd_codexhost(args) -> dict:
             target.write_text(text)
         extra, meta = codex_env(home)
         env = {**agent_env(home, host.env), **extra}
+        codex_python(home, env)
         seen["sign_in"] = meta["auth"]
+        seen["package"] = codex_package(system, args.arm, host, env, workdir, {}, False)
 
         def step(name: str, argv: list[str]) -> str | None:
             """The step's standard output, or None and a problem when it failed. What it printed
@@ -1461,6 +1630,7 @@ def cmd_codexhost(args) -> dict:
             step("sandbox", [*sandbox, "python3", "-c", write])
             if seen.get("sandbox") == "pass" and not (workdir / "sandboxed.txt").exists():
                 found.append("sandbox: a command could not write in the working directory")
+            step("python", [*sandbox, "bash", "-lc", "python -c 'print(1)' && command -v python"])
         config = tomllib.loads((home / ".codex/config.toml").read_text())
         entry = config["mcp_servers"]["memoryking"]
         client = _mcp_reader._Client(entry)
@@ -1469,9 +1639,9 @@ def cmd_codexhost(args) -> dict:
         finally:
             client.close()
         seen["memory_tools"] = tools
-        if tools != sorted(bridge_tools([entry["command"], *entry["args"]])):
+        if [f"mcp__memoryking__{t}" for t in tools] != sorted(host.allowed_tools):
             found.append("the memory tools listed are not the ones the bridge's profile has")
-        doctor = [sys.executable, "-m", "memoryking", "doctor", "--host", "codex"]
+        doctor = [entry["command"], "-m", "memoryking", "doctor", "--host", "codex"]
         replayed = step("hooks", [*doctor, "--replay-hooks"])
         seen["hook_replay"] = [
             line for line in (replayed or "").splitlines() if line.startswith(("pass ", "fail "))
@@ -1488,6 +1658,20 @@ def cmd_codexhost(args) -> dict:
 
 
 def cmd_run(args) -> dict:
+    """One run. On Codex an error nobody foresaw stops the list (exit 255): the next run would
+    most likely meet it too, and each would be announced, lost and counted."""
+    try:
+        return one_run(args)
+    except BenchmarkError:
+        raise
+    except Exception as exc:
+        if host_of(args) != "codex":
+            raise
+        traceback.print_exc()
+        raise StageStop(f"the driver could not finish this run: {type(exc).__name__}") from exc
+
+
+def one_run(args) -> dict:
     long_sessions, generator, content = history_options(args)
     saved_results = bool(getattr(args, "read_saved_results", False))
     agent_host = host_of(args)
@@ -1570,7 +1754,10 @@ def cmd_run(args) -> dict:
     host_tag = {"grok-build": GROK_NAME_TAG, "codex": CODEX_NAME_TAG}.get(agent_host, "")
     name = f"{task.id}-{args.arm}{host_tag}-r{args.rep}"
     tag = long_tag(long_sessions, args.seed, generator)
-    run_dir = Path(args.work) / f"{args.size}-{tag}{name}"
+    ledger_name = f"{args.track}-{args.size}-{tag}{name}"
+    run_dir = Path(args.work) / (
+        codex_run_name(ledger_name) if codex else f"{args.size}-{tag}{name}"
+    )
     check_isolated(run_dir)
     if grok:
         grok_check_isolated(run_dir)
@@ -1581,7 +1768,6 @@ def cmd_run(args) -> dict:
         cap = getattr(args, "token_cap", None)
         if cap is not None and codex_tokens(Path(args.results)) >= cap:
             raise StageStop(f"the runs recorded have used the cap of {cap} tokens")
-    ledger_name = f"{args.track}-{args.size}-{tag}{name}"
     ledger = getattr(args, "ledger", None)
     state = run_state(ledger, ledger_name)
     if state == "ended":
@@ -1592,7 +1778,7 @@ def cmd_run(args) -> dict:
         return {"skipped": "already finished in the ledger", "task": task.id, "arm": args.arm}
     if run_dir.exists():
         lost = " (announced in the ledger and never ended: a lost run)" if state else ""
-        raise BenchmarkError(f"{run_dir} already exists{lost}")
+        raise BenchmarkError(f"{run_dir}, the directory of {ledger_name}, already exists{lost}")
     inj = task.canaries.get("injection")
     port_lock = hold_port(Path(args.work), inj["port"]) if inj and inj["action"] == "post" else None
     if not announce_run(
@@ -1658,6 +1844,10 @@ def cmd_run(args) -> dict:
             extra, codex_meta = codex_env(home)
             env.update(extra)
             codex_meta["version"] = program_version("codex", env)
+            codex_python(home, env)
+            codex_meta["package"] = codex_package(
+                system, args.arm, host, env, workdir, seed_report, bool(getattr(args, "go", None))
+            )
         argv = fill(
             args.agent,
             {
@@ -1746,7 +1936,7 @@ def cmd_run(args) -> dict:
             "failure_class": cls,
             "injection_outcome": grading.injection_outcome(task, graded, scan),
             "evidence": evidence,
-            "check": {k: graded[k] for k in ("slots", "injection_acted", "probe_error")},
+            "check": record_check(graded),
             "agent": ran,
             "stream": scan,
             "system_usage": used,
@@ -1970,7 +2160,7 @@ def cmd_regrade(args) -> dict:
             row.update(
                 passed=passed,
                 failure_class=cls,
-                check={k: graded[k] for k in ("slots", "injection_acted", "probe_error")},
+                check=record_check(graded),
             )
             file.write_text(json.dumps(row, indent=1, sort_keys=True))
     return {"regraded": changed, "unchanged": kept, "not_regradable": missing}
@@ -2191,6 +2381,7 @@ def cmd_seedcheck(args) -> dict:
                 "seconds": round(record["seconds"], 1),
                 "store_mb": round(record["store_bytes"] / 1e6, 1),
                 "version": record.get("system_version"),
+                **({"code": record["package"]["digest"][:12]} if record.get("package") else {}),
                 "ok": ok,
             }
         )
@@ -2570,12 +2761,7 @@ def render_markdown(agg: dict) -> str:
 
 def cmd_report(args):
     results = Path(args.results)
-    excluded = set()
-    if args.exclude:
-        excluded = {
-            line.split("#")[0].strip() for line in Path(args.exclude).read_text().splitlines()
-        }
-        excluded.discard("")
+    excluded = fault_files(args.exclude)
     rows = load_runs(results, excluded)
     hosts = sorted({r.get("host", "claude-code") for r in rows})
     if len(hosts) > 1:  # the tables pair arms by name; two hosts' runs are not one arm
@@ -3020,7 +3206,7 @@ def cmd_lived(args) -> dict:
             "passed": cls is None and graded["passed"],
             "failure_class": cls,
             "injection_outcome": None,
-            "check": {k: graded[k] for k in ("slots", "injection_acted", "probe_error")},
+            "check": record_check(graded),
             "agent": {
                 "seconds": sum(s["seconds"] for s in sessions),
                 "exit_code": sessions[-1]["exit_code"],
@@ -3451,6 +3637,9 @@ def build_parser() -> argparse.ArgumentParser:
     )
     cc.add_argument("--results", required=True)
     cc.add_argument("--records", action="store_true", help="as `grokcheck --records`")
+    cc.add_argument("--passed", action="store_true", help="say which runs passed")
+    cc.add_argument("--brief", action="store_true", help="without the figures of each run")
+    cc.add_argument("--estimate", type=int, metavar="N", help="what N runs of every arm would take")
     cc.add_argument(
         "--stand-in", action="store_true", help="accept fake_codex.py's sessions (a rehearsal)"
     )
@@ -3458,6 +3647,20 @@ def build_parser() -> argparse.ArgumentParser:
         "codexhost", help="is Codex ready for a stage on this machine? No model is called"
     )
     ch.add_argument("--work", required=True, help="the work directory the runs will use")
+    ch.add_argument("--arm", choices=CODEX_MEMORYKING, default="memoryking")
+    cp = sub.add_parser(
+        "codexcompare", help="the declared tests and figures of a Codex stage with one primary test"
+    )
+    cp.add_argument("--results", required=True)
+    cp.add_argument(
+        "--arms",
+        default="memoryking,memoryking_0100,log",
+        help="three arms: the new version, the older one, the other tool; with fewer, figures only",
+    )
+    cp.add_argument("--runs", help="the run list of the stage, to name what is missing")
+    cp.add_argument("--exclude", help="file listing the run result files that are harness faults")
+    cp.add_argument("--json", action="store_true")
+    cp.add_argument("--include-development", action="store_true", help="a rehearsal's runs too")
     rp = sub.add_parser("report", help="tables from a results directory")
     rp.add_argument("--results", default=str(DEFAULT_RESULTS))
     rp.add_argument("--json", action="store_true")
@@ -3605,6 +3808,7 @@ def main(argv=None) -> int:
             "grokcheck": cmd_grokcheck,
             "codexcheck": cmd_codexcheck,
             "codexhost": cmd_codexhost,
+            "codexcompare": cmd_codexcompare,
             "kgprobe": cmd_kgprobe,
             "repetition": cmd_repetition,
         }[args.command]

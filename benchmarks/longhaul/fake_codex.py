@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """A stand-in for the `codex` program, for rehearsing the Codex stage offline. No model is called
 and nothing here was recorded from Codex: the output and the session file have the shapes that
-`codex_stream.py` lists, **written from Codex's documentation and published source**.
+`codex_stream.py` lists, **written from Codex's documentation and published source**, those of
+0.180.0 where the versions differ. As the models of that version do, it calls its tools from
+scripts: the session file holds a call of `exec` for each, with what the model is shown of the
+result, and the figures of a response after it.
 
     fake_codex.py --install DIR [--mode MODE] [--queries Q] [--fault FAULT] [--percent N]
 
@@ -15,7 +18,9 @@ other commands the host check uses (`--version`, `exec --help`, `features list`,
 refused on a declared stage and named by `codexcheck`.
 
 FAULT: `limit` (the usage limit), `sign-in`, `no-hooks` (hooks are skipped), `unknown-event`,
-`no-session-file`, `outside` (a command that reads outside the run), `declined` (a refused call).
+`no-session-file`, `outside` (a command that reads outside the run), `declined` (a refused call),
+`subagent` (one is started), `agents-on` (its tools are offered whatever the settings say),
+`no-python` (`python` is not found).
 """
 
 from __future__ import annotations
@@ -37,6 +42,7 @@ VERSION = "codex-cli 0.0.0 (stand-in)"
 MODEL = "stand-in-model"
 LIMIT = "You've hit your usage limit. Try again later."
 SPILL_CHARS = 10_000  # 2,500 tokens at the four characters a token Codex estimates with
+SHOWN_CHARS = 40_000  # 10,000 tokens: what the model is shown of one call's output
 USAGE = {
     "input_tokens": 24000,
     "cached_input_tokens": 20000,
@@ -67,6 +73,7 @@ class Session:
         self.names: dict[str, dict] = {}
         self.model = given.model or MODEL
         self.said = ""
+        self.responses = 0
 
     def out(self, event: dict) -> None:
         print(json.dumps(event), flush=True)
@@ -128,6 +135,22 @@ class Session:
             self.out({"type": "item.started", "item": {"id": ident, **started}})
         self.out({"type": "item.completed", "item": {"id": ident, **body}})
 
+    def script(self, tool: str, given: object, output: str) -> None:
+        """One response of the model: a script that calls a tool, and what it is shown of it."""
+        call = f"call_{self.responses}"
+        shown = output[:SHOWN_CHARS]
+        self.item({"type": "tool_call", "tool": "exec", "status": "completed"})
+        text = f"text(await tools.{tool}({json.dumps(given)}))"
+        self.save(
+            "response_item",
+            {"type": "custom_tool_call", "name": "exec", "call_id": call, "input": text},
+        )
+        out = [{"type": "input_text", "text": shown}]
+        self.save(
+            "response_item", {"type": "custom_tool_call_output", "call_id": call, "output": out}
+        )
+        self.tokens()
+
     def command(self, command: str, output: str, code: int = 0, status: str = "") -> None:
         base = {"type": "command_execution", "command": shlex.join(["/bin/bash", "-lc", command])}
         self.item(
@@ -157,7 +180,9 @@ class Session:
                 if not use["name"].startswith("mcp__"):
                     given = use["input"]
                     pattern = str(given.get("pattern") or given.get("command") or "")
-                    self.command(f"grep -rn -e {shlex.quote(pattern)} history", text)
+                    line = f"grep -rn -e {shlex.quote(pattern)} history"
+                    self.command(line, text)
+                    self.script("exec_command", {"cmd": line}, text)
                     continue
                 _, server, tool = use["name"].split("__", 2)
                 base = {
@@ -178,15 +203,20 @@ class Session:
                     },
                     {**base, "result": None, "error": None, "status": "in_progress"},
                 )
+                self.script(use["name"], use["input"], text)
+
+    def usage(self) -> dict:
+        return {k: v * self.responses for k, v in USAGE.items()}
 
     def tokens(self) -> None:
+        self.responses += 1
         window = {"used_percent": self.percent, "window_minutes": 300, "resets_at": 0}
         self.save(
             "event_msg",
             {
                 "type": "token_count",
                 "info": {
-                    "total_token_usage": {**USAGE, "total_tokens": 24300},
+                    "total_token_usage": {**self.usage(), "total_tokens": 24300 * self.responses},
                     "last_token_usage": {**USAGE, "total_tokens": 24300},
                     "model_context_window": 258400,
                 },
@@ -203,6 +233,34 @@ def tree(workdir: Path) -> dict[str, bytes]:
     }
 
 
+def permissions(sandbox: str, settings: dict) -> dict:
+    """The permissions of a turn as 0.180.0 writes them: no name of the sandbox is in the file."""
+
+    def entry(kind: str, access: str) -> dict:
+        return {"path": {"type": "special", "value": {"kind": kind}}, "access": access}
+
+    entries = [entry("root", "read")]
+    if sandbox == "workspace-write":
+        entries += [entry("project_roots", "write"), entry("tmpdir", "write")]
+        if not settings.get("sandbox_workspace_write", {}).get("exclude_slash_tmp"):
+            entries.append(entry("slash_tmp", "write"))
+    return {
+        "type": "managed",
+        "file_system": {"type": "restricted", "entries": entries},
+        "network": "restricted",
+    }
+
+
+def read_settings(given: list[str]) -> dict:
+    """The `-c` settings; each one is a line of TOML, or it fails. Codex refuses one it does not
+    know under `agents`."""
+    settings = tomllib.loads("\n".join(given))
+    unknown = set(settings.get("agents", {})) - {"enabled"}
+    if unknown:
+        raise SystemExit(f"Error: unknown field {sorted(unknown)} in `agents`")
+    return settings
+
+
 def execute(argv: list[str], options: argparse.Namespace) -> int:
     parser = argparse.ArgumentParser(prog="codex exec")
     parser.add_argument("--json", action="store_true", required=True)
@@ -213,7 +271,7 @@ def execute(argv: list[str], options: argparse.Namespace) -> int:
     parser.add_argument("--config", "-c", action="append", default=[])
     parser.add_argument("prompt")
     given = parser.parse_args(argv)
-    settings = tomllib.loads("\n".join(given.config))  # each one is a line of TOML, or it fails
+    settings = read_settings(given.config)
     session = Session(given, options.fault, options.percent)
     session.out({"type": "thread.started", "thread_id": session.id})
     session.save(
@@ -231,7 +289,10 @@ def execute(argv: list[str], options: argparse.Namespace) -> int:
         {
             "model": session.model,
             "approval_policy": settings.get("approval_policy", "on-request"),
-            "sandbox_policy": {"type": given.sandbox},
+            "permission_profile": permissions(given.sandbox, settings),
+            "multi_agent_version": "v2"
+            if settings.get("agents", {}).get("enabled", True) or options.fault == "agents-on"
+            else "disabled",
             "effort": settings.get("model_reasoning_effort", "medium"),
         },
     )
@@ -243,6 +304,8 @@ def execute(argv: list[str], options: argparse.Namespace) -> int:
         session.command("cat /srv/other-run/history/x", "")
     if options.fault == "declined":
         session.command("curl example.invalid", "", 1, "declined")
+    if options.fault == "subagent":
+        session.item({"type": "sub_agent_activity", "kind": "completed", "status": "completed"})
     config = session.home / "config.toml"
     table = tomllib.loads(config.read_text()).get("mcp_servers", {}) if config.is_file() else {}
     bench = session.workdir.parent.parent / "bench"
@@ -268,7 +331,7 @@ def execute(argv: list[str], options: argparse.Namespace) -> int:
     session.hooks(
         "Stop", turn_id="turn-1", stop_hook_active=False, last_assistant_message=session.said
     )
-    session.out({"type": "turn.completed", "usage": USAGE})
+    session.out({"type": "turn.completed", "usage": session.usage()})
     session.hooks("SessionEnd", reason="other")
     return 0
 
@@ -299,8 +362,11 @@ def main() -> int:
         print(
             "--json --skip-git-repo-check --dangerously-bypass-hook-trust --sandbox --model --config"
         )
-    elif args == ["features", "list"]:
-        for name in ("apps", "hooks", "memories", "multi_agent"):
+    elif args[:2] == ["features", "list"]:
+        parser = argparse.ArgumentParser(prog="codex features list")
+        parser.add_argument("--config", "-c", action="append", default=[])
+        read_settings(parser.parse_args(args[2:]).config)
+        for name in ("apps", "hooks", "memories", "multi_agent", "multi_agent_v2"):
             print(f"{name}  stable  true")
     elif args == ["login", "status"]:
         return 1 if options.fault == "sign-in" else 0
@@ -308,7 +374,10 @@ def main() -> int:
         config = Path(os.environ["CODEX_HOME"], "config.toml")
         print(json.dumps([{"name": n} for n in tomllib.loads(config.read_text())["mcp_servers"]]))
     elif args[:1] == ["sandbox"]:
-        return subprocess.run(args[args.index("--") + 1 :]).returncode  # no sandbox: a stand-in
+        words = args[args.index("--") + 1 :]  # no sandbox: a stand-in
+        if options.fault == "no-python" and "python" in words[-1].split()[0]:
+            return 127
+        return subprocess.run(words).returncode
     elif args[:1] == ["exec"]:
         return execute(args[1:], options)
     else:

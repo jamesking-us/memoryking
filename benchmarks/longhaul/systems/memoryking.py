@@ -77,6 +77,7 @@ from memoryking.adapters.local_store import LocalStore
 from memoryking.domain.local import LocalError
 
 from .. import gen
+from . import _package
 from .base import HostConfig, Scope, SeedReport, Session
 
 # The memory tools the Claude Code arm may call (`--allowed-tools`), as every earlier stage ran it.
@@ -265,6 +266,10 @@ class MemoryKing:
             # would turn semantic part way through a run: it looks where there is none.
             env["MEMORYKING_MODELS"] = str((self.root or Path("/nonexistent")) / "no-models")
         return env
+
+    def package(self) -> dict:
+        """The copy of MemoryKing this arm runs: version, file and digest."""
+        return _package.here()
 
     # -------------------------------------------------------------- lifecycle
 
@@ -822,7 +827,8 @@ class MemoryKing:
     def settle(self, timeout: float) -> dict:
         """Wait, for at most `timeout` seconds, until the background workers that the
         after-turn and session-end hooks hand the transcript to have stored it: on Codex they
-        outlive the session. Says how long that took and how many hand-overs are left."""
+        outlive the session. Says how long that took, how many hand-overs are left, and whether
+        the daemon has a semantic model loaded (it must not: `_env`)."""
         assert self.root is not None
         spool, started = self.root / "agents" / hook_spool.DIRECTORY, time.monotonic()
 
@@ -833,7 +839,21 @@ class MemoryKing:
         while left and time.monotonic() - started < timeout:
             time.sleep(0.1)
             left = waiting()
-        return {"settle_seconds": round(time.monotonic() - started, 2), "not_stored": left}
+        return {
+            "settle_seconds": round(time.monotonic() - started, 2),
+            "not_stored": left,
+            "semantic_loaded": self._semantic_loaded(),
+        }
+
+    def _semantic_loaded(self) -> bool | None:
+        assert self._scope is not None
+        where = {"socket": self.socket, "credential": self.owner, "project": self._scope.project}
+        try:
+            _, token, project = hooks.connection(**where)
+            status = request(self.socket, token, "status", {"project": project})
+        except Exception:  # an unread state is reported; it must not lose the run
+            return None
+        return bool((status.get("semantic") or {}).get("loaded"))
 
     def hook_runs(self) -> dict:
         """The hook runs since `host_codex`, from MemoryKing's own hook log: for each hook how

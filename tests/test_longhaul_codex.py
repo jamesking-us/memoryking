@@ -1,9 +1,9 @@
 """Codex as the agent host of the long-history benchmark (roadmap item P14-5), offline.
 
-No model and no Codex. **Every Codex-shaped line in this file was written from Codex's public
-documentation and the published source of Codex CLI 0.179.0, read on 2026-12-23; none was
-captured from a real run.** The stage's smoke session is what confirms the shapes
-(`benchmarks/longhaul/CODEX-STAGE.md`). The whole path (seed, `run --host codex` through
+No model and no Codex. Every Codex-shaped line in this file was written from Codex's public
+documentation, read on 2026-12-23, and the published source of Codex CLI 0.166.0 and 0.180.0;
+none was captured from a real run. The first session of a stage is what confirms the shapes for
+its version (`benchmarks/longhaul/CODEX-STAGE.md`). The whole path (seed, `run --host codex` through
 `agent_codex.sh`, the hooks, the memory server, the hidden check, `codexcheck`, `report`) runs
 with `fake_codex.py` as the program `codex`.
 """
@@ -25,7 +25,9 @@ sys.path.insert(0, str(ROOT / "benchmarks"))
 sys.path.insert(0, str(ROOT / "tools"))
 
 import longhaul_benchmark as lb  # noqa: E402
-from longhaul import codex_stream, grading, grok_stream  # noqa: E402
+from longhaul import codex_stream, fake_codex, grading, grok_stream  # noqa: E402
+from longhaul.systems import _package, memoryking_0100, memoryking_020  # noqa: E402
+from longhaul.systems import memoryking as mk_arm  # noqa: E402
 
 from memoryking import host_hooks, setup_host  # noqa: E402
 from memoryking.adapters import mcp_common  # noqa: E402
@@ -35,6 +37,12 @@ if sys.platform == "win32":
 
 PY = sys.executable
 LONGHAUL = ROOT / "benchmarks/longhaul"
+
+
+def package(record):
+    return record["codex"]["package"]
+
+
 TASK = "t1-export-delimiter"
 AGENT = f"{LONGHAUL / 'agent_codex.sh'} {{workdir}} {{prompt_file}}"
 OURS = ("CODEX_HOME", "CODEX_API_KEY", "PYTHONPATH")
@@ -297,8 +305,51 @@ class SessionFileTests(unittest.TestCase):
         next(self.home.rglob("rollout-*")).write_text("not json\n")
         self.assertEqual(1, codex_stream.session_files(self.home)[0]["unreadable_lines"])
 
+    def test_the_sandbox_is_read_from_the_name_or_from_the_permissions(self):
+        def turn(**permissions):
+            home = Path(tempfile.mkdtemp(dir=self.home))
+            rollout(home, ("turn_context", {"model": "m", **permissions}))
+            return codex_stream.session_files(home)[0]["sandboxes"]
+
+        self.assertEqual(["read-only"], turn(sandbox_policy={"type": "read-only"}))  # 0.166.0
+        asked = fake_codex.permissions(
+            "workspace-write", {"sandbox_workspace_write": {"exclude_slash_tmp": True}}
+        )
+        self.assertEqual(["workspace-write"], turn(permission_profile=asked))  # 0.180.0
+        self.assertEqual(
+            ["workspace-write, /tmp writable"],
+            turn(permission_profile=fake_codex.permissions("workspace-write", {})),
+        )
+        self.assertEqual(
+            ["read-only"], turn(permission_profile=fake_codex.permissions("read-only", {}))
+        )
+        self.assertEqual(
+            ["workspace-write, network on"],
+            turn(permission_profile={**asked, "network": "enabled"}),
+        )
+        self.assertEqual(["disabled"], turn(permission_profile={"type": "disabled"}))
+
+    def test_a_subagent_shows_as_an_item_or_as_a_second_session_file(self):
+        saved = {"files": 1}
+        self.assertEqual("", codex_stream.subagents({"items": {"tool_call": 3}}, saved))
+        for item in ("collab_tool_call", "sub_agent_activity"):
+            self.assertEqual(f"2 {item}", codex_stream.subagents({"items": {item: 2}}, saved))
+        # 0.166.0 gives no item for the newer agent tools
+        self.assertEqual("2 session files", codex_stream.subagents({"items": {}}, {"files": 2}))
+
 
 class ConfigurationTests(unittest.TestCase):
+    def test_a_program_s_message_is_recorded_without_its_directories(self):
+        raised = 'File "/srv/k15/w/r-1/ws/app/export.py", line 3\nNotImplementedError\n'
+        kept = lb.record_text(raised)
+        self.assertEqual('File "export.py", line 3\nNotImplementedError\n', kept)
+        self.assertEqual("x and b/c", lb.record_text("~/a/x and b/c"))
+        self.assertEqual(lb.RECORD_TEXT_LIMIT, len(lb.record_text("a" * 900 + "end")))
+        self.assertTrue(lb.record_text("a" * 900 + "end").endswith("end"))
+        self.assertIsNone(lb.record_text(None))
+        for text in (raised, "/a//b/c/d", "see ~/x/y/z.py", "/a/" * 200):
+            self.assertEqual([], lb.record_leaks({"check": {"probe_error": lb.record_text(text)}}))
+
     def test_no_memory_tool_needs_an_approval_by_the_rule_codex_states(self):
         """With `approval_policy="never"` a tool that needs one is refused. Codex asks for none
         when a tool says it only reads, or says it neither destroys nor reaches outside."""
@@ -345,17 +396,32 @@ class ConfigurationTests(unittest.TestCase):
         ).stdout
         self.assertEqual(36, len(out.splitlines()))
         running = (LONGHAUL / "RUNNING.md").read_text()
-        stage = running[running.index("## Stage T14") :]
+        t14, t15 = running[running.index("## Stage T14") :].split("\n## Stage T15")
+        for said in ("--call-cap 40", "--token-cap 40000000", "--window-stop 90"):
+            self.assertIn(said, t14)
+        self.assertIn(hashlib.sha256(out.encode()).hexdigest(), t14)
+        self.assertIn("The owner approved the ceiling.", t14)
+
+        out = cli(
+            *["runlist", "--track", "T1", "--sizes", 2000, "--seeds", "101,102,103,104"],
+            *["--arms", "memoryking,memoryking_0100,log", "--long-sessions", 70],
+            *["--shuffle", "t15-20261227", "--seeded-root", "/tmp/mk-t15/seeded"],
+            *["--host", "codex"],
+        ).stdout
+        self.assertEqual(144, len(out.splitlines()))
         runbook = (LONGHAUL / "CODEX-STAGE.md").read_text()
-        for doc in (stage, runbook):
+        for doc in (t15, runbook):
             self.assertIn(hashlib.sha256(out.encode()).hexdigest(), doc)
-            self.assertIn("--call-cap 40", doc)
-            self.assertIn("--token-cap 40000000", doc)
-            self.assertIn("--window-stop 90", doc)
-        self.assertIn("The owner approved the ceiling.", stage)
-        for flag in re.findall(r"--[a-z-]{5,}", (LONGHAUL / "agent_codex.sh").read_text()):
-            if flag in ("--json", "--sandbox", "--skip-git-repo-check"):
-                self.assertIn(flag, stage)
+            for said in ("--call-cap 154", "--call-cap 6", "--token-cap 42000000", "45 million"):
+                self.assertIn(said, doc)
+        self.assertIn("--window-stop 90", runbook)
+        # a draft has places to fill, a declaration has none
+        self.assertEqual("DRAFT" in t15, bool(re.findall(r"<(?!prompt>)[a-z][a-z_ ]+>", t15)))
+        agent = (LONGHAUL / "agent_codex.sh").read_text()
+        settings = agent[agent.index("SETTINGS='") + 10 :].split("'")[0].splitlines()
+        self.assertEqual(10, len(settings))
+        for setting in settings:
+            self.assertIn(f"-c {setting} ", t15.replace("\\\n", ""))
 
     def test_an_arm_without_a_codex_form_is_refused(self):
         for arm in ("native", "notes"):
@@ -367,16 +433,20 @@ class ConfigurationTests(unittest.TestCase):
             self.assertIn("no Codex configuration", proc.stderr)
 
 
-class RehearsalTests(unittest.TestCase):
+class Rehearsal(unittest.TestCase):
     """The whole path with the stand-in for `codex` on PATH."""
+
+    arms = ("memoryking", "log")
+    env: dict[str, str] = {}
 
     @classmethod
     def setUpClass(cls):
         cls.base = Path(tempfile.mkdtemp(prefix="mk-lhx-", dir="/tmp"))  # a socket path is short
-        for arm in ("memoryking", "log"):
+        for arm in cls.arms:
             proc = cli(
                 *["seed", "--track", "T1", "--size", 20, "--group", 0, "--arm", arm],
                 *["--seeded", cls.base / "seeded"],
+                env=cls.env,
             )
             assert proc.returncode == 0, proc.stderr
 
@@ -396,8 +466,8 @@ class RehearsalTests(unittest.TestCase):
             *["run", "--track", "T1", "--size", 20, "--task", TASK, "--arm", arm, "--rep", rep],
             *["--host", "codex", "--agent", AGENT, "--timeout", 300],
             *["--seeded", self.base / "seeded", "--results", self.base / results],
-            *["--work", self.base / "w", *extra],
-            env={**self.stand_in(*options), **(env or {})},
+            *["--work", self.base / "w" / results, *extra],
+            env={**self.env, **self.stand_in(*options), **(env or {})},
         )
 
     def record(self, results):
@@ -408,6 +478,8 @@ class RehearsalTests(unittest.TestCase):
         proc = cli("codexcheck", "--results", self.base / results, *more)
         return proc.returncode, json.loads(proc.stdout)
 
+
+class RehearsalTests(Rehearsal):
     def test_the_memoryking_arm_as_setup_installs_it_recalls_and_is_saved(self):
         proc = self.run_one("memoryking", "mk", extra=["--keep"])
         self.assertEqual(0, proc.returncode, proc.stderr)
@@ -423,11 +495,18 @@ class RehearsalTests(unittest.TestCase):
         for kind in ("session-start", "prompt", "turn", "session-end"):
             self.assertEqual(1, runs[kind]["runs"], kind)
         self.assertGreaterEqual(record["system_usage"]["observations"], 1)
+        self.assertIs(False, record["codex"]["settle"]["semantic_loaded"])
+        self.assertEqual(["disabled"], record["codex"]["session_file"]["multi_agent_versions"])
+        self.assertEqual(["workspace-write"], record["codex"]["session_file"]["sandboxes"])
+        self.assertEqual(lb.package_mark(mk_arm.create())["digest"], package(record)["digest"])
+        self.assertEqual(6, package(record)["commands"])  # the memory server and five hooks
         self.assertIn("SessionStart", record["stream"]["hook_chars"])  # Codex shows it the briefing
         self.assertIsNone(record["stream"]["cost_usd"])
-        self.assertEqual(24000, record["stream"]["input_tokens"])
+        self.assertEqual(48000, record["stream"]["input_tokens"])
 
-        kept = self.base / f"w/20-{TASK}-memoryking-cx-r1/home/.codex"
+        name = lb.codex_run_name(f"T1-20-{TASK}-memoryking-cx-r1")
+        self.assertNotIn("memoryking", name)  # the agent sees where it works
+        kept = self.base / "w/mk" / name / "home/.codex"
         config = (kept / "config.toml").read_text()
         self.assertTrue(config.startswith(setup_host.CODEX_BEGIN))
         args = tomllib.loads(config)["mcp_servers"]["memoryking"]["args"]
@@ -442,7 +521,7 @@ class RehearsalTests(unittest.TestCase):
 
         code, checked = self.check("mk", "--stand-in")
         self.assertEqual((0, []), (code, checked["problems"]))
-        self.assertEqual(24300, checked["tokens"])
+        self.assertEqual(48600, checked["tokens"])
         code, checked = self.check("mk")  # a rehearsal can never pass for the stage
         self.assertEqual(1, code)
         self.assertEqual(
@@ -455,6 +534,9 @@ class RehearsalTests(unittest.TestCase):
         self.assertEqual(0, self.run_one("off", "both", "--mode", "null").returncode)
         code, checked = self.check("both", "--stand-in")
         self.assertEqual((0, []), (code, checked["problems"]))
+        self.assertNotIn("passed", json.dumps(checked))  # it is read while a stage runs
+        self.assertNotIn("per_run", self.check("both", "--stand-in", "--brief")[1])
+        code, checked = self.check("both", "--stand-in", "--passed")
         self.assertEqual(
             {"log": True, "off": False}, {r["arm"]: r["passed"] for r in checked["per_run"]}
         )
@@ -494,13 +576,93 @@ class RehearsalTests(unittest.TestCase):
         self.assertEqual(
             (0, []), (lambda c, d: (c, d["problems"]))(*self.check("win", "--stand-in"))
         )
-        proc = self.run_one("log", "cap", extra=["--token-cap", 24300])
+        proc = self.run_one("log", "cap", extra=["--token-cap", 48600])
         self.assertEqual(255, proc.returncode)
-        self.assertIn("24300 tokens are used", proc.stderr)
+        self.assertIn("48600 tokens are used", proc.stderr)
         self.assertTrue(self.record("cap")["passed"])
-        again = self.run_one("log", "cap", extra=["--token-cap", 24300], rep=2)
+        again = self.run_one("log", "cap", extra=["--token-cap", 48600], rep=2)
         self.assertEqual(255, again.returncode)
         self.record("cap")  # still one run: the second was never started
+
+    def test_a_driver_that_fails_stops_the_list_instead_of_losing_every_run(self):
+        work = self.base / ("w" * 90)  # too long for the memory service's socket
+        ledger = self.base / "long.ledger"
+        extra = ["--work", work, "--ledger", ledger, "--call-cap", 9]
+        proc = self.run_one("memoryking", "long", extra=extra)
+        self.assertEqual(255, proc.returncode)
+        self.assertIn("the driver could not finish this run", proc.stderr)
+        again = self.run_one("memoryking", "long", extra=extra)  # lost: named, never run again
+        self.assertEqual(2, again.returncode)
+        self.assertIn("a lost run", again.stderr)
+        self.assertEqual(1, len(ledger.read_text().splitlines()))
+
+    def test_a_store_that_other_code_seeded_is_refused(self):
+        other = self.base / "other"
+        shutil.copytree(self.base / "seeded", other)
+        (report,) = other.glob("memoryking/*/seed-report.json")
+        record = json.loads(report.read_text())
+        record["package"]["digest"] = "0" * 64
+        report.write_text(json.dumps(record))
+        proc = self.run_one("memoryking", "other", extra=["--seeded", other])
+        self.assertEqual(255, proc.returncode)
+        self.assertIn("was seeded by other code than the arm runs", proc.stderr)
+
+    def test_a_session_has_a_python_in_every_arm(self):
+        for arm in ("memoryking", "log"):
+            proc = self.run_one(arm, f"py-{arm}", extra=["--keep"])
+            self.assertEqual(0, proc.returncode, proc.stderr)
+            name = lb.codex_run_name(f"T1-20-{TASK}-{arm}-cx-r1")
+            home = self.base / "w" / f"py-{arm}" / name / "home"
+            shell = {"HOME": str(home), "PATH": "/usr/bin:/bin"}  # as a login shell may reset it
+            say = "command -v python && python -c 'import sys; print(sys.version_info[0])'"
+            done = subprocess.run(["sh", "-lc", say], env=shell, capture_output=True, text=True)
+            self.assertEqual([str(home / ".local/bin/python"), "3"], done.stdout.split())
+
+    def test_a_subagent_is_a_harness_fault_by_itself(self):
+        self.assertEqual(0, self.run_one("log", "agent", "--fault", "subagent").returncode)
+        self.assertIn("used a subagent (1 sub_agent", self.record("agent")["harness_notes"][0])
+        code, checked = self.check("agent", "--stand-in")
+        self.assertEqual((1, 1), (code, len(checked["problems"])), checked["problems"])
+        self.assertEqual(0, self.run_one("log", "offered", "--fault", "agents-on").returncode)
+        self.assertEqual([], self.record("offered")["harness_notes"])
+        self.assertIn(
+            "subagent tools are on", self.check("offered", "--stand-in")[1]["problems"][0]
+        )
+
+    def test_the_estimate_is_of_every_arm_and_window(self):
+        def session(arm, tokens, at, first, last):
+            window = {"window_minutes": 10080, "first_percent": first, "last_percent": last}
+            return {
+                "arm": arm,
+                "finished_at": at,
+                "stream": {"input_tokens": tokens, "output_tokens": 0},
+                "codex": {"session_file": {"usage": None, "usage_windows": {"primary": window}}},
+            }
+
+        rows = [session("b", 300, "3", 12, 12), session("a", 100, "1", 11, 11)]
+        rows += [session("a", 200, "2", 11, 12), session("b", None, "4", 12, 12)]
+        rows[-1]["codex"]["session_file"]["usage"] = {"input_tokens": 90, "output_tokens": 10}
+        got = lb.codex_estimate(rows, 48)
+        self.assertEqual({"a": 150, "b": 200}, got["tokens_per_session"])
+        self.assertEqual(
+            (96, 48 * 350, 0), tuple(got[k] for k in ("sessions", "tokens", "runs_without_tokens"))
+        )
+        self.assertEqual(
+            [
+                {
+                    "window_minutes": 10080,
+                    "first_percent": 11,
+                    "last_percent": 12,
+                    "expected_percent": 24.0,
+                }
+            ],
+            got["windows"],
+        )
+
+    def test_a_failed_run_leaves_a_record_that_may_leave_the_machine(self):
+        self.assertEqual(0, self.run_one("off", "failed", "--mode", "null").returncode)
+        self.assertIn("NotImplementedError", self.record("failed")["check"]["probe_error"])
+        self.assertEqual(0, self.check("failed", "--records")[0])
 
     def test_a_command_outside_the_run_and_a_refused_call_are_listed(self):
         for fault, said in (
@@ -525,6 +687,100 @@ class RehearsalTests(unittest.TestCase):
         proc = cli("codexhost", "--work", work, env=self.stand_in("--fault", "sign-in"))
         self.assertEqual(1, proc.returncode)
         self.assertEqual(["sign-in: exit 1 "], json.loads(proc.stdout)["problems"])
+        proc = cli("codexhost", "--work", work, env=self.stand_in("--fault", "no-python"))
+        self.assertEqual(["python: exit 127 "], json.loads(proc.stdout)["problems"])
+
+
+class Released0100Tests(Rehearsal):
+    """The arm of the released package beside this checkout's, when it is installed."""
+
+    arms = ("memoryking", "memoryking_0100")
+
+    @classmethod
+    def setUpClass(cls):
+        venv = memoryking_020.venv_dir("memoryking-0.10.0", "LONGHAUL_MEMORYKING_0100")
+        if not (venv / "bin/python").is_file():
+            raise unittest.SkipTest("no released MemoryKing 0.10.0 environment")
+        cls.venv, cls.env = venv, {"LONGHAUL_MEMORYKING_0100": str(venv)}
+        super().setUpClass()
+
+    def test_every_command_of_the_arm_runs_the_release_and_the_arms_differ(self):
+        for arm in self.arms:
+            proc = self.run_one(arm, "pair", extra=["--keep"])
+            self.assertEqual(0, proc.returncode, proc.stderr)
+        records = {
+            r["arm"]: r
+            for r in (json.loads(f.read_text()) for f in (self.base / "pair/runs").glob("*.json"))
+        }
+        released = records["memoryking_0100"]
+        self.assertEqual(memoryking_0100.DIGEST, package(released)["digest"])
+        self.assertNotEqual(package(released)["digest"], package(records["memoryking"])["digest"])
+        self.assertEqual([], released["harness_notes"])
+        self.assertTrue(released["passed"])
+        self.assertIs(False, released["codex"]["settle"]["semantic_loaded"])
+        self.assertGreaterEqual(released["system_usage"]["observations"], 1)
+        for kind in ("session-start", "prompt", "turn", "session-end"):
+            self.assertEqual(1, released["codex"]["hook_runs"][kind]["runs"], kind)
+        name = lb.codex_run_name(f"T1-20-{TASK}-memoryking_0100-cx-r1")
+        kept = self.base / "w/pair" / name / "home/.codex"
+        files = {f"~/.codex/{n}": (kept / n).read_text() for n in ("config.toml", "hooks.json")}
+        commands = _package.codex_commands(files)
+        self.assertEqual({str(self.venv / "bin/python")}, {words[0] for _, words in commands})
+        self.assertEqual(
+            (0, []), (lambda c, d: (c, d["problems"]))(*self.check("pair", "--stand-in"))
+        )
+        proc = cli(
+            *["codexcompare", "--results", self.base / "pair", "--include-development"],
+            *["--arms", "memoryking,memoryking_0100"],
+        )
+        self.assertIn("| `memoryking_0100` | 1 | 1 |", proc.stdout, proc.stderr)
+
+    def test_the_host_check_covers_the_released_arm(self):
+        work = self.base / "hw"
+        work.mkdir()
+        env = {**self.env, **self.stand_in()}
+        proc = cli("codexhost", "--work", work, "--arm", "memoryking_0100", env=env)
+        self.assertEqual(0, proc.returncode, proc.stdout + proc.stderr)
+        self.assertEqual(memoryking_0100.DIGEST, json.loads(proc.stdout)["package"]["digest"])
+
+    def test_the_lock_holds_the_wheel_of_pypi(self):
+        lock = (LONGHAUL / "tools/locks/memoryking-0.10.0.lock").read_text()
+        self.assertIn("83e1155a813bb63794bd26f294d619f7d8b59668e5861fcf93f7554a4725d37a", lock)
+
+
+class PackageTests(unittest.TestCase):
+    """Two arms can report one version: what tells them apart is the code."""
+
+    def files(self, python):
+        hook = {"type": "command", "command": f"{python} -m memoryking.hook_cli start"}
+        config = f'[mcp_servers.memoryking]\ncommand = "{python}"\nargs = ["-m", "memoryking"]\n'
+        hooks = {"hooks": {"SessionStart": [{"hooks": [hook]}]}}
+        return {"~/.codex/config.toml": config, "~/.codex/hooks.json": json.dumps(hooks)}
+
+    def test_a_command_that_runs_another_copy_is_refused(self):
+        env, here = dict(os.environ), _package.here()
+        seen = _package.check_codex(self.files(PY), here, env, Path("/"))
+        self.assertEqual((here["digest"], 2), (seen["digest"], seen["commands"]))
+        self.assertNotIn("file", seen)  # a record holds no path
+        for key in ("file", "digest"):
+            with self.assertRaisesRegex(_package.WrongPackage, "not the arm's copy"):
+                _package.check_codex(self.files(PY), {**here, key: "other"}, env, Path("/"))
+        with self.assertRaisesRegex(_package.WrongPackage, "imports no memoryking"):
+            _package.check_codex(self.files("/bin/false"), here, env, Path("/"))
+        only = {k: v for k, v in self.files(PY).items() if k.endswith("toml")}
+        with self.assertRaisesRegex(_package.WrongPackage, "hold"):
+            _package.check_codex(only, here, env, Path("/"))
+
+    def test_the_digest_follows_names_and_contents_and_not_what_python_compiles(self):
+        base = Path(tempfile.mkdtemp(prefix="mk-lhx-"))
+        self.addCleanup(shutil.rmtree, base, True)
+        (base / "a.py").write_text("x = 1\n")
+        first = _package.digest(base)
+        (base / "__pycache__").mkdir()
+        (base / "__pycache__/a.pyc").write_text("compiled")
+        self.assertEqual(first, _package.digest(base))
+        (base / "a.py").rename(base / "b.py")
+        self.assertNotEqual(first, _package.digest(base))
 
 
 class CommandLineTests(unittest.TestCase):
@@ -554,6 +810,8 @@ class CommandLineTests(unittest.TestCase):
             "sandbox_workspace_write.exclude_slash_tmp=true",
             'web_search="disabled"',
             "features.memories=false",
+            "agents.enabled=false",
+            "features.multi_agent_v2=false",
             "features.multi_agent=false",
             "features.apps=false",
             "check_for_update_on_startup=false",
