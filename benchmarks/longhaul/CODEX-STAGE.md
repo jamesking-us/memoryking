@@ -242,7 +242,7 @@ c() { $PY tools/longhaul_benchmark.py codexcompare --results "$T15/results" --ru
 c > "$T15/compare.md"; c --json > "$T15/compare.json"
 ```
 
-Do the audit as the declaration says, fill `faults.txt`, then run the last line again. `compare.md` holds every declared test, on all runs and without the faults, the guard, the described figures, and **what may be said**. The record says no more than that.
+Do the audit as the declaration says, fill `faults.txt`, then run the last line again. `compare.md` holds both declared tests, over the 12 task families, on all runs and without the faults; the guard; the figures that are only described, passes among them; and **what may be said**. The record says no more than that.
 
 Write the record `benchmarks/longhaul/results/<date>-t15-codex-<commit>.md` in the shape of [stage T14's](results/2026-12-26-t14-codex-bf67715.md), copy `report.txt`, `report.json`, `compare.md` and `compare.json` beside it with the same name in front (not `codexcheck.json`: its reach samples are commands with paths), and name the record at the end of stage T15. Before the commit, this prints nothing:
 
@@ -257,7 +257,7 @@ If a user or machine name is an ordinary word, read each line it finds. Commit o
 - The commit, the Codex version before and after, how it was installed and the command that brings the old one back, the model and effort, the kind of sign-in and the operating system's name and version.
 - The host check of both arms, and each of the 12 points as held, not held or not seen; above all whether the hooks ran and saved, and whether the subagent tools were off.
 - Sessions spent: rehearsal, measured, reserve, lost. Tokens in all. Percent of each usage window before and after.
-- `compare.md`'s "What may be said" word for word, then the primary test with its ratio and interval, by family and by seed; every exclusion with its reason.
+- `compare.md`'s "What may be said" word for word, then the primary test with its ratio and interval, the ratio of each family and by seed, and any family left out; every exclusion with its reason.
 - For each arm: passes of 48, mean and median tokens, seconds, hook failures, longest hook time, saves not stored and briefings cut.
 - What was not done or is doubtful.
 

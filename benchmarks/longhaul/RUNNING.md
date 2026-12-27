@@ -1599,10 +1599,14 @@ A fresh home, `CODEX_HOME` and temporary directory for each run, **900 seconds**
 
 `codexcompare` computes all of it (`compare.py`, tested on data with known answers). Every test is two-sided at 0.05.
 
-1. **Primary, the one test this stage is for:** total tokens of a session (input with cached input, and output), `memoryking` against `memoryking_0100`, over the 48 pairs. Wilcoxon's signed-rank test on the log of the ratio, exact. A pair with equal tokens is dropped. Differences of equal size share their mean rank, and the p value is counted over all signs of the ranks as they are.
-2. **Only if the primary passes,** in this order, each at 0.05, and none after the first that fails: tokens, `memoryking` against `log`, in the same way; then tasks passed, `memoryking` against `memoryking_0100`, the exact sign test. What is not reached is described and not tested.
-3. **The guard, not a test:** if `memoryking` passes at least 4 fewer of the 48 tasks than `memoryking_0100`, no token saving is claimed as an improvement.
-4. **Described, not tested:** the primary by task family (12 means over 4 seeds, with the signed-rank p over the 12) and by seed; medians; the mean ratio with a 95% bootstrap interval that draws whole task families (10,000 draws, fixed random seed); model responses, and those that only saved or only read tool descriptions; the characters the memory tools returned and what of them the model was shown; seconds; hook runs, failures and times; evidence shown.
+1. **Primary, the one test this stage is for:** total tokens of a session (input with cached input, and output), `memoryking` against `memoryking_0100`, over the **12 task families**. A family's value is the mean of the log ratio over its seeds that have both arms. Wilcoxon's signed-rank test on the 12 values, exact. A value of 0 is dropped. Values of equal size share their mean rank, and the p value is counted over all signs of the ranks as they are. Which arm used fewer is read from the rank sums.
+2. **Only if the primary passes:** the same test for `memoryking` against `log`. If it is not reached it is described and not tested. There is no third test.
+3. **The guard, not a test:** if `memoryking` passes at least 4 fewer of the 48 tasks than `memoryking_0100`, no token saving is claimed as an improvement, nor one against `log`.
+4. **Described, not tested:** the tasks passed, `memoryking` against `memoryking_0100`, with both counts and the pairs that only one of them passed; the token figures by seed; the signed-rank p over the 48 pairs, marked as not a test, because the seeds of a task share the task and that p is too small too often; medians; the mean ratio with a 95% bootstrap interval that draws whole task families (10,000 draws, fixed random seed); model responses, and those that only saved or only read tool descriptions; the characters the memory tools returned and what of them the model was shown; seconds; hook runs, failures and times; evidence shown.
+
+**Why the family is the unit.** The four seeds of a task have the same repository and prompt, so their differences are not independent. In a simulation with no true difference, a test over the 48 pairs passes in 13% of cases when a quarter of the variance belongs to the task, and in 21% when half does. The test over the 12 families passes in 4%, whatever is shared.
+
+**When a pair is missing.** In the test a family still counts once, with the mean of the seeds it has left. In the mean ratio every pair counts once, so that family weighs less there. With all 48 pairs the mean ratio is the mean of the 12 families. A family with no usable pair is left out and named. **With fewer than 10 families in a test, nothing is claimed from it, nor from the one after it.**
 
 **The run that stands** for a task, seed and arm is its last repetition. A session stopped before Codex reported its tokens is counted from its session file. **The audit** and the classes H, P and A are stage T14's. Every test is computed on all runs that stand and again without those of class H, and claimed only where both agree. **If more than 4 of an arm's 48 runs are missing or H, nothing is claimed.**
 
@@ -1614,21 +1618,24 @@ A fresh home, `CODEX_HOME` and temporary directory for each run, **900 seconds**
 | The same, guard broken | It spends fewer tokens and passes fewer tasks: no improvement |
 | Primary passes, more tokens | This version costs more than 0.10.0. Said with the same weight |
 | Primary does not pass | "No difference shown", with the ratio and its interval. Not "the same", and no saving is claimed, whatever the mean says |
-| The primary passes and the 12 families alone do not (p above 0.05) | The difference is claimed for these runs, and the record says that it may not hold for other kinds of task |
-| Tokens against `log`, tested | Fewer or more than `grep`, whichever it is |
-| Passes, tested | More or fewer tasks than 0.10.0. Otherwise "no difference in passes shown" with both counts |
+| Fewer than 10 families, or more than 4 of an arm's runs lost or H | No claim. What was run is described |
+| Tokens against `log`, tested | Fewer or more than `grep`, whichever it is; otherwise "no difference shown" |
+| Tasks passed, whatever the counts | Both counts and the pairs that differ. No claim that one version passes more or fewer |
 
-**How likely the stage is to see a saving.** By simulation, with 48 independent pairs and a normal log ratio:
+**How likely the stage is to see a saving.** By simulation of the primary test, with 12 families of 4 seeds and a normal log ratio (`compare.power`). "Shared" is the part of the variance between pairs that belongs to the task:
 
-| Spread of the log ratio between pairs (sd) | True saving 5% | 10% | 15% | 20% | 10%, with 12 pairs only |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| 0.25 | 28% | 80% | 99% | 100% | 24% |
-| 0.30 | 20% | 65% | 95% | 100% | 18% |
-| 0.35 | 16% | 51% | 87% | 99% | 14% |
+| Spread of the log ratio between pairs (sd) | Shared | True saving 10% | 15% | 20% |
+| --- | ---: | ---: | ---: | ---: |
+| 0.25 | 0 | 71% | 97% | 100% |
+| 0.25 | 0.25 | 48% | 83% | 98% |
+| 0.25 | 0.5 | 35% | 69% | 92% |
+| 0.35 | 0 | 43% | 79% | 97% |
+| 0.35 | 0.25 | 26% | 55% | 82% |
+| 0.35 | 0.5 | 20% | 41% | 67% |
 
-Between MemoryKing and `log` in stage T14 the spread was 0.26. Between two versions it is not known. A saving of 5% will most likely be missed.
+**A true saving of 10% may well be missed.** Between MemoryKing and `log` in stage T14 the spread was 0.26. Between two versions neither the spread nor the shared part is known.
 
-**Limits.** The four seeds of a task are not independent: the task, its repository and its prompt are the same. If a quarter of the variance belongs to the task, a test over 48 pairs finds a difference that would not hold for other tasks in 13% of cases, not 5%; with half, in 21%. The figures by family are there for that. An interval from 12 families is a little too narrow. It is one host version, one model, one effort, synthetic histories captured from Claude Code transcripts, and 12 kinds of task. Hooks run without Codex's review, as in stage T14. The stages are never pooled.
+**Limits.** Twelve families are few: the test sees only a large or a steady difference, and the bootstrap interval from 12 families is a little too narrow. The 12 kinds of task are of one sort, finding one or two facts, and stand for no other. It is one host version, one model, one effort, and synthetic histories captured from Claude Code transcripts. Hooks run without Codex's review, as in stage T14. The stages are never pooled.
 
 ### Seeding and duration
 

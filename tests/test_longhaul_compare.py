@@ -93,10 +93,65 @@ class SignedRankTests(unittest.TestCase):
             },
         )
 
-    def test_the_sign_test(self):
-        self.assertEqual(1.0, compare.sign_test(0, 0))
-        self.assertAlmostEqual(0.0386, compare.sign_test(2, 10), 4)
-        self.assertEqual(0.0625, compare.sign_test(5, 0))
+
+class FamilyTests(unittest.TestCase):
+    """The unit of a declared test is a task family, not a pair."""
+
+    def pairs(self, families):
+        """{task: [ratio of each seed]} as two arms; a ratio of None has no run of the first."""
+        first, second = {}, {}
+        for task, ratios in families.items():
+            for seed, ratio in enumerate(ratios):
+                second[(task, seed)] = run(OLD, task, seed, 1000)
+                if ratio is not None:
+                    first[(task, seed)] = run(NEW, task, seed, round(1000 * ratio))
+        return first, second
+
+    def test_values_worked_out_by_hand(self):
+        """The families' mean logs are 0, -ln 2 (once from one pair and once from two), and
+        1.5 ln 2: ranks 1.5, 1.5 and 3 without the 0. The smaller sum of signed ranks is 3, on
+        the higher side too; 3 or less comes from no rank, either 1.5, both, or the 3: 5 of 8."""
+        families = {"a": [2, 0.5], "b": [0.5, None], "c": [0.25, 1], "d": [2, 4], "e": [None, None]}
+        test = compare.compare_tokens(*self.pairs(families))
+        self.assertEqual(
+            {"families": 4, "equal": 1, "lower": 2, "higher": 1, "p": 1.0, "left_out": ["e"]},
+            {k: test[k] for k in ("families", "equal", "lower", "higher", "p", "left_out")},
+        )
+        self.assertEqual((3.0, 3.0), (test["rank_sum_lower"], test["rank_sum_higher"]))
+        ratios = {"a": 1.0, "b": 0.5, "c": 0.5, "d": 2**1.5}
+        self.assertEqual(list(ratios), list(test["ratios"]))
+        for task, ratio in ratios.items():
+            self.assertAlmostEqual(ratio, test["ratios"][task])
+        # the mean ratio counts each of the 7 pairs once: ln 2 times (0 - 1 - 2 + 3) / 7
+        self.assertEqual(7, test["pairs"])
+        self.assertAlmostEqual(1.0, test["mean_ratio"])
+
+    def test_with_every_pair_the_mean_ratio_is_the_mean_of_the_families(self):
+        families = {f"t{n}": [0.5 + n / 10, 0.9, 1.1] for n in range(12)}
+        test = compare.compare_tokens(*self.pairs(families))
+        mean = sum(map(math.log, test["ratios"].values())) / 12
+        self.assertAlmostEqual(mean, math.log(test["mean_ratio"]))
+
+    def test_twelve_families_with_a_smaller_rank_sum_of_13(self):
+        """87 sets of the ranks 1 to 12 sum to 13 or less (distinct partitions of 0 to 13, 88,
+        without 13 itself): p = 2 x 87 / 4096."""
+        sizes = [1, *(-r for r in range(2, 12)), 12]
+        families = {f"t{r}": [math.exp(r / 40)] * 4 for r in sizes}
+        first, second = self.pairs(families)
+        for key, row in first.items():  # enough tokens that no rank is lost to rounding
+            row["stream"]["input_tokens"] = round(1e6 * families[key[0]][0]) - 10
+            second[key]["stream"]["input_tokens"] = 1_000_000 - 10
+        test = compare.compare_tokens(first, second)
+        self.assertEqual((13.0, 2 * 87 / 4096), (test["rank_sum_higher"], test["p"]))
+
+    def test_many_pairs_of_few_families_do_not_pass_for_many(self):
+        """Nine families lower and three higher, each the same in all its seeds: 48 pairs seem
+        clear, 12 families are not."""
+        up = (3, 5, 9)
+        families = {f"t{r}": [math.exp((r if r in up else -r) / 40)] * 4 for r in range(1, 13)}
+        test = compare.compare_tokens(*self.pairs(families))
+        self.assertLess(test["by_pair_not_a_test"]["p"], 0.05)
+        self.assertGreater(test["p"], 0.05)
 
 
 class BootstrapTests(unittest.TestCase):
@@ -137,25 +192,30 @@ class ReadingTests(unittest.TestCase):
             [
                 f"{NEW} uses fewer tokens than {OLD}.",
                 f"{NEW} uses more tokens than {LOG}.",
-                f"passes, {NEW} against {OLD}: no difference shown. This is not `the same`.",
+                f"Passes, described and not tested: {NEW} 48 and {OLD} 48 of 48; only {NEW} 0, only "
+                f"{OLD} 0.",
             ],
             done["reading"],
         )
         primary = done["declared"]["primary"]
-        self.assertEqual((48, 48, 0), (primary["pairs"], primary["lower"], primary["higher"]))
-        self.assertEqual(12, primary["by_family"]["pairs"])
+        self.assertEqual((12, 12, 0), (primary["families"], primary["lower"], primary["higher"]))
+        self.assertEqual((48, 48), (primary["pairs"], primary["by_pair_not_a_test"]["pairs"]))
+        self.assertEqual({"primary", "second", "passes", "guard"}, set(done["declared"]))
+        self.assertNotIn("p", done["declared"]["passes"])
         self.assertEqual(["101", "102", "103", "104"], list(primary["by_seed"]))
 
     def test_nothing_is_tested_after_a_test_that_failed(self):
         mixed = rows(1000, 1000, 500)
-        for n, row in enumerate(r for r in mixed if r["arm"] == NEW):
+        for row in (r for r in mixed if r["arm"] == NEW):
+            n = int(row["task"][1:])
             row["stream"]["input_tokens"] = round(100_000 * math.exp((-1) ** n * (0.1 + n / 99)))
         done = compared(mixed)
         self.assertFalse(done["declared"]["primary"]["passes"])
         self.assertFalse(done["declared"]["second"]["tested"])
         self.assertLess(done["declared"]["second"]["p"], 0.05)  # described, and claimed nowhere
-        self.assertEqual(1, len(done["reading"]))
         self.assertIn("no difference shown", done["reading"][0])
+        self.assertTrue(done["reading"][1].startswith("Passes, described"))
+        self.assertEqual(2, len(done["reading"]))
 
     def test_the_guard_takes_a_saving_back_at_four_fewer_passes_and_not_at_three(self):
         for fails, holds in ((3, True), (4, False)):
@@ -163,25 +223,55 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual(holds, done["declared"]["guard"]["holds"])
             self.assertEqual(holds, done["reading"][0] == f"{NEW} uses fewer tokens than {OLD}.")
         self.assertIn("no saving is claimed as an improvement", done["reading"][0])
+        self.assertIn(
+            f"{NEW} 44 and {OLD} 48 of 48; only {NEW} 0, only {OLD} 4", done["reading"][-1]
+        )
+
+    def test_a_broken_guard_takes_a_saving_against_the_other_tool_back_too(self):
+        done = compared(rows(900, 1000, 1100, new_fails=4))
+        self.assertEqual(3, len(done["reading"]))
+        for said in done["reading"][:2]:
+            self.assertIn("no saving is claimed as an improvement", said)
 
     def test_more_tokens_is_said_with_the_same_weight(self):
         done = compared(rows(1100, 1000, new_fails=9))
         self.assertEqual(f"{NEW} uses more tokens than {OLD}.", done["reading"][0])
-        self.assertIn(f"{NEW} passes fewer tasks than {OLD}.", done["reading"])
-        self.assertIn("Guard:", done["reading"][-1])
+        self.assertIn(f"Guard: {NEW} passes at least 4 fewer tasks than {OLD}.", done["reading"])
 
     def test_a_claim_must_hold_without_the_faulty_runs_too(self):
-        data = rows(1000, 1000, tasks=2)  # 8 pairs: 7 lower, and 1 higher by very little
+        """Ten families are lower and two higher, with a smaller rank sum of 13: p = 0.042. One
+        faulty run of four makes the family of rank 2 higher as well: 15, p = 0.064."""
+        data = rows(1000, 1000)
         ours = [r for r in data if r["arm"] == NEW]
-        for n, row in enumerate(ours):
-            row["stream"]["input_tokens"] = 100_000 - 2_000 * n if n else 100_100
+        for row in ours:
+            rank = int(row["task"][1:]) + 1
+            size = rank * (1 if rank in (1, 12) else -1)
+            low = rank == 2 and row["history_seed"] == 101
+            log = -0.14 if low else 0.02 if rank == 2 else size / 50
+            row["stream"]["input_tokens"] = round(1_000_000 * math.exp(log)) - 10
+        for row in (r for r in data if r["arm"] == OLD):
+            row["stream"]["input_tokens"] = 1_000_000 - 10
         done = compared(data)
+        self.assertEqual(f"{NEW} uses fewer tokens than {OLD}.", done["reading"][0])
+        faulty = [r["_file"] for r in ours if (r["task"], r["history_seed"]) == ("t1", 101)]
+        done = compared(data, faulty)
         self.assertTrue(done["declared"]["primary"]["passes"])
-        faults = [r["_file"] for r in ours[-4:]]
-        done = compared(data, faults)
-        self.assertTrue(done["declared"]["primary"]["passes"])
-        self.assertEqual(4, done["without_faults"]["primary"]["pairs"])
+        self.assertFalse(done["without_faults"]["primary"]["passes"])
         self.assertIn("no difference shown", done["reading"][0])
+
+    def test_fewer_than_ten_families_support_no_claim(self):
+        planned = [(NEW, f"t{t}", s) for t in range(12) for s in (101, 102, 103, 104)]
+        for unread, claimed in ((("t0", "t1"), True), (("t0", "t1", "t2"), False)):
+            data = rows(900, 1000)
+            for row in data:  # these sessions ran, and nothing says what they used
+                if row["arm"] == OLD and row["task"] in unread:
+                    row["stream"]["input_tokens"] = None
+            done = compared(data, (), planned)
+            self.assertEqual(list(unread), done["declared"]["primary"]["left_out"])
+            self.assertEqual(claimed, done["reading"][0].startswith(f"{NEW} uses fewer"))
+            self.assertEqual(claimed, done["declared"]["second"]["tested"])
+        self.assertIn("no claim, 9 task families have a usable pair", done["reading"][0])
+        self.assertIn("families left out, no usable pair: t0, t1, t2", compare.render(done))
 
     def test_five_lost_or_faulty_runs_of_an_arm_support_no_claim(self):
         data = rows(900, 1000)
@@ -213,7 +303,14 @@ class RunTests(unittest.TestCase):
 
     def test_the_text_says_all_of_it(self):
         text = compare.render(compared(rows(900, 1000, 800), ["gone.json"]))
-        for part in ("mean ratio (geometric) 0.90", "by seed: 101:", "## What may be said"):
+        for part in (
+            "- over 12 task families: fewer in 12, more in 0, equal in 0;",
+            "mean ratio (geometric, over 48 pairs) 0.90",
+            "by seed: 101:",
+            "- over the 48 pairs, **not a test**: fewer in 48",
+            "(described, not tested)\n\n- 48 and 48 of 48;",
+            "## What may be said",
+        ):
             self.assertIn(part, text)
         self.assertIn("not in the results: gone.json", text)
         only_two = compare.stage(rows(900, 1000), Path("/nonexistent"), [NEW, LOG], set(), [])
@@ -299,11 +396,15 @@ class SessionFileTests(unittest.TestCase):
 
 
 class PowerTests(unittest.TestCase):
-    def test_the_declared_power_and_its_dependence_on_the_families(self):
-        self.assertAlmostEqual(0.80, compare.power(0.25, 0.9), 1)
-        self.assertAlmostEqual(0.51, compare.power(0.35, 0.9), 1)
-        self.assertAlmostEqual(0.05, compare.power(0.3, 1.0), 2)
-        self.assertGreater(compare.power(0.3, 1.0, shared=0.25), 0.1)
+    def test_the_declared_power(self):
+        self.assertAlmostEqual(0.71, compare.power(0.25, 0.9), 2)
+        self.assertAlmostEqual(0.20, compare.power(0.35, 0.9, shared=0.5), 2)
+
+    def test_what_a_family_shares_does_not_raise_the_false_positives_of_the_test(self):
+        for shared in (0.0, 0.25, 0.5, 1.0):
+            self.assertLessEqual(compare.power(0.3, 1.0, shared=shared, draws=4_000), 0.05)
+        by_pair = compare.power(0.3, 1.0, shared=0.5, by_pair=True, draws=1_000)
+        self.assertGreater(by_pair, 0.15)  # why the single pairs are not the test
 
     def test_the_log_ratio_is_symmetric(self):
         a = compare.compare_tokens({("a", 1): run(NEW, "a", 1, 500)}, {("a", 1): run(OLD, "a", 1)})

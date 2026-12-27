@@ -1,18 +1,25 @@
 """The declared comparison of a Codex stage with one primary test (`codexcompare`, stage T15).
 
 Input: the run records and what is kept beside them (`raw/<run>/`: the stream and Codex's session
-file). Output: the primary test, the tests that follow it in a fixed order, the guard, and the
-figures that are only described. A pair is a task and a history seed.
+file). Output: the primary test, the one test that may follow it, the guard, and the figures that
+are only described. A pair is a task and a history seed; a family is a task with all its seeds.
 
 * **Tokens** of a session are input (cached input included) and output. A session that was
   stopped before Codex reported them is counted from its session file; without either, its pairs
   are left out and named.
-* **Signed-rank test** (Wilcoxon) on ln(tokens of the first arm / tokens of the second), two-sided
-  and exact: a pair with equal tokens (ln = 0) is dropped, equal sizes share their mean rank, and
-  the p value is counted over all sign patterns of the ranks that are left, twice the smaller
-  tail and at most 1.
-* **Fixed order**: a later test is made only when every earlier one passed at 0.05, so the family
-  keeps an error rate of 0.05 with no correction.
+* **The unit of a test is the family**: the mean of ln(tokens of the first arm / tokens of the
+  second) over its seeds that have both arms. A family counts once, however many seeds it has
+  left. One without a usable pair is left out and named; with fewer than 10, nothing is claimed.
+* **Signed-rank test** (Wilcoxon), two-sided and exact: a mean of 0 is dropped, equal sizes share
+  their mean rank, and the p value is counted over all sign patterns of the ranks that are left,
+  twice the smaller tail and at most 1.
+* **Over the single pairs** the same figure is described and is no test: the seeds of a family
+  share its task, so that p value is too small too often (`power(..., by_pair=True)`).
+* **Fixed order**: the second test is made only when the first passed at 0.05, so the two keep an
+  error rate of 0.05 with no correction.
+* **The mean ratio** is over the pairs, each counted once. With no pair missing it is the mean of
+  the families too; a family with a pair missing weighs less in it, and as much as before in the
+  test.
 * **The bootstrap** draws whole task families, all their seeds together, because the seeds of one
   family are not independent: 10,000 draws with a fixed random seed, the 2.5 and 97.5 percentiles.
 * **Both ways**: everything tested is computed on all final runs and again without the runs named
@@ -27,13 +34,14 @@ import random
 import re
 import statistics
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 ALPHA = 0.05
 DRAWS = 10_000
 BOOTSTRAP_SEED = 15
 GUARD = 4  # this many fewer passes than the older version, and no saving is claimed
+FEWEST_FAMILIES = 10  # with fewer task families in a test, it supports no claim
 MOST_LOST = 4  # an arm with more final runs than this lost or faulty supports no claim
 MEMORY = "memoryking"
 SAVES = frozenset({"remember", "save_progress", "hand_off"})
@@ -75,12 +83,6 @@ def signed_rank(differences: list[float]) -> dict:
     }
 
 
-def sign_test(first_only: int, second_only: int) -> float:
-    n = first_only + second_only
-    tail = sum(math.comb(n, i) for i in range(min(first_only, second_only) + 1))
-    return min(1.0, 2 * tail / 2**n)
-
-
 def bootstrap(clusters: dict[str, list], figure: Callable[[list], float]) -> list[float]:
     """The 95% percentile interval of `figure`, drawing whole clusters."""
     names, draw = sorted(clusters), random.Random(BOOTSTRAP_SEED)
@@ -92,32 +94,39 @@ def bootstrap(clusters: dict[str, list], figure: Callable[[list], float]) -> lis
 
 
 def power(
-    sd: float, ratio: float, families: int = 12, seeds: int = 4, shared: float = 0.0
+    sd: float,
+    ratio: float,
+    families: int = 12,
+    seeds: int = 4,
+    shared: float = 0.0,
+    by_pair: bool = False,
+    draws: int = DRAWS,
 ) -> float:
     """How often the primary test passes when the true mean ratio is `ratio`, by simulation: the
     log ratio of a pair is normal with this standard deviation, and `shared` is the part of its
-    variance that the seeds of one family have in common (0: all pairs independent)."""
-    pairs = families * seeds
-    half = pairs * (pairs + 1) // 2
+    variance that the seeds of one family have in common (0: all pairs independent). `by_pair`
+    ranks the single pairs instead of the families, which is not the declared test."""
+    units = families * seeds if by_pair else families
+    half = units * (units + 1) // 2
     ways = [1] + [0] * half
-    for r in range(1, pairs + 1):
+    for r in range(1, units + 1):
         for at in range(half, r - 1, -1):
             ways[at] += ways[at - r]
     below, most = 0, -1  # the largest smaller rank sum with p <= ALPHA
-    while 2 * (below + ways[most + 1]) <= ALPHA * 2**pairs:
+    while 2 * (below + ways[most + 1]) <= ALPHA * 2**units:
         most += 1
         below += ways[most]
     draw, passed = random.Random(BOOTSTRAP_SEED), 0
-    for _ in range(DRAWS):
+    for _ in range(draws):
         sample = []
         for _ in range(families):
             common = draw.gauss(math.log(ratio), sd * math.sqrt(shared))
-            own = sd * math.sqrt(1 - shared)
-            sample += [common + draw.gauss(0, own) for _ in range(seeds)]
+            own = [common + draw.gauss(0, sd * math.sqrt(1 - shared)) for _ in range(seeds)]
+            sample += own if by_pair else [statistics.fmean(own)]
         order = sorted(sample, key=abs)
         plus = sum(rank for rank, x in enumerate(order, 1) if x > 0)
         passed += min(plus, half - plus) <= most
-    return passed / DRAWS
+    return passed / draws
 
 
 # ------------------------------------------------------------ the run records
@@ -155,11 +164,20 @@ def _ratios(first: dict, second: dict) -> tuple[dict[tuple, tuple[int, int]], li
     return pairs, unread
 
 
-def compare_tokens(first: dict, second: dict) -> dict:
-    """`first` against `second`: below 1 means that `first` used fewer tokens."""
+def compare_tokens(first: dict, second: dict, tasks: Iterable[str] = ()) -> dict:
+    """`first` against `second`: below 1 means that `first` used fewer tokens. `tasks` are the
+    families of the stage, so that one without a usable pair is named."""
     pairs, unread = _ratios(first, second)
+    named = {*tasks, *(t for t, _ in first), *(t for t, _ in second)}
+    left_out = sorted(named - {t for t, _ in pairs})
     if not pairs:
-        return {"pairs": 0, "without_tokens": unread, "p": None}
+        return {
+            "families": 0,
+            "left_out": left_out,
+            "pairs": 0,
+            "without_tokens": unread,
+            "p": None,
+        }
     logs = {k: math.log(a / b) for k, (a, b) in pairs.items()}
     by_task: dict[str, list] = {}
     for key, pair in pairs.items():
@@ -176,19 +194,21 @@ def compare_tokens(first: dict, second: dict) -> dict:
     seeds: dict[int, list] = {}
     for (_, seed), pair in pairs.items():
         seeds.setdefault(seed, []).append(pair)
-    test = signed_rank(list(logs.values()))
+    test = signed_rank(list(families.values()))
+    test.pop("pairs")
     return {
+        "families": len(families),
+        "left_out": left_out,
         **test,
+        "ratios": {t: math.exp(v) for t, v in sorted(families.items())},
+        "pairs": len(pairs),
         "without_tokens": unread,
         "mean_ratio": geometric(everything),
         "mean_ratio_95": bootstrap(by_task, geometric),
         "ratio_of_sums": of_sums(everything),
         "ratio_of_sums_95": bootstrap(by_task, of_sums),
         "sd_log_ratio": statistics.stdev(logs.values()) if len(logs) > 1 else None,
-        "by_family": {
-            "ratios": {t: math.exp(v) for t, v in sorted(families.items())},
-            **signed_rank(list(families.values())),
-        },
+        "by_pair_not_a_test": signed_rank(list(logs.values())),
         "by_seed": {
             str(seed): {
                 "pairs": len(sample),
@@ -210,75 +230,83 @@ def compare_passes(first: dict, second: dict) -> dict:
         "second_passed": sum(bool(second[k]["passed"]) for k in keys),
         "first_only": a,
         "second_only": b,
-        "p": sign_test(a, b),
     }
 
 
-def tests(runs: dict[str, dict], new: str, old: str, other: str) -> dict:
-    """The declared tests in their order, each with whether it was reached and passed."""
-    made = {
-        "primary": {"what": f"tokens, {new} against {old}", **compare_tokens(runs[new], runs[old])},
-        "second": {
-            "what": f"tokens, {new} against {other}",
-            **compare_tokens(runs[new], runs[other]),
-        },
-        "third": {"what": f"passes, {new} against {old}", **compare_passes(runs[new], runs[old])},
+def tests(runs: dict[str, dict], new: str, old: str, other: str, tasks: Iterable[str] = ()) -> dict:
+    """The two declared tests in their order, each with whether it was reached and passed, then
+    the passes, which are described, and the guard."""
+    tasks = {*tasks, *(task for held in runs.values() for task, _ in held)}
+    made: dict[str, dict] = {
+        name: {
+            "what": f"tokens, {new} against {against}",
+            **compare_tokens(runs[new], runs[against], tasks),
+        }
+        for name, against in (("primary", old), ("second", other))
     }
     reached = True
     for test in made.values():
         test["tested"] = reached
-        test["passes"] = reached and test["p"] is not None and test["p"] <= ALPHA
-        reached = test["passes"]
-    fewer = made["third"]["second_passed"] - made["third"]["first_passed"]
+        test["enough_families"] = test["families"] >= FEWEST_FAMILIES
+        reached = reached and test["enough_families"] and test["p"] <= ALPHA
+        test["passes"] = reached
+    passed = compare_passes(runs[new], runs[old])
+    made["passes"] = {"what": f"passes, {new} against {old}", **passed}
+    fewer = passed["second_passed"] - passed["first_passed"]
     made["guard"] = {"fewer_passes": fewer, "limit": GUARD, "holds": fewer < GUARD}
     return made
 
 
 def _direction(test: dict) -> int:
-    """-1 when the first arm has less (tokens, or passes), 1 when it has more, 0 for neither."""
-    if "mean_ratio" in test:
-        difference = test["rank_sum_higher"] - test["rank_sum_lower"]
-    else:
-        difference = test.get("first_only", 0) - test.get("second_only", 0)
+    """-1 when the first arm used fewer tokens by the rank sums, 1 when more, 0 for neither."""
+    difference = test["rank_sum_higher"] - test["rank_sum_lower"]
     return (difference > 0) - (difference < 0)
 
 
 def reading(declared: dict, without: dict, lost: dict[str, int], names: tuple) -> list[str]:
     """What the declaration lets the stage say, in its own words."""
     new, old, other = names
+    passes = declared["passes"]
+    described = (
+        f"Passes, described and not tested: {new} {passes['first_passed']} and {old} "
+        f"{passes['second_passed']} of {passes['pairs']}; only {new} {passes['first_only']}, only "
+        f"{old} {passes['second_only']}."
+    )
     over = [f"{arm} ({n})" for arm, n in sorted(lost.items()) if n > MOST_LOST]
     if over:
         return [
             f"No claim: more than {MOST_LOST} runs of an arm are missing or harness faults: "
             + ", ".join(over)
-            + "."
+            + ".",
+            described,
         ]
+    held = declared["guard"]["holds"] and without["guard"]["holds"]
     said = []
-    for key in ("primary", "second", "third"):
+    for key, against in (("primary", old), ("second", other)):
         one, two = declared[key], without[key]
-        way = _direction(one)
-        if not one["tested"]:
-            said.append(f"{one['what']}: not tested, described only.")
+        if not (one["enough_families"] and two["enough_families"]):
+            fewest = min(one["families"], two["families"])
+            said.append(
+                f"{one['what']}: no claim, {fewest} task families have a usable pair and "
+                f"{FEWEST_FAMILIES} are needed."
+            )
             break
+        way = _direction(one)
         if not (one["passes"] and two["passes"] and way == _direction(two)):
             said.append(f"{one['what']}: no difference shown. This is not `the same`.")
             break
-        if key == "third":
-            said.append(f"{new} passes {'more' if way > 0 else 'fewer'} tasks than {old}.")
-            continue
-        against = old if key == "primary" else other
         if way > 0:
             said.append(f"{new} uses more tokens than {against}.")
-        elif key == "primary" and not (declared["guard"]["holds"] and without["guard"]["holds"]):
-            said.append(
-                f"{new} uses fewer tokens than {old}, and passes at least {GUARD} fewer tasks: no "
-                "saving is claimed as an improvement."
-            )
-        else:
+        elif held:
             said.append(f"{new} uses fewer tokens than {against}.")
-    if not declared["guard"]["holds"] and "no saving" not in " ".join(said):
+        else:
+            said.append(
+                f"{new} uses fewer tokens than {against}, and passes at least {GUARD} fewer tasks "
+                f"than {old}: no saving is claimed as an improvement."
+            )
+    if not held and "no saving" not in " ".join(said):
         said.append(f"Guard: {new} passes at least {GUARD} fewer tasks than {old}.")
-    return said
+    return [*said, described]
 
 
 # ------------------------------------------------- what the session files show
@@ -449,8 +477,9 @@ def stage(
     }
     if len(arms) == 3:
         names = (arms[0], arms[1], arms[2])
-        out["declared"] = tests(final, *names)
-        out["without_faults"] = tests(clean, *names)
+        tasks = {task for held in final.values() for task, _ in held} | {p[1] for p in planned}
+        out["declared"] = tests(final, *names, tasks)
+        out["without_faults"] = tests(clean, *names, tasks)
         out["reading"] = reading(out["declared"], out["without_faults"], lost, names)
     return out
 
@@ -462,29 +491,40 @@ def _n(value, digits: int = 0) -> str:
     return "not known" if value is None else f"{value:,.{digits}f}"
 
 
+def _signs(test: dict) -> str:
+    return (
+        f"fewer in {test['lower']}, more in {test['higher']}, equal in {test['equal']}; rank sums "
+        f"{test['rank_sum_lower']:g} and {test['rank_sum_higher']:g}; p = {test['p']:.4g}"
+    )
+
+
 def _token_lines(test: dict) -> list[str]:
-    if not test["pairs"] and "mean_ratio" not in test:
-        return ["- no pair with tokens"]
-    low, high = test["mean_ratio_95"]
-    low_s, high_s = test["ratio_of_sums_95"]
-    family = test["by_family"]
-    out = [
-        f"- fewer in {test['lower']}, more in {test['higher']}, equal in {test['equal']} pairs; "
-        f"rank sums {test['rank_sum_lower']:g} and {test['rank_sum_higher']:g}; p = {test['p']:.4g}",
-        f"- mean ratio (geometric) {test['mean_ratio']:.3f}, 95% {low:.3f} to {high:.3f}; ratio of "
-        f"the sums {test['ratio_of_sums']:.3f}, 95% {low_s:.3f} to {high_s:.3f} (bootstrap over "
-        f"task families); sd of the log ratio {_n(test['sd_log_ratio'], 3)}",
-        f"- by task family (not a declared test): fewer in {family['lower']}, more in "
-        f"{family['higher']}; p = {family['p']:.4g}; ratios "
-        + ", ".join(f"{t} {v:.2f}" for t, v in family["ratios"].items()),
-        "- by seed: "
-        + "; ".join(
-            f"{s}: {v['mean_ratio']:.3f}, fewer in {v['lower']} of {v['pairs']}"
-            for s, v in test["by_seed"].items()
-        ),
-    ]
+    out = []
+    if test["pairs"]:
+        low, high = test["mean_ratio_95"]
+        low_s, high_s = test["ratio_of_sums_95"]
+        out = [
+            f"- over {test['families']} task families: {_signs(test)}",
+            f"- mean ratio (geometric, over {test['pairs']} pairs) {test['mean_ratio']:.3f}, 95% "
+            f"{low:.3f} to {high:.3f}; ratio of the sums {test['ratio_of_sums']:.3f}, 95% "
+            f"{low_s:.3f} to {high_s:.3f} (bootstrap over task families); sd of the log ratio "
+            f"between pairs {_n(test['sd_log_ratio'], 3)}",
+            "- ratio of each family: "
+            + ", ".join(f"{t} {v:.2f}" for t, v in test["ratios"].items()),
+            "- by seed: "
+            + "; ".join(
+                f"{s}: {v['mean_ratio']:.3f}, fewer in {v['lower']} of {v['pairs']}"
+                for s, v in test["by_seed"].items()
+            ),
+            f"- over the {test['pairs']} pairs, **not a test**: {_signs(test['by_pair_not_a_test'])}. "
+            "The seeds of a family share its task, so this p is too small too often",
+        ]
+    else:
+        out.append("- no pair with tokens")
+    if test["left_out"]:
+        out.append("- families left out, no usable pair: " + ", ".join(test["left_out"]))
     if test["without_tokens"]:
-        out.append("- left out, no token figure: " + ", ".join(test["without_tokens"]))
+        out.append("- pairs left out, no token figure: " + ", ".join(test["without_tokens"]))
     return out
 
 
@@ -526,19 +566,19 @@ def render(result: dict) -> str:
         if key not in result:
             continue
         lines += ["", f"## {title}", ""]
-        for name in ("primary", "second", "third"):
+        for name in ("primary", "second"):
             test = result[key][name]
             state = "tested" if test["tested"] else "described only"
             lines += [f"**{name.capitalize()}: {test['what']}** ({state})", ""]
-            if name == "third":
-                lines.append(
-                    f"- {test['first_passed']} and {test['second_passed']} of {test['pairs']}; only "
-                    f"the first {test['first_only']}, only the second {test['second_only']}; "
-                    f"p = {test['p']:.4g}"
-                )
-            else:
-                lines += _token_lines(test)
-            lines.append("")
+            lines += [*_token_lines(test), ""]
+        passes = result[key]["passes"]
+        lines += [
+            f"**{passes['what'].capitalize()}** (described, not tested)",
+            "",
+            f"- {passes['first_passed']} and {passes['second_passed']} of {passes['pairs']}; only the "
+            f"first {passes['first_only']}, only the second {passes['second_only']}",
+            "",
+        ]
         guard = result[key]["guard"]
         lines.append(
             f"Guard: {guard['fewer_passes']} fewer passes than the older version (limit "
