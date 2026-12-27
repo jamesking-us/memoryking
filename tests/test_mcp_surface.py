@@ -527,6 +527,7 @@ class RecoverableErrorTests(BridgeCase):
             "Web page": "web-page",
             "https://example.com/a?b": "web-https-example-com-a-b",
             "...": "agent",
+            "": "agent",
             "x " * 200: None,
         }
         calls = [

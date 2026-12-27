@@ -52,8 +52,6 @@ TOOLS: list[dict[str, Any]] = [
                 "text": {**TEXT, "maxLength": 65536, "description": "What you observed."},
                 "source": {
                     "type": "string",
-                    "minLength": 1,
-                    "maxLength": 1024,
                     "description": "Where it came from, such as pytest or test-run. Default agent.",
                 },
                 "event": {
