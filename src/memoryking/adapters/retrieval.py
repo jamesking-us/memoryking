@@ -2503,9 +2503,9 @@ class Retrieval:
         # budget, where a near-copy kept apart spends it on repeated text, so it folds as before.
         apart: dict[int, int] = {}
         structured = args is None or args.get("format") != "text"
-        # A record is not folded into one without its sentence that holds the most of the
-        # question: in a structured result, and on a page for a question that names a fact. On
-        # another page the records kept apart would only repeat each other.
+        # On a page for a question that names a fact, a record is not folded into one without its
+        # sentence that holds the most of the question. On another page the records kept apart
+        # would only repeat each other; a structured result folds without this rule.
         named_fact = not structured and self._direct(entries)
         found = holders(
             [shapes[entries[i][1]] for i in ones],
@@ -2513,7 +2513,7 @@ class Retrieval:
             [self._session(families.get(entries[i][1])) for i in ones] if structured else None,
             apart,
             (lambda n: told.said() if (told := entries[ones[n]][2][0].get(TELL)) else [])
-            if structured or named_fact
+            if named_fact
             else None,
         )
         kept_apart = [i for i in apart if i not in found]

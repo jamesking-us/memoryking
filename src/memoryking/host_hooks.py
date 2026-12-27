@@ -85,7 +85,7 @@ PART_MAX = 16_384  # a single turn longer than this is cut into pieces of at mos
 USER_TURN_CHARS = 8_000  # the user's own turns kept per hook capture
 USER_TURN_EACH = 4_000
 STATE_CHARS = 2_000
-PROMPT_BUDGET = 1_700  # tokens the prompt-time briefing may use
+PROMPT_BUDGET = 2_000  # tokens the prompt-time briefing may use
 PROMPT_LIMIT = 32  # closest records one lookup may return (the contract's maximum)
 PROMPT_PAGES = 2  # lookups, side by side, of the next PROMPT_LIMIT records each of the same list
 PROMPT_FETCH = 40_000  # tokens the lookup may return before the hook cuts it to its own budget
@@ -888,12 +888,6 @@ def _snippet(
     in order; only text the record holds, on one line."""
     pairs = _sentences(text)
     kept = [(label, sentence) for label, sentence in pairs if _normal(sentence) not in common]
-
-    def answers(some: list[tuple[str, str]]) -> bool:
-        return any(weights.get(w) for _, sentence in some for w in _words(sentence))
-
-    if not answers(kept) and answers(pairs):
-        kept = pairs  # only what other records repeat has to do with the prompt
     pairs = kept or pairs
     if not pairs:
         return " ".join(text.split())[:cap]
@@ -965,9 +959,13 @@ def _fit(
 
     def body(count: int) -> str:
         if count not in rendered:
-            text = prompt_briefing(render_brief({**base, "guidance": items[:count]})[0], "")
+            text = prompt_briefing(
+                render_brief({**base, "guidance": items[:count]}, spare=False)[0], ""
+            )
             # The date is already in the item; the id is what `fetch` needs.
-            text = re.sub(r"(?m)^(- \[g\d+\] obs_[0-9a-f]+), source [^\n]*$", r"\1", text)
+            text = re.sub(
+                r"(?m)^(- \[g\d+\] obs_[0-9a-f]+), source [^,\n]+, observed [^\n]*$", r"\1", text
+            )
             if not sources:
                 text = text.split("\n## Sources")[0].rstrip() + "\n"
             # Every item here is an observation: saying so on each line spends the budget.
@@ -1078,7 +1076,7 @@ def prompt_view(
             for sentence in {_normal(x) for _, x in _sentences(str(i.get("text", "")))}:
                 times[sentence] = times.get(sentence, 0) + 1
         common = {sentence for sentence, n in times.items() if n >= 2}
-        cut, uncut, seen = [], [], set[str]()
+        cut, seen = [], set()
         for item in items:
             text = str(item.get("text", ""))
             if item.get("authority") == "observed_episode":
@@ -1087,17 +1085,7 @@ def prompt_view(
                 continue  # the same words from another session add nothing to read
             seen.add(_normal(text))
             cut.append({**item, "text": text})
-            uncut.append(item)
         shown, best = _fit(base, cut, limit * PROMPT_PAGES, room, sources=False)
-        # What the budget still holds goes to whole records, the closest first: a few long ones
-        # would otherwise be a page of single sentences.
-        for n, item in enumerate(uncut if shown == len(cut) else ()):
-            if len(best) + len(str(item.get("text", ""))) - len(cut[n]["text"]) > room:
-                continue
-            trial = [*cut[:n], item, *cut[n + 1 :]]
-            fitted, longer = _fit(base, trial, limit * PROMPT_PAGES, room, sources=False)
-            if fitted == len(cut) and len(longer) + PROMPT_HEADING <= room:
-                cut, best = trial, longer
     if not best:
         return ""
     fetched = packet.get("guidance", [])
@@ -1215,22 +1203,6 @@ def line_words(query: str, texts: list[str]) -> tuple[str, list[str], list[str]]
     return topic, [w for _, w in rare[:PROMPT_LINES_WORDS]], [w for w, n in held.items() if n]
 
 
-def _telling_part(text: str, topic: re.Pattern[str], rare: list[re.Pattern[str]]) -> str:
-    """The sentences of a line that say why it was found, whole: those with the most of the
-    prompt's particular words (`rare`), the one that names the `topic` when none of those does,
-    and any between them; `…` stands for what is left out before and after."""
-    found = [(m.start(), m.end()) for m in re.finditer(r"\S.*?(?:[.!?](?=\s+[A-Z(\"'`])|$)", text)]
-    flat = [_normal(text[a:b]) for a, b in found]
-    held = [sum(1 for rule in rare if rule.search(sentence)) for sentence in flat]
-    if len(found) < 2 or not max(held):
-        return text
-    best = [n for n, words in enumerate(held) if words == max(held)]
-    if not any(topic.search(flat[n]) for n in best):
-        best += [n for n, sentence in enumerate(flat) if topic.search(sentence)][:1]
-    first, last = found[min(best)][0], found[max(best)][1]
-    return ("… " if first else "") + text[first:last] + (" …" if last < len(text) else "")
-
-
 def prompt_lines(
     packet: dict[str, Any],
     query: str,
@@ -1248,8 +1220,7 @@ def prompt_lines(
     labelled as `grep` shows them. Empty when no line is left."""
     if packet.get("status") not in {"complete", "partial"} or not packet.get("records"):
         return ""
-    topic, rare, judged = asked
-    subject, particular = line_pattern(topic), [line_pattern(w) for w in rare]
+    topic, _, judged = asked
     rules = [line_pattern(w) for w in judged]
     echo = _normal(query) if len(query.split()) >= 6 else None
     page = _normal(shown)
@@ -1272,7 +1243,6 @@ def prompt_lines(
     used = 0
     for _, when, _, record, line in found:
         text = " ".join(str(line.get("text", "")).split())
-        text = _telling_part(text, subject, particular)
         if _normal(text) in seen:
             continue
         if len(text) > PROMPT_LINE_CHARS:

@@ -366,8 +366,9 @@ def _together(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [*ordered, *(i for rest in later.values() for i in rest)]
 
 
-def _notes(item: dict[str, Any]) -> list[str]:
-    """What the item says about records it stands for, and when it was recorded."""
+def _notes(item: dict[str, Any], spare: bool = True) -> list[str]:
+    """What the item says about records it stands for, and when it was recorded. `spare`: a name
+    its text holds is not said again."""
     notes = _dates(item)
     if item.get("selection_reason") == FURTHER:
         notes.append(
@@ -377,8 +378,8 @@ def _notes(item: dict[str, Any]) -> list[str]:
         )
     if isinstance(item.get("about"), list) and item["about"]:
         text = str(item.get("text", ""))
-        unsaid = [str(a) for a in item["about"] if str(a) not in text]
-        if unsaid:  # a name the quote holds is not said twice
+        unsaid = [str(a) for a in item["about"] if not spare or str(a) not in text]
+        if unsaid:
             notes.append("names " + ", ".join(unsaid))
     if isinstance(item.get("also_recorded_in"), dict):
         notes.append(f"also recorded in {_list(item['also_recorded_in'], 1)}")
@@ -415,10 +416,16 @@ def _unrecorded(packet: dict[str, Any]) -> str:
 
 
 def render_brief(
-    packet: dict[str, Any], dates: bool = False, page: Page | None = None
+    packet: dict[str, Any],
+    dates: bool = False,
+    page: Page | None = None,
+    spare: bool = True,
 ) -> tuple[str, list[dict[str, Any]]]:
     """`dates`: add the section of dates or counts the wording of the question asks for.
-    `page` keeps the work on each text between renderings of one packet as it is packed."""
+    `page` keeps the work on each text between renderings of one packet as it is packed.
+    `spare`: what the text already says is not said again (an observation's authority under its
+    heading, its day under Sources, a name its quote holds); the prompt hook, which cuts this
+    text its own way, asks for all of it."""
     page = page or Page()
     lines: list[str] = []
     shown: list[tuple[int, dict[str, Any]]] = []  # numbered observations, for that section
@@ -525,10 +532,10 @@ def render_brief(
                     number += 1
                     tag = f"g{number}"
                     shown.append((number, item))
-                    notes = _notes(item)
+                    notes = _notes(item, spare)
                     if marks.get(id(item)):
                         notes.append("holds " + ", ".join(f"`{p}`" for p in marks[id(item)]))
-                    plain = items is unreviewed  # the heading says so once, for all of them
+                    plain = spare and items is unreviewed  # the heading says so once for all
                     lines.extend(_entry(number, tag, item, notes, page, plain))
                     line, entry = _item_source(tag, item, plain and bool(_dates(item)))
                     sources.append(line)

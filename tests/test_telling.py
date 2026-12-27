@@ -154,53 +154,28 @@ class RenderTests(unittest.TestCase):
 
 
 class HookTests(unittest.TestCase):
-    def part(self, text, topic="orders export", rare=("delimiter",)):
-        from memoryking.domain.lines import pattern
+    """The prompt hook cuts its text its own way: nothing of the short quotes reaches it."""
 
-        return host_hooks._telling_part(text, pattern(topic), [pattern(w) for w in rare])
+    ITEM = {
+        "reference": "obs_1",
+        "authority": "observed_episode",
+        "text": "Changed src/a.py for the orders export delimiter.",
+        "source": "claude-session",
+        "observed_at_ms": 1_700_000_000_000,
+        "about": ["src/a.py"],
+        "_at": 0,
+    }
 
-    def test_a_line_shows_the_sentence_it_was_found_for(self):
-        self.assertEqual(
-            "… The orders export delimiter is a caret. …",
-            self.part("Can you look? The orders export delimiter is a caret. Thanks a lot."),
-        )
+    def test_the_hook_reads_a_briefing_that_says_everything(self):
+        text = render_brief({"objective": "port", "guidance": [self.ITEM]}, spare=False)[0]
+        self.assertIn("_(observed_episode; observed 2023-11-14; names src/a.py)_", text)
+        self.assertIn("- [g1] obs_1, source claude-session, observed 2023-11-14 22:13 UTC", text)
 
-    def test_the_sentence_that_names_the_subject_comes_with_it(self):
-        text = "The orders export is odd. Its delimiter is a caret."
-        self.assertEqual(text, self.part(text))
-        self.assertEqual("One sentence only.", self.part("One sentence only."))
-        self.assertEqual("No word of it. At all.", self.part("No word of it. At all."))
-
-    def test_a_record_is_not_reduced_to_what_has_nothing_to_do_with_the_prompt(self):
-        text = "User: The coupon was for Target.\n\nAssistant: That is awesome!"
-        common = {host_hooks._normal("The coupon was for Target.")}
-        self.assertIn("Target", host_hooks._snippet(text, {"coupon": 1.0}, common))
-
-    def test_a_few_long_records_fill_the_budget_whole_instead_of_one_sentence_each(self):
-        def record(n, words):
-            said = f"{words} " + f"Nobody asked about item {n} again that week. " * 40
-            return {
-                "reference": f"obs_{n}",
-                "authority": "observed_episode",
-                "text": f"User: {said}",
-                "source": "claude-session",
-                "observed_at_ms": 1_700_000_000_000 + n,
-                "_at": n,
-            }
-
-        items = [
-            record(1, "The coupon was for coffee creamer."),
-            record(2, "Then the coffee creamer coupon ran out."),
-            record(3, "A coupon for coffee creamer came by mail."),
-        ]
-        packet = {"status": "partial", "receipt": "rcpt_1", "guidance": items}
-        shown = host_hooks.prompt_view(packet, "coffee creamer coupon", 1500, 32, None)
-        self.assertGreater(len(shown), 2000)
-        self.assertLessEqual(len(shown), 1500 * host_hooks.PROMPT_CHARS_PER_TOKEN)
-        self.assertEqual(3, shown.count("**[g"))
-        self.assertEqual(
-            1, len(re.findall(r"(?:Nobody asked about item \d again that week\. ?){40}", shown))
-        )
+    def test_the_hooks_items_keep_their_day_and_names_and_the_id_fetch_needs(self):
+        packet = {"status": "complete", "receipt": "rcpt_1", "guidance": [self.ITEM]}
+        shown = host_hooks.prompt_view(packet, "orders export delimiter", 2000, 32, None)
+        self.assertIn("delimiter. _(observed 2023-11-14; names src/a.py)_\n", shown)
+        self.assertTrue(shown.endswith("\n- [g1] obs_1\n"), shown[-80:])
 
 
 class TellingCases(LexicalCases):
@@ -304,6 +279,9 @@ class TellingCases(LexicalCases):
         self.assertIn(said, text)
         self.assertEqual({answer, other}, set(shown))
         self.assertEqual(0, self.stage(packet)["contained_collapsed"])
+        # a structured result, which the prompt hook reads, folds them as before
+        packet = self.brief("archive folder of the report step")
+        self.assertEqual(1, self.stage(packet)["contained_collapsed"])
         # asked for what both hold, the one stands for the other as before
         packet = self.page("step went well today")[2]
         self.assertEqual(1, self.stage(packet)["contained_collapsed"])

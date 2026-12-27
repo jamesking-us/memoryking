@@ -123,7 +123,7 @@ class ViewTests(unittest.TestCase):
         small = self.view(self.many(), budget=600).count("**[g")
         large = self.view(self.many(), budget=2000).count("**[g")
         self.assertGreater(large, small)
-        self.assertEqual(1700, host_hooks.PROMPT_BUDGET)
+        self.assertEqual(2000, host_hooks.PROMPT_BUDGET)
 
     def test_records_that_all_fit_are_whole_and_nothing_is_called_partial(self):
         items = self.many(3)
