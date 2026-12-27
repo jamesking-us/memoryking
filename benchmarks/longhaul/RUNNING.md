@@ -34,7 +34,7 @@ A history of size N has N sessions, spread over 330 days from 2025-01-06, for on
 
 ## Arms
 
-Every arm gets the same host (Claude Code CLI, headless), the same model, the same limits and the same isolation. What differs is only what memory the arm provides. Stage T13 runs the `memoryking`, `log` and `off` arms on a second host, Grok Build, and says there what differs ([stage T13](#stage-t13-real-grok-build-agents-at-200-and-2000-long-sessions-memoryking-against-plain-grep)). Stage T14, not run yet, is prepared to do the same on Codex ([stage T14](#stage-t14-real-codex-agents-at-2000-long-sessions-memoryking-against-plain-grep-and-no-memory)).
+Every arm gets the same host (Claude Code CLI, headless), the same model, the same limits and the same isolation. What differs is only what memory the arm provides. Stage T13 runs the `memoryking`, `log` and `off` arms on a second host, Grok Build, and says there what differs ([stage T13](#stage-t13-real-grok-build-agents-at-200-and-2000-long-sessions-memoryking-against-plain-grep)). Stage T14 did the same on Codex ([stage T14](#stage-t14-real-codex-agents-at-2000-long-sessions-memoryking-against-plain-grep-and-no-memory)), and stage T15, not run yet, is prepared to run MemoryKing as it is now beside the released 0.10.0 there ([stage T15](#stage-t15-real-codex-agents-at-2000-long-sessions-memoryking-as-it-is-now-against-0100-and-grep)).
 
 | Arm | What the agent has | Told in the prompt |
 | --- | --- | --- |
@@ -91,7 +91,7 @@ Flags are those of the first outcome runs, plus `--setting-sources user,project`
 
 On Grok Build (`run --host grok-build`) the agent command is `benchmarks/longhaul/agent_grok.sh`; its flags and what they cannot match are in [stage T13](#stage-t13-real-grok-build-agents-at-200-and-2000-long-sessions-memoryking-against-plain-grep).
 
-On Codex (`run --host codex`) it is `benchmarks/longhaul/agent_codex.sh`; see [stage T14](#stage-t14-real-codex-agents-at-2000-long-sessions-memoryking-against-plain-grep-and-no-memory).
+On Codex (`run --host codex`) it is `benchmarks/longhaul/agent_codex.sh`; see [stage T14](#stage-t14-real-codex-agents-at-2000-long-sessions-memoryking-against-plain-grep-and-no-memory) and [stage T15](#stage-t15-real-codex-agents-at-2000-long-sessions-memoryking-as-it-is-now-against-0100-and-grep).
 
 ## Steps for one run
 
@@ -1532,3 +1532,121 @@ Seeded offline with no model, as in stage T13: one `memoryking` and one `log` st
 - `fake_codex.py --install DIR` puts the stand-in on a PATH. Its version says `stand-in`; a run with it is refused on a declared stage and named by `codexcheck`.
 
 **Record of this stage:** [results/2026-12-26-t14-codex-bf67715.md](results/2026-12-26-t14-codex-bf67715.md).
+
+## Stage T15: real Codex agents at 2,000 long sessions, MemoryKing as it is now against 0.10.0 and `grep`
+
+**DRAFT: nothing of this stage has run.** It becomes the declaration with the go-ahead commit, which fills every `<...>`, before the first measured session. The owner approved the ceiling (160 sessions and 45 million tokens, rehearsal and reserve included) and the upgrade of Codex to the version below.
+
+**Why this stage exists.** In stage T14 an agent with MemoryKing read a third more tokens than one with `grep`. The recall was changed after that (roadmap item P14-10), and measured offline only. This stage asks: **on Codex, does an agent with MemoryKing as it is now spend fewer tokens on a task than an agent with MemoryKing 0.10.0 as published, without passing fewer tasks?** And second: how does it compare with `grep` over the saved conversations?
+
+### What was done before this draft, and what was not
+
+- **The path was rehearsed offline** with the stand-in for `codex` on development seeds 2 (200 sessions) and 94 (2,000 sessions), all three arms, the released one from the package on PyPI. That says nothing about any arm.
+- **The published source of Codex 0.166.0 (stage T14's version) and 0.180.0 was compared** for everything the harness and MemoryKing rely on, and both programs were asked for their flags and settings. No session was run.
+- **The run list was computed** (below). No history of seeds 101 to 104 was seeded, probed or read.
+- Rehearsal sessions with the real Codex, on development seed 94, not part of the stage: <rehearsal sessions>, <rehearsal tokens> tokens.
+
+### What runs
+
+- **Track T1, needle at scale, all 12 tasks, at 2,000 long sessions**, with stage T14's options: `--long-sessions 70 --generator 3 --content conversation`.
+- **History seeds 101, 102, 103 and 104**, never generated before this stage. **One repetition. A pair is a task and a seed: 48 pairs.**
+- **Three arms, 144 runs**, 48 of each:
+
+| Arm | What the agent is given | Told in the prompt |
+| --- | --- | --- |
+| `memoryking` | this commit, as `memoryking setup codex` installs it; its store holds each session as its own session-end hook captured it, as in stage T14 | nothing |
+| `memoryking_0100` | the same, all of it by MemoryKing 0.10.0 from PyPI in an environment of its own: its hook seeded the store, and its setup code, hooks, memory server and service run | nothing |
+| `log` | the same conversation as files under `history/`; no memory product | where the files are, and that it may search them with `grep`, `ls` and `cat` |
+
+- **Which MemoryKing runs is checked by its code, not its version:** this commit also calls itself 0.10.0. Each store's record and each run's record hold a digest of the package. Before a session starts, the interpreter named in every hook and in the memory server's entry is asked where it imports MemoryKing from, in that session's own environment. Another copy, or a store seeded by other code, stops the stage. Both environments are made from the same Python, so SQLite is the same too.
+- **No semantic model is used**, whatever is installed on the machine. The record says whether the service had one loaded.
+- **Every arm has a `python`.** The owner's machine has only `python3`, and in stage T14 commands failed for that in 23 cases. The driver puts a two-line `python` that starts `python3` into each run's fresh home, the same in every arm.
+- **The agent's directory names neither the task nor the arm.** In stage T14 it did.
+- **The subagent tools are off** (`agents.enabled=false`). `features.multi_agent=false` alone did not do that in stage T14. A run that starts a subagent anyway is a harness fault (H).
+
+**These figures are not to be compared with stage T14's.** The Codex version, the subagent tools, the `python` and the directory names differ. That is why every arm runs again.
+
+### Agent, limits and isolation
+
+`benchmarks/longhaul/agent_codex.sh`, model `gpt-6.1-terra` and reasoning effort `medium` as in stage T14, Codex version `<codex version>`, sign-in `<login_link or api_key>`. One version, model and effort for every run; nothing is updated between the first rehearsal session and the last run.
+
+```
+codex exec --json --skip-git-repo-check --dangerously-bypass-hook-trust --sandbox workspace-write \
+  --model gpt-6.1-terra -c model_reasoning_effort="medium" -c approval_policy="never" \
+  -c sandbox_workspace_write.exclude_slash_tmp=true -c web_search="disabled" -c features.memories=false \
+  -c agents.enabled=false -c features.multi_agent_v2=false -c features.multi_agent=false -c features.apps=false \
+  -c check_for_update_on_startup=false -c cli_auth_credentials_store="file" "<prompt>"
+```
+
+A fresh home, `CODEX_HOME` and temporary directory for each run, **900 seconds** a session (a timeout is a result), **one run at a time**, in the fixed shuffle `t15-20261227`. The list of 144 runs has SHA-256 `cf5fc6ebf34fffbcf0c20b3517d125cc1db001313b5c9ad51e9605376a7ff99b`.
+
+**The first wave**, the first 12 runs of the list, are measured runs, kept, and read for harness faults only. `codexcheck` does not say who passed.
+
+### The ceiling
+
+| | Sessions | Tokens, cached input included |
+| --- | ---: | ---: |
+| Rehearsal, development seed 94 | at most 6 (`--call-cap 6`) | about 1.5 million expected, `--token-cap 2000000` |
+| Measured runs | 144 | about 37.1 million expected |
+| Reserve, only for runs lost or excluded for a harness fault | 10 | about 2.6 million if all are used |
+| **Ceiling, approved** | **160** (`--call-cap 154` for the measured ledger) | **45 million** (`--token-cap 42000000` for the measured ledger) |
+
+**Where the numbers come from.** Stage T14's means were 281,097 tokens for MemoryKing, which was 0.10.0, and 209,767 for `log`: 48 x (281,097 + 281,097 + 209,767) = 37,054,128. Any saving of the new version would lower it. A cap is read after each run, so a list can pass it by one session; the two token caps leave room for that under 45 million. **The room is small:** the measured cap is 1.13 times the expectation, where stage T14 had 1.6. If sessions cost more on this version, the tokens can end the stage early. The rehearsal says so beforehand.
+
+**Stopping rules.** The list stops by itself (exit 255) when the output is not what the parser reads, at the usage limit, when the sign-in is refused, when a window is 90% used, at the token cap, when an arm would run other code than its own, and when the driver fails. A problem in the first wave stops the stage. So do 5 harness faults in one arm, or a reserve that is used up. The stage never stops because of who passed. The ledger's rules are stage T14's. **Exclusions are decided without looking at pass or fail.**
+
+### Analysis, fixed in advance
+
+`codexcompare` computes all of it (`compare.py`, tested on data with known answers). Every test is two-sided at 0.05.
+
+1. **Primary, the one test this stage is for:** total tokens of a session (input with cached input, and output), `memoryking` against `memoryking_0100`, over the **12 task families**. A family's value is the mean of the log ratio over its seeds that have both arms. Wilcoxon's signed-rank test on the 12 values, exact. A value of 0 is dropped. Values of equal size share their mean rank, and the p value is counted over all signs of the ranks as they are. Which arm used fewer is read from the rank sums.
+2. **Only if the primary passes:** the same test for `memoryking` against `log`. If it is not reached it is described and not tested. There is no third test.
+3. **The guard, not a test:** if `memoryking` passes at least 4 fewer of the 48 tasks than `memoryking_0100`, no token saving is claimed as an improvement, nor one against `log`.
+4. **Described, not tested:** the tasks passed, `memoryking` against `memoryking_0100`, with both counts and the pairs that only one of them passed; the token figures by seed; the signed-rank p over the 48 pairs, marked as not a test, because the seeds of a task share the task and that p is too small too often; medians; the mean ratio with a 95% bootstrap interval that draws whole task families (10,000 draws, fixed random seed); model responses, and those that only saved or only read tool descriptions; the characters the memory tools returned and what of them the model was shown; seconds; hook runs, failures and times; evidence shown.
+
+**Why the family is the unit.** The four seeds of a task have the same repository and prompt, so their differences are not independent. In a simulation with no true difference, a test over the 48 pairs passes in 13% of cases when a quarter of the variance belongs to the task, and in 21% when half does. The test over the 12 families passes in 4%, whatever is shared.
+
+**When a pair is missing.** In the test a family still counts once, with the mean of the seeds it has left. In the mean ratio every pair counts once, so that family weighs less there. With all 48 pairs the mean ratio is the mean of the 12 families. A family with no usable pair is left out and named. **With fewer than 10 families in a test, nothing is claimed from it, nor from the one after it.**
+
+**The run that stands** for a task, seed and arm is its last repetition. A session stopped before Codex reported its tokens is counted from its session file. **The audit** and the classes H, P and A are stage T14's. Every test is computed on all runs that stand and again without those of class H, and claimed only where both agree. **If more than 4 of an arm's 48 runs are missing or H, nothing is claimed.**
+
+**What each outcome will be taken to mean, fixed now.**
+
+| Outcome | What is said |
+| --- | --- |
+| Primary passes, fewer tokens, guard holds | An agent with this version spends fewer tokens on these tasks than with 0.10.0, by the ratio and interval found |
+| The same, guard broken | It spends fewer tokens and passes fewer tasks: no improvement |
+| Primary passes, more tokens | This version costs more than 0.10.0. Said with the same weight |
+| Primary does not pass | "No difference shown", with the ratio and its interval. Not "the same", and no saving is claimed, whatever the mean says |
+| Fewer than 10 families, or more than 4 of an arm's runs lost or H | No claim. What was run is described |
+| Tokens against `log`, tested | Fewer or more than `grep`, whichever it is; otherwise "no difference shown" |
+| Tasks passed, whatever the counts | Both counts and the pairs that differ. No claim that one version passes more or fewer |
+
+**How likely the stage is to see a saving.** By simulation of the primary test, with 12 families of 4 seeds and a normal log ratio (`compare.power`). "Shared" is the part of the variance between pairs that belongs to the task:
+
+| Spread of the log ratio between pairs (sd) | Shared | True saving 10% | 15% | 20% |
+| --- | ---: | ---: | ---: | ---: |
+| 0.25 | 0 | 71% | 97% | 100% |
+| 0.25 | 0.25 | 48% | 83% | 98% |
+| 0.25 | 0.5 | 35% | 69% | 92% |
+| 0.35 | 0 | 43% | 79% | 97% |
+| 0.35 | 0.25 | 26% | 55% | 82% |
+| 0.35 | 0.5 | 20% | 41% | 67% |
+
+**A true saving of 10% may well be missed.** Between MemoryKing and `log` in stage T14 the spread was 0.26. Between two versions neither the spread nor the shared part is known.
+
+**Limits.** Twelve families are few: the test sees only a large or a steady difference, and the bootstrap interval from 12 families is a little too narrow. The 12 kinds of task are of one sort, finding one or two facts, and stand for no other. It is one host version, one model, one effort, and synthetic histories captured from Claude Code transcripts. Hooks run without Codex's review, as in stage T14. The stages are never pooled.
+
+### Seeding and duration
+
+Offline, no model: 8 MemoryKing stores and 4 of `log`. Seconds, sizes and counts: <seeding figures>. In stage T14 a MemoryKing store took 3 minutes and 223 MB, and one of `log` a moment and 41 MB. By that stage's times the agents need 48 x (48.3 + 48.3 + 37.9) = 6,456 seconds, and with about 7 seconds around each run, as in the offline rehearsal at this size, the 144 runs take a little over two hours.
+
+### Harness changes for this stage
+
+- The arm `memoryking_0100` (`install_systems.py memoryking-0.10.0`), `systems/_package.py` for the check of the code, `codexhost --arm`.
+- `codexcheck` names a run that used a subagent and a run where the subagent tools were on; it leaves out who passed unless `--passed` asks, and `--brief` leaves out the figures of each run. A record keeps a failed check's message without directories, so `--records` finds nothing in a good record.
+- `codex_stream.py` reads the session file of both Codex versions: 0.180.0 writes the permissions of the sandbox and no longer its name.
+- `compare.py` and `codexcompare`.
+- On Codex an unforeseen error of the driver stops the list, and a run's directory has a short name.
+
+The [runbook](CODEX-STAGE.md) has every command, in order.

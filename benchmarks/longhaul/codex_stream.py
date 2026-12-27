@@ -1,12 +1,13 @@
 """Headless Codex's output, read for the long-history benchmark.
 
 The driver starts Codex as `codex exec --json ...` (`agent_codex.sh`) and reads what the session
-printed and the session file Codex saved. **Everything here is written from documentation, not
-from a recorded session**: Codex's public documentation as read on 2026-12-23
-(learn.chatgpt.com/docs, where developers.openai.com/codex leads: non-interactive mode, hooks,
-configuration reference, command-line reference, authentication, pricing) and, for shapes the
-pages do not give, the published source of Codex CLI 0.179.0 (tag `rust-v0.179.0`). The smoke
-session of stage T14 is what confirms them (`CODEX-STAGE.md`). What is relied on:
+printed and the session file Codex saved. It was written from Codex's public documentation as
+read on 2026-12-23 (learn.chatgpt.com/docs, where developers.openai.com/codex leads:
+non-interactive mode, hooks, configuration reference, command-line reference, authentication,
+pricing) and, for shapes the pages do not give, from the published source. Stage T14 confirmed it
+with real sessions of Codex CLI 0.166.0. What 0.180.0 adds was read from the source of both tags
+(`rust-v0.166.0`, `rust-v0.180.0`) and is confirmed by the first session of a stage on that
+version (`CODEX-STAGE.md`). What is relied on:
 
 * Standard output is one JSON object a line: `thread.started` (`thread_id`), `turn.started`,
   `item.started`, `item.updated` and `item.completed` (each with an `item` of a `type` and an
@@ -15,9 +16,13 @@ session of stage T14 is what confirms them (`CODEX-STAGE.md`). What is relied on
 * Items: `agent_message` and `reasoning` (`text`), `command_execution` (`command`,
   `aggregated_output`, `exit_code`, `status`), `file_change` (`changes`, each a `path` and a
   `kind`; `status`), `mcp_tool_call` (`server`, `tool`, `arguments`, `result.content`,
-  `error.message`, `status`), `web_search`, `todo_list`, `error`, and since 0.166 `tool_call`
-  and `function_call_output` (a tool's name only), `hook_prompt`, `collab_tool_call` and
-  `sub_agent_activity`. A `status` is `in_progress`, `completed`, `failed` or `declined`.
+  `error.message`, `status`), `web_search`, `todo_list`, `error`, `collab_tool_call`, and in
+  0.180.0 also `tool_call` and `function_call_output` (a tool's name only), `hook_prompt` and
+  `sub_agent_activity`. A `status` is `in_progress`, `completed`, `failed`, `declined` or, in
+  0.180.0, `interrupted`. A `tool_call` named `exec` is the script around the calls of a model
+  that calls its tools from code; the calls inside have items of their own.
+* **A subagent may leave no item.** In 0.166.0 a spawn by the newer agent tools gives none, so
+  `subagents` also counts the session files: a subagent has one of its own.
 * `usage` holds `input_tokens`, which includes `cached_input_tokens`, `output_tokens`,
   `reasoning_output_tokens` and, in newer versions, `cache_write_input_tokens`; one turn's
   figures in each `turn.completed`. No cost, no duration, no model and no turn count is in the
@@ -27,7 +32,8 @@ session of stage T14 is what confirms them (`CODEX-STAGE.md`). What is relied on
   (`systems/memoryking.py`, `hook_runs`).
 * The session file is `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl`: lines with a
   `type` and a `payload`. `session_meta` has `cli_version`, `turn_context` has `model`,
-  `approval_policy` and `sandbox_policy`, `response_item` holds the messages, and `event_msg`
+  `approval_policy`, `multi_agent_version` and the sandbox (`sandbox_policy` in 0.166.0,
+  `permission_profile` alone in 0.180.0), `response_item` holds the messages, and `event_msg`
   with a payload of type `token_count` comes after each model response, with
   `info.total_token_usage` and `rate_limits` (`primary` and `secondary`: `used_percent`,
   `window_minutes`). The documentation says this file is not a stable interface, so what is
@@ -77,7 +83,8 @@ ITEM_TYPES = frozenset(
 )
 # Items that are a tool call with an input and a result this module can hand to `grading`.
 CALLS = ("command_execution", "file_change", "mcp_tool_call", "web_search")
-FAILED = ("failed", "declined")
+FAILED = ("failed", "declined", "interrupted")
+SUBAGENT_ITEMS = ("collab_tool_call", "sub_agent_activity")
 SHELLS = ("sh", "bash", "zsh", "dash")
 # A session that ended because the account's window is used up, or because Codex is not signed in.
 LIMIT = re.compile(r"usage limit|rate limit|quota|out of credits|too many requests|\b429\b", re.I)
@@ -330,6 +337,35 @@ def problems(summary: dict, saved: dict, stdout: str, timed_out: bool) -> list[s
     return found
 
 
+def subagents(summary: dict, saved: dict) -> str:
+    """How the session shows that a subagent was started, or an empty text."""
+    signs = [f"{summary['items'][k]} {k}" for k in SUBAGENT_ITEMS if summary["items"].get(k)]
+    if saved["files"] > 1:
+        signs.append(f"{saved['files']} session files")
+    return ", ".join(signs)
+
+
+def _sandbox(body: dict) -> str:
+    """The sandbox of a turn by the name the command line gives it. 0.180.0 writes no name but
+    the permissions, so they are read: what differs from the asked-for sandbox is added."""
+    policy = body.get("sandbox_policy")
+    if policy:
+        return str(policy.get("type") if isinstance(policy, dict) else policy)
+    profile = body.get("permission_profile")
+    if not isinstance(profile, dict):
+        return ""
+    if profile.get("type") != "managed":
+        return str(profile.get("type"))
+    files = profile.get("file_system") or {}
+    if files.get("type") != "restricted":
+        return "no limit on files"
+    written = [e.get("path") or {} for e in files.get("entries") or [] if e["access"] == "write"]
+    name = "workspace-write" if written else "read-only"
+    if any((p.get("value") or {}).get("kind") == "slash_tmp" for p in written):
+        name += ", /tmp writable"
+    return name if profile.get("network") == "restricted" else name + ", network on"
+
+
 def _hook_event(text: str) -> str | None:
     """Which of MemoryKing's hooks a developer message came from, by the text it begins with."""
     if START in text[:400]:
@@ -346,6 +382,7 @@ def session_files(codex_home: Path) -> tuple[dict, list[tuple[str, str]]]:
     approvals: set[str] = set()
     sandboxes: set[str] = set()
     efforts: set[str] = set()
+    agents: set[str] = set()
     totals: Counter[str] = Counter()
     windows: dict[str, dict] = {}
     texts: list[tuple[str, str]] = []
@@ -365,12 +402,11 @@ def session_files(codex_home: Path) -> tuple[dict, list[tuple[str, str]]]:
             if kind == "session_meta" and body.get("cli_version"):
                 versions.add(str(body["cli_version"]))
             elif kind == "turn_context":
-                policy = body.get("sandbox_policy")
-                policy = policy.get("type") if isinstance(policy, dict) else policy
                 for into, given in (
                     (models, body.get("model")),
                     (approvals, body.get("approval_policy")),
-                    (sandboxes, policy),
+                    (sandboxes, _sandbox(body)),
+                    (agents, body.get("multi_agent_version")),
                     (efforts, body.get("effort")),
                 ):
                     if isinstance(given, str) and given:
@@ -410,6 +446,7 @@ def session_files(codex_home: Path) -> tuple[dict, list[tuple[str, str]]]:
         "approval_policies": sorted(approvals),
         "sandboxes": sorted(sandboxes),
         "efforts": sorted(efforts),
+        "multi_agent_versions": sorted(agents),
         "model_responses": responses or None,
         "usage": dict(sorted(totals.items())) or None,
         "usage_windows": windows,

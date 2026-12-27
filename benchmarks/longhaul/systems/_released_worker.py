@@ -10,7 +10,8 @@ Usage: <venv python> -I _released_worker.py <repo root> <expected version> <virt
 [<kind>]] (the arm name and ingest default to `memoryking_020` and `turns`, which is how stage T6 ran it;
 the kind defaults to `semantic`, the question-answering arm of stages T6 and T7; `agent` is the arm a real
 agent session uses, `memoryking` as `create()` makes it, keyword search as in every agent stage, and it
-also answers `host`, `usage` and `forget`).
+also answers `host`, `usage` and `forget`, and for a Codex session `package`, `host_codex`, `settle`
+and `hook_runs`).
 """
 
 import dataclasses
@@ -39,6 +40,7 @@ def main() -> int:
         )
         return 3
     sys.path.append(repo)
+    from benchmarks.longhaul.systems import _package
     from benchmarks.longhaul.systems import memoryking as adapter
     from benchmarks.longhaul.systems.base import Scope, Session, Turn
 
@@ -79,6 +81,16 @@ def main() -> int:
                 result = dataclasses.asdict(
                     system.host(Path(cmd["workdir"]), Scope(**cmd["scope"]))
                 )
+            elif op == "package":
+                result = _package.here()
+            elif op == "host_codex" and kind == "agent":
+                result = dataclasses.asdict(
+                    system.host_codex(Path(cmd["workdir"]), Scope(**cmd["scope"]))
+                )
+            elif op == "settle" and kind == "agent":
+                result = system.settle(cmd["timeout"])
+            elif op == "hook_runs" and kind == "agent":
+                result = system.hook_runs()
             elif op == "usage" and kind == "agent":
                 result = system.usage()
             elif op == "forget" and kind == "agent":
