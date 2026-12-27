@@ -187,7 +187,7 @@ grep -c '"run_start"' "$T14/ledger.jsonl"; grep -c '"run_end"' "$T14/ledger.json
 r() { $PY tools/longhaul_benchmark.py report --results "$T14/results" --pair-by instance "$@"; }
 r > "$T14/report.txt"; r --json > "$T14/report.json"; r --arms memoryking,log > "$T14/report-pair.txt"
 $PY tools/longhaul_benchmark.py codexcheck --results "$T14/results" > "$T14/codexcheck.json"
-$PY tools/longhaul_benchmark.py codexcheck --results "$T14/results" --records     # exit 0
+$PY tools/longhaul_benchmark.py codexcheck --results "$T14/results" --records     # nothing but `check.probe_error`
 shasum -a 256 -c "$T14/before.txt" | grep -v ': OK$'                              # prints nothing
 ```
 

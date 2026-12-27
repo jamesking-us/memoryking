@@ -107,7 +107,7 @@ class ClientTests(unittest.TestCase):
     def test_bad_arguments_are_refused_before_any_request_with_a_hint(self):
         error = self.fails("invalid_tool_arguments", lambda: self.client.recall(""))
         self.assertTrue(error.hint)
-        self.fails("invalid_tool_arguments", lambda: self.client.remember("x", source="a b"))
+        self.fails("invalid_tool_arguments", lambda: self.client.remember("x", source=1))
         self.fails("invalid_tool_arguments", lambda: self.client.resume("t", budget=1))
         self.fails(
             "checkpoint_unavailable", lambda: self.client.hand_off("never-saved", "reviewer")

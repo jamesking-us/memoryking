@@ -959,7 +959,9 @@ def _fit(
 
     def body(count: int) -> str:
         if count not in rendered:
-            text = prompt_briefing(render_brief({**base, "guidance": items[:count]})[0], "")
+            text = prompt_briefing(
+                render_brief({**base, "guidance": items[:count]}, spare=False)[0], ""
+            )
             # The date is already in the item; the id is what `fetch` needs.
             text = re.sub(
                 r"(?m)^(- \[g\d+\] obs_[0-9a-f]+), source [^,\n]+, observed [^\n]*$", r"\1", text
@@ -1484,6 +1486,11 @@ def start_note(host: str, tools: str | None) -> str:
                 + names["remember"]
                 + "`)"
             )
+        if host == "codex":
+            how += (
+                f"; if the tools' descriptions are not loaded, look up `{names['remember']}`, "
+                f"`{names['recall']}`, `{names['grep']}` and `{names['save_progress']}` in one go"
+            )
     else:
         how = (
             "Save the moment you have it, with the exact words: write them to a file with "
@@ -1508,7 +1515,8 @@ def start_note(host: str, tools: str | None) -> str:
         "Nothing needs recalling when the briefing below says nothing is recorded. Otherwise it lists "
         "only the newest items, not everything recorded: for a specific fact, ask "
         + (f"`{names['recall']}`" if names else "`memoryking recall`")
-        + " with its own words (the thing and the property you need)."
+        + " with its own words (the thing and the property you need)"
+        + (f", or `{names['grep']}` for every line that holds an exact word." if names else ".")
     )
 
 

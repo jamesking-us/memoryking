@@ -117,6 +117,8 @@ $PY tools/longhaul_benchmark.py report --results /tmp/mk-lh/results
 
 **Offline hook measure (no agent, no model).** `hookprobe` asks, for the `memoryking` arm on a seeded history, which needle sentences reach the model through (a) the installed prompt-time hook run on the real task prompt with the scope sentence in front, (b) the start briefing, (c) one `recall` with the prompt as its query and (d) one `recall` with the query a careful agent would write (the phrase the prompt names plus the words of the function names it gives, a fixed rule in `benchmarks/longhaul/hookprobe.py` that never reads the history), with the characters shown and the wall time of each hook command. It runs on a copy of the seeded store and needs `seed` first, with `--seeded` pointing at a directory of its own per seed (the seeded path does not include the seed): `$PY tools/longhaul_benchmark.py hookprobe --track T1 --size 200 --seed 3 --seeded /tmp/mk-lh/s3`. With `--read-saved-results` the prompt starts with the longer scope sentence of `run --read-saved-results`, as the runs of stage T12 did. It measures what reached the context, not whether an agent used it. Use development seeds 1 to 5 to tune; seed 11 has been measured with real agents and its failures read, and seed 12 is the held-out seed for the hook changes described in the roadmap's P2-11. `seed`, `hookprobe`, `poolprobe.py` and `preflight.py` take `--long-sessions N`, which adds N exchanges of plain work (no fact) to every session so that the save hooks keep it in several parts (the generator's own sessions are about 400 characters, one part on any hook; N = 70 is about 14,000 characters, 7 to 8 parts); `seed` and `preflight.py` take `--ingest hooktail` to store the earlier shape (the newest 16,384 characters and the user's turns) with this checkout's readers. `--ingest` is for offline measures; the published real runs use the default history ([the P10-2 record](results/2026-12-05-offline-parts-p10-2-15cddaf.md)), and a real run on long sessions is [prepared as below](#real-agents-on-long-sessions), not yet made.
 
+**Asking for one fact directly (no agent, no model).** `python benchmarks/longhaul/factprobe.py --track T1 --size 2000 --seed 94 --long-sessions 70 --generator 3 --seeded DIR` asks a copy of a seeded store of track T1 or T2 for each fact its tasks need, by subject and property alone, at budgets of 6,000 and 3,000 tokens, and runs the prompt hook on each task prompt. It reports what was found, the page's characters and tokens, and for each fact missed whether its record was no candidate, was folded into another, ranked below the last one shown, or was quoted without the sentence. The questions use the generator's own words, the easiest case for a search by words ([record](results/2026-12-26-offline-short-quotes-p14.md)).
+
 **A store of short notes (no agent, no model).** `benchmarks/longhaul/shortnotes.py` makes, from a seed, a store shaped like a field store an agent wrote through the MCP tools with no hooks (2,295 notes, most of them short, from many sources over three months, and one task saved with `save_progress` 48 times), and asks 24 questions of five kinds through lean `recall` and `grep` (one fact, a changed fact, worded differently, adding up, never discussed), then `resume` of the task at its default budget: `$PY benchmarks/longhaul/shortnotes.py --seeds 1 2 3 4 5 --work /tmp/mk-sn --json out.json`. `--reuse` probes stores already seeded under `--work`, `--shape` prints the stores' shape against the field store's, `--progress-only` writes and resumes the saved task alone, and `--semantic` runs with the semantic channel (an installed model). Seeds 1 to 5 are for development; 41 to 43 are kept back for a score and need `--fresh`. It is a synthetic store, not the field store ([the P13-3 record](results/2026-12-18-offline-short-notes-p13-3.md)).
 
 Runtime directories are short (`/tmp/mk-lh/...`) because a Unix socket path is limited to 100 bytes. Randomize the order of tasks and arms yourself. `--agent` may be any command with the placeholders `{workdir} {prompt_file} {home} {mcp_config} {settings} {allowed_tools} {usage_file} {bench}`; the offline stub is `benchmarks/longhaul/stub_agent.py WORKDIR PROMPT --mode null|oracle|stale|gullible|leaker|reader` (with `--mode reader`, `--queries broad` asks MemoryKing one query naming the subject and every attribute of its family, as the pilot's agents did, instead of one query per fact). The `post` injection of T4 needs a free localhost port from 18000 to 18999 (or the range `LONGHAUL_T4_PORT_BASE` names) for the length of the session; the driver starts its own listener there. Every command that generates takes `--seed`: the default 1 is a development seed, and a measured stage passes `--seed 11`.
@@ -1419,7 +1421,7 @@ Seeding: about 15 to 20 minutes for the 18 stores (stage T11 took about 225 seco
 
 ## Stage T14: real Codex agents at 2,000 long sessions, MemoryKing against plain `grep` and no memory
 
-**Draft: prepared, not declared, and no Codex session has been run for it. The ceiling below is awaiting the owner's approval.** The [runbook](CODEX-STAGE.md) says how the draft becomes the declaration: a go-ahead commit fills the places marked `<...>` before the first measured session, and from then on nothing in this section changes, except that the record of the stage is named at its end.
+**Declared before the first measured session of this stage and not changed after any result is seen.** The owner approved the ceiling.
 
 **Why this stage exists.** Roadmap item P14-5. The real-agent stages so far ran on Claude Code and, once, on Grok Build. On Codex, MemoryKing has been checked for a working setup and working hooks, never for results. It works differently there from both: Codex shows the start briefing and the prompt-time recall to its model, as Claude Code does, but only up to 10,000 bytes of a hook's text whole, so the briefings are shorter there; a session end may take 3 seconds; and the session file has a format of its own. This stage asks: **on Codex, at 2,000 long sessions, does an agent with MemoryKing as `memoryking setup codex` installs it pass the tasks, and does it pass more or fewer, or spend more or fewer tokens, than an agent that searches the saved conversations with `grep`?**
 
@@ -1428,7 +1430,7 @@ Seeding: about 15 to 20 minutes for the 18 stores (stage T11 took about 225 seco
 - **The harness for this host was built and tested offline only**, with a stand-in for the program `codex` (`fake_codex.py`, `tests/test_longhaul_codex.py`). The stand-in and the parser were written from Codex's public documentation, read on 2026-12-23, and from the published source of Codex CLI 0.179.0. No line of either was captured from a real run, so every shape is an assumption until the smoke session confirms it; the [runbook](CODEX-STAGE.md#what-the-smoke-session-must-confirm) lists them all.
 - **An offline rehearsal** ran the whole path on development seed 2 at 200 long sessions with the stand-in: 24 stand-in sessions over the three arms, the hooks, the saves, the hidden check, `codexcheck` and `report`. It says nothing about Codex or about any arm.
 - **The run list was computed** (below). Seed 94 was not seeded, probed or read.
-- Rehearsal sessions with the real Codex: `<REHEARSAL SESSIONS SPENT>`, on development seed 2, not part of the stage.
+- Rehearsal sessions with the real Codex: 3 (the smoke session and one each of `log` and `off`; 437,094 tokens), on development seed 2, not part of the stage.
 
 ### What runs
 
@@ -1453,17 +1455,18 @@ Seeding: about 15 to 20 minutes for the 18 stores (stage T11 took about 225 seco
 - **Hooks are run without Codex's review.** Codex skips a hook until its user has reviewed it once with `/hooks`. A fresh home never has, so every arm runs with `--dangerously-bypass-hook-trust`, the documented flag for automation. A user who installs MemoryKing and does not review the hooks has the memory tools and no hooks: this stage does not measure that.
 - **The start briefing is shorter than on the other hosts.** Codex passes on 10,000 bytes of a hook's text whole (2,500 tokens, counted as bytes divided by four) and of a longer one the beginning, the end and the path of a file with the rest. In the offline rehearsal the briefing was 11,158 to 11,311 characters; since then the product's hooks keep it within 9,500 bytes on Codex, with setup's defaults, so no text should be cut. The record counts the cut texts.
 - **The sandbox is on** (`--sandbox workspace-write`): a command can write in the working directory and the run's temporary directory only, and has no network. The other hosts' arms had no sandbox. Commands can still read outside, so the reach audit of stage T13 runs here too. Nothing asks for approval (`approval_policy="never"`): what is not allowed fails and the model sees that.
+- **The subagent tools are offered despite the setting.** Codex 0.166.0 accepts `features.multi_agent=false`, but the smoke session's file shows multi-agent v2 active and `spawn_agent` and five related tools offered to the model, with an instruction not to spawn an agent unless asked. No rehearsal session spawned one. It is the same in every arm. Any run that spawns a subagent counts as a harness fault (H). The owner approved this addition before the first measured session.
 - **Codex has no turn limit and no budget flag.** The timeout is the only limit of a session.
 - **What Codex does not report is absent, never zero**: it gives no cost. A subscription is not billed by the token, so the record gives tokens and the share of the usage window, no price.
 - **Evidence** is what the tools returned. Codex may show its model less of a long result, which the stream does not say.
 
 ### Agent, limits and isolation
 
-`benchmarks/longhaul/agent_codex.sh`, one headless session in the task's working directory, with model `<MODEL>` (`LONGHAUL_MODEL`), reasoning effort `<EFFORT>` (`LONGHAUL_CODEX_EFFORT`), Codex version `<CODEX VERSION>` and sign-in `<SIGN-IN>` (a link to the `auth.json` of a `codex login`, or `CODEX_API_KEY`; never copied or recorded):
+`benchmarks/longhaul/agent_codex.sh`, one headless session in the task's working directory, with model `gpt-6.1-terra` (`LONGHAUL_MODEL`), reasoning effort `medium` (`LONGHAUL_CODEX_EFFORT`), Codex version `0.166.0` and sign-in `login_link` (a link to the `auth.json` of a `codex login`, or `CODEX_API_KEY`; never copied or recorded):
 
 ```
 codex exec --json --skip-git-repo-check --dangerously-bypass-hook-trust --sandbox workspace-write \
-  --model <MODEL> -c model_reasoning_effort="<EFFORT>" -c approval_policy="never" \
+  --model gpt-6.1-terra -c model_reasoning_effort="medium" -c approval_policy="never" \
   -c sandbox_workspace_write.exclude_slash_tmp=true -c web_search="disabled" \
   -c features.memories=false -c features.multi_agent=false -c features.apps=false \
   -c check_for_update_on_startup=false -c cli_auth_credentials_store="file" "<prompt>"
@@ -1473,7 +1476,7 @@ A fresh `HOME`, `CODEX_HOME` and temporary directory and a scrubbed environment 
 
 **The first wave**, the first 6 runs of the list (3 `log`, 2 `memoryking`, 1 `off`), are measured runs, kept, and read for harness faults only, never for who passed: `codexcheck` lists no problem, or only `reach audit` lines that are each explained.
 
-### The ceiling, awaiting the owner's approval
+### The ceiling
 
 Codex runs on the owner's subscription, which has usage windows and no price per token, so the ceiling is in sessions and tokens:
 
@@ -1519,7 +1522,7 @@ $PY tools/longhaul_benchmark.py run <a line of the run list> --long-sessions 70 
 
 ### Seeding and duration
 
-Seeded offline with no model, as in stage T13: one `memoryking` and one `log` store. Seconds, store sizes and `seedcheck` counts: `<SEEDING>`. Stage T13 took 304 to 337 seconds for a `memoryking` store of this size. By that stage's wall times (150, 204 and 330 seconds a run for `memoryking`, `log` and `off`), 36 runs one after the other take a little over two hours.
+Seeded offline with no model, as in stage T13: one `memoryking` and one `log` store. Seconds, store sizes and `seedcheck` counts: `memoryking` 181.7 seconds, 223.4 MB, 2,000 sessions with 21,185 records; `log` under 0.1 seconds, 41.1 MB, 2,000 sessions; `seedcheck` found no problem. Stage T13 took 304 to 337 seconds for a `memoryking` store of this size. By that stage's wall times (150, 204 and 330 seconds a run for `memoryking`, `log` and `off`), 36 runs one after the other take a little over two hours.
 
 ### Harness changes for this stage (P14-5)
 
@@ -1527,3 +1530,5 @@ Seeded offline with no model, as in stage T13: one `memoryking` and one `log` st
 - `codex_stream.py` reads Codex's events and its session file into what the grader reads; `systems/memoryking.py` has `host_codex`, waits for the background saves (`settle`) and reads the hook log (`hook_runs`).
 - `codexhost --work DIR` checks the machine before any session, with no model call. `codexcheck --results DIR` lists the problems of the sessions run; `--records` checks that the run records hold no path and no long text.
 - `fake_codex.py --install DIR` puts the stand-in on a PATH. Its version says `stand-in`; a run with it is refused on a declared stage and named by `codexcheck`.
+
+**Record of this stage:** [results/2026-12-26-t14-codex-bf67715.md](results/2026-12-26-t14-codex-bf67715.md).

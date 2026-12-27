@@ -512,6 +512,20 @@ class Scorer:
         best = max(best, sum(found.values()))
         return min(1_000_000, round(1_000_000 * best / self._ceiling))
 
+    def shares(self, pieces: list[str]) -> list[int]:
+        """How much of the query each of the `pieces` holds, in millionths, as `sentence` counts
+        it for the best sentence of a text."""
+        if self._ceiling <= 0:
+            return [0] * len(pieces)
+        found = []
+        for piece in pieces:
+            best: dict[str, float] = {}
+            for form in self._reading(piece)[2]:
+                for key, value in self._forms.get(form, {}).items():
+                    best[key] = max(best.get(key, 0.0), value)
+            found.append(min(1_000_000, round(1_000_000 * sum(best.values()) / self._ceiling)))
+        return found
+
 
 class _Lengths(dict[str, int]):
     """Each written word's length in words that are not stop words, classified when first asked."""

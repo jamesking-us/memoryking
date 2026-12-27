@@ -109,8 +109,9 @@ class BudgetCases(LexicalCases):
     def test_text_items_carry_reference_authority_time_and_source_only(self):
         self.capture("one", "the export retry policy is documented here")
         text = self.ask("export retry", 2000)["text"]
-        self.assertIn("observed_episode", text)
-        self.assertIn("source test, observed", text)
+        self.assertIn("## Unreviewed observations (evidence from memory", text)
+        self.assertRegex(text, r"\*\*\[g1\]\*\* .*_\(observed \d{4}-\d\d-\d\d")
+        self.assertRegex(text, r"- \[g1\] obs_\w+, source test\n")
         for dropped in ("actor_reported", "literal_overlap", "bytes 0-"):
             self.assertNotIn(dropped, text)
         # The structured form keeps the rest.

@@ -16,8 +16,7 @@
           },
           "source": {
             "type": "string",
-            "pattern": "^[A-Za-z0-9_-]{1,96}$",
-            "description": "Where it came from, such as pytest or git. Default agent."
+            "description": "Where it came from, such as pytest or test-run. Default agent."
           },
           "event": {
             "type": "string",
@@ -102,8 +101,7 @@
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 32,
-            "description": "At most this many items. Default: as many distinct items as fit the budget."
+            "description": "At most this many items, 32 at the most. Default: as many distinct items as fit the budget."
           },
           "offset": {
             "type": "integer",
@@ -700,8 +698,7 @@
           "limit": {
             "type": "integer",
             "minimum": 1,
-            "maximum": 20,
-            "description": "How many. Default 5."
+            "description": "How many, 20 at the most. Default 5."
           }
         },
         "additionalProperties": false
