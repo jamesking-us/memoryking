@@ -2503,12 +2503,18 @@ class Retrieval:
         # budget, where a near-copy kept apart spends it on repeated text, so it folds as before.
         apart: dict[int, int] = {}
         structured = args is None or args.get("format") != "text"
+        # A record is not folded into one without its sentence that holds the most of the
+        # question: in a structured result, and on a page for a question that names a fact. On
+        # another page the records kept apart would only repeat each other.
+        named_fact = not structured and self._direct(entries)
         found = holders(
             [shapes[entries[i][1]] for i in ones],
             [entries[i][2][0].get("in_time_range") for i in ones],
             [self._session(families.get(entries[i][1])) for i in ones] if structured else None,
             apart,
-            lambda n: told.said() if (told := entries[ones[n]][2][0].get(TELL)) else [],
+            (lambda n: told.said() if (told := entries[ones[n]][2][0].get(TELL)) else [])
+            if structured or named_fact
+            else None,
         )
         kept_apart = [i for i in apart if i not in found]
         if kept_apart:
@@ -2529,7 +2535,7 @@ class Retrieval:
             entries = fold(entries, groups, keeper)
         # 2c. on a page of short quotes, records whose best sentence is the same one
         crowded = len(entries) + len(rest) > telling.CROWD
-        direct = whole and not floor and crowded and self._direct(entries)
+        direct = whole and not floor and crowded and named_fact
         if direct:
             alike: dict[tuple[Any, ...], list[int]] = {}
             for index, entry in enumerate(entries):
@@ -2665,14 +2671,17 @@ class Retrieval:
 
     @staticmethod
     def _direct(entries: list[tuple[int, str, list[dict[str, Any]]]]) -> bool:
-        """Whether one sentence of a match holds nearly all of the question
-        (`domain.telling`): the page then quotes each record by its best sentence."""
-        return any(
-            told.best >= telling.DIRECT_PPM
+        """Whether the question names a fact (`domain.telling`): one sentence of some matches,
+        and not of nearly all, holds nearly all of it. The page then quotes each record by its
+        best sentence."""
+        best = [
+            told.best
             for _, _, group in entries
             for item in group
             if (told := item.get(TELL)) is not None
-        )
+        ]
+        holding = sum(share >= telling.DIRECT_PPM for share in best)
+        return bool(0 < holding <= telling.COMMON * len(best))
 
     @staticmethod
     def _short(

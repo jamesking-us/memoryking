@@ -221,13 +221,24 @@ class TellingCases(LexicalCases):
         return self.capture(key, f"{before} {sentence} {after}", **extra)
 
     def history(self, count=30):
-        """`count` long records about the same words, each about another retention."""
+        """`count` long records about the same retention: every other one names an archive
+        folder, the rest speak of the report and its folder without saying which."""
+        words = [f"q{chr(97 + n // 5)}{chr(97 + n % 5)}x" for n in range(count)]
         return [
             self.note(
-                f"n{n}", f"For the {w} retention the archive folder of the report is {w[::-1]}."
+                f"n{n}",
+                f"For the {w} retention the archive folder of the report is {w[::-1]}."
+                if n % 2
+                else f"The archive report for the {w} retention was read.",
             )
-            for n, w in enumerate(f"q{chr(97 + n // 5)}{chr(97 + n % 5)}x" for n in range(count))
+            for n, w in enumerate(words)
         ]
+
+    def test_a_question_that_only_names_a_subject_keeps_its_long_quotes(self):
+        for n in range(30):
+            self.note(f"n{n}", f"The archive folder of the report retention came up in call {n}.")
+        packet = self.page()[2]  # every record holds the whole question: none stands out
+        self.assertNotIn("quoted_short", self.stage(packet))
 
     def page(self, query=QUERY, budget=6000, **extra):
         # four characters are about a token: the budgets below read as they do for a model

@@ -5,7 +5,9 @@ and the rest is around it. When some sentence of the matches holds nearly all of
 the question was a direct one ("orders export column delimiter"), and a page of short quotes,
 each around its record's own best sentence, holds more different facts and costs less to read
 than a page of long ones. When none does, nothing says which sentence answers, and the caller
-keeps its longer quotes; so it does when few records match, which all fit a page of long ones.
+keeps its longer quotes. So it does when nearly every match has such a sentence: the question
+then names a subject they all speak of ("the orders export"), not a fact, and no sentence stands
+out; and when few records match, which all fit a page of long ones.
 
 Everything here reads one text and numbers that say how much of the question each sentence
 holds (`domain.lexicon.Scorer.shares`: the question's words, the rare ones counting more). No
@@ -22,6 +24,7 @@ from typing import Any
 from memoryking.domain.passages import sentence_ends
 
 DIRECT_PPM = 800_000  # share of the question one sentence holds from which it is a direct one
+COMMON = 0.9  # share of the matches with such a sentence above which it names only a subject
 CROWD = 16  # matches a page of long quotes holds; more than these compete for its places
 SHORT_BYTES = 160  # a quote around the best sentence, unless that sentence is longer
 WIDE_BYTES = 600  # the same for the best matches
