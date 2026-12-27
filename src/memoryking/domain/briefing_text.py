@@ -24,6 +24,7 @@ from memoryking.domain.provenance import (
     RECOGNISED_PREFERENCE,
     is_third_party,
 )
+from memoryking.domain.telling import CUT, SPEAKER
 
 WARNING_NOTES = {
     "token_estimate_no_exact_guarantee": "Token counts are estimates (about 3 characters per token).",
@@ -191,12 +192,28 @@ class Page:
         return self._reading
 
 
+CUT_QUOTES = (
+    "`…`: the record goes on; each quote is cut around the sentence that matches best. Read a"
+    " record whole with `fetch` and its id in Sources."
+)
+
+
+def _quoted(item: dict[str, Any]) -> str:
+    """An item's text; a quote around one sentence (`domain.telling`) opens with who said it
+    and has `…` where the record goes on."""
+    text = str(item.get("text", ""))
+    before, after = item.get(CUT) or (False, False)
+    who = f"{item[SPEAKER]}: " if item.get(SPEAKER) else ""
+    return f"{who}{'… ' if before else ''}{text}{' …' if after else ''}"
+
+
 def _entry(
     number: int,
     tag: str,
     item: dict[str, Any],
     notes: list[str] | None = None,
     page: Page | None = None,
+    plain: bool = False,
 ) -> list[str]:
     """The lines of one numbered guidance item.
 
@@ -204,8 +221,8 @@ def _entry(
     fetched page) is labelled and its text is put in a fenced block, every line indented under
     the item. The fence is longer than any run of backticks inside the text, so the text cannot
     close the block, and no line of it can start an item, a heading or a source line."""
-    qualifier = _qualifier(item, notes)
-    text = str(item.get("text", ""))
+    qualifier = _qualifier(item, notes, plain)
+    text = _quoted(item)
     if item.get("authority") != "observed_episode" or not is_third_party(item.get("source")):
         return [f"{number}. **[{tag}]** {(page or Page()).inert(text)}{qualifier}"]
     label = QUOTED_LABEL if text.startswith(QUOTED_PREFIX) else UNTRUSTED_LABEL
@@ -219,13 +236,13 @@ def _entry(
     ]
 
 
-def _item_source(tag: str, item: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-    """A Sources line and a machine-readable source entry for a packet item."""
+def _item_source(tag: str, item: dict[str, Any], dated: bool = False) -> tuple[str, dict[str, Any]]:
+    """A Sources line and a machine-readable source entry for a packet item. `dated`: the item
+    itself says when it was observed, so its line does not say it again."""
     reference = item.get("reference", "unknown")
     if item.get("authority") == "observed_episode" or reference.startswith("obs_"):
-        line = (
-            f"[{tag}] {reference}, source {item.get('source', 'unknown')},"
-            f" observed {_stamp(item.get('observed_at_ms'))}"
+        line = f"[{tag}] {reference}, source {item.get('source', 'unknown')}" + (
+            "" if dated else f", observed {_stamp(item.get('observed_at_ms'))}"
         )
         return line, {"ref": tag, "kind": "observation", "id": reference}
     evidence = ", ".join(
@@ -309,8 +326,8 @@ def _more(packet: dict[str, Any]) -> str:
     )
 
 
-def _qualifier(item: dict[str, Any], notes: list[str] | None = None) -> str:
-    parts = [str(item["authority"])] if item.get("authority") else []
+def _qualifier(item: dict[str, Any], notes: list[str] | None = None, plain: bool = False) -> str:
+    parts = [str(item["authority"])] if item.get("authority") and not plain else []
     if item.get("scope") == "user":
         parts.append("from your own user memory")
         source = str(item.get("source", ""))
@@ -327,8 +344,8 @@ def _qualifier(item: dict[str, Any], notes: list[str] | None = None) -> str:
 LISTED = 3  # record ids a text names for the records an item stands for; the receipt names all
 
 
-def _list(found: Any) -> str:
-    shown = found.get("references", [])[:LISTED]
+def _list(found: Any, most: int = LISTED) -> str:
+    shown = found.get("references", [])[:most]
     more = found.get("count", 0) - len(shown)
     return ", ".join(shown) + (f" and {more} more" if more > 0 else "")
 
@@ -349,8 +366,9 @@ def _together(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [*ordered, *(i for rest in later.values() for i in rest)]
 
 
-def _notes(item: dict[str, Any]) -> list[str]:
-    """What the item says about records it stands for, and when it was recorded."""
+def _notes(item: dict[str, Any], spare: bool = True) -> list[str]:
+    """What the item says about records it stands for, and when it was recorded. `spare`: a name
+    its text holds is not said again."""
     notes = _dates(item)
     if item.get("selection_reason") == FURTHER:
         notes.append(
@@ -359,9 +377,12 @@ def _notes(item: dict[str, Any]) -> list[str]:
             f" of {item.get('source_bytes')}"
         )
     if isinstance(item.get("about"), list) and item["about"]:
-        notes.append("names " + ", ".join(str(a) for a in item["about"]))
+        text = str(item.get("text", ""))
+        unsaid = [str(a) for a in item["about"] if not spare or str(a) not in text]
+        if unsaid:
+            notes.append("names " + ", ".join(unsaid))
     if isinstance(item.get("also_recorded_in"), dict):
-        notes.append(f"also recorded in {_list(item['also_recorded_in'])}")
+        notes.append(f"also recorded in {_list(item['also_recorded_in'], 1)}")
     if isinstance(item.get("supersedes"), dict):
         notes.append(f"supersedes earlier versions {_list(item['supersedes'])}")
     if isinstance(item.get("may_be_replaced_by"), dict):
@@ -395,10 +416,16 @@ def _unrecorded(packet: dict[str, Any]) -> str:
 
 
 def render_brief(
-    packet: dict[str, Any], dates: bool = False, page: Page | None = None
+    packet: dict[str, Any],
+    dates: bool = False,
+    page: Page | None = None,
+    spare: bool = True,
 ) -> tuple[str, list[dict[str, Any]]]:
     """`dates`: add the section of dates or counts the wording of the question asks for.
-    `page` keeps the work on each text between renderings of one packet as it is packed."""
+    `page` keeps the work on each text between renderings of one packet as it is packed.
+    `spare`: what the text already says is not said again (an observation's authority under its
+    heading, its day under Sources, a name its quote holds); the prompt hook, which cuts this
+    text its own way, asks for all of it."""
     page = page or Page()
     lines: list[str] = []
     shown: list[tuple[int, dict[str, Any]]] = []  # numbered observations, for that section
@@ -499,15 +526,18 @@ def render_brief(
                     )
                 elif items is unreviewed and len(items) > 1:
                     lines.extend(["", f"_Newest first. {LATER_WINS}_"])
+                if any(any(item.get(CUT) or ()) for item in items):
+                    lines.extend(["", f"_{CUT_QUOTES}_"])
                 for item in items:
                     number += 1
                     tag = f"g{number}"
                     shown.append((number, item))
-                    notes = _notes(item)
+                    notes = _notes(item, spare)
                     if marks.get(id(item)):
                         notes.append("holds " + ", ".join(f"`{p}`" for p in marks[id(item)]))
-                    lines.extend(_entry(number, tag, item, notes, page))
-                    line, entry = _item_source(tag, item)
+                    plain = spare and items is unreviewed  # the heading says so once for all
+                    lines.extend(_entry(number, tag, item, notes, page, plain))
+                    line, entry = _item_source(tag, item, plain and bool(_dates(item)))
                     sources.append(line)
                     entries.append(entry)
         if _omitted(packet):

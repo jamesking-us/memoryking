@@ -959,7 +959,9 @@ def _fit(
 
     def body(count: int) -> str:
         if count not in rendered:
-            text = prompt_briefing(render_brief({**base, "guidance": items[:count]})[0], "")
+            text = prompt_briefing(
+                render_brief({**base, "guidance": items[:count]}, spare=False)[0], ""
+            )
             # The date is already in the item; the id is what `fetch` needs.
             text = re.sub(
                 r"(?m)^(- \[g\d+\] obs_[0-9a-f]+), source [^,\n]+, observed [^\n]*$", r"\1", text

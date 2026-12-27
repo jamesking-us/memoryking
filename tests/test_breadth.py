@@ -71,7 +71,7 @@ class BreadthCases(LexicalCases):
     def test_a_count_question_takes_a_long_record_in_300_bytes_and_so_holds_more_records(self):
         longs, shorts = self.fill()
         query = "how many kafka rebalance storm service notes"
-        budget = 8000
+        budget = 7700
         counting, broad = self.shown(query, budget)
         with mock.patch.object(retrieval, "BREADTH_FIRST_BYTES", retrieval.TEXT_FIRST_BYTES):
             plain, held = self.shown(query, budget)

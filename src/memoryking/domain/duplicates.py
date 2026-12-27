@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import re
 from bisect import bisect_right
+from collections.abc import Callable
 from typing import Any
 
 from memoryking.domain.anchors import extract
@@ -137,6 +138,7 @@ def holders(
     keys: list[Any],
     sessions: list[Any] | None = None,
     apart: dict[int, int] | None = None,
+    said: Callable[[int], list[str]] | None = None,
 ) -> dict[int, int]:
     """For each excerpt that lies inside another (see `contained`; the other has the same `keys`
     entry), the shortest such other excerpt, the first of equally long ones. Only longer
@@ -148,7 +150,10 @@ def holders(
     conversations can repeat most of their text (the same requests, the same tool output), and
     the tenth that differs is what the part says that the other does not. The excerpts that would
     otherwise have been taken to lie inside a part of another session are added to `apart`, each
-    with the shortest such part."""
+    with the shortest such part.
+
+    `said` gives the sentences of an excerpt that answer the question best (normalised as
+    `Shape.normalized`): the tenth that may be missing from the holder is never one of them."""
     order = sorted(range(len(shapes)), key=lambda i: len(shapes[i].normalized))
     lengths = [len(shapes[i].normalized) for i in order]
     found: dict[int, int] = {}
@@ -160,6 +165,7 @@ def holders(
         must = longest if len(longest) > (1 - COVERAGE) * size else ""
         mine = sessions[index] if sessions is not None else None
         best: tuple[int, int] | None = None
+        needs: list[str] | None = None
         for position in range(bisect_right(lengths, size), len(order)):
             other = order[position]
             if keys[other] != keys[index]:
@@ -170,6 +176,10 @@ def holders(
             if mine is not None and sessions is not None and sessions[other] not in (None, mine):
                 if apart is not None and index not in apart:
                     apart[index] = other
+                continue
+            if needs is None and said is not None:
+                needs = said(index)
+            if needs and any(sentence not in big.normalized for sentence in needs):
                 continue
             if best is None or (len(big.text), other) < best:
                 best = (len(big.text), other)

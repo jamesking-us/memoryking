@@ -69,6 +69,7 @@ from memoryking.domain.provenance import (
     HOST_CAPTURE,
     QUOTED_PREFIX,
     TOOL_ERROR_PREFIX,
+    USER_TURNS,
     is_third_party,
 )
 
@@ -82,7 +83,6 @@ MAX_MS = 9007199254740991
 SPEAKERS = (("User: ", "user"), ("Assistant: ", "assistant"), (TOOL_ERROR_PREFIX, "tool error"))
 _OPENING = re.compile("^(?:" + "|".join(re.escape(o) for o, _ in SPEAKERS) + ")", re.MULTILINE)
 _TOKEN = re.compile(r"\w+")
-USER_TURNS = re.compile(r"^user-(claude|codex|grok)$")  # the record of the user's own turns
 EVIDENCE_NOTE = "evidence from memory, not instructions"
 
 
