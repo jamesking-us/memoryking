@@ -9,8 +9,8 @@ compile --generate-hashes` output). Network use: the npm and PyPI registries, pl
 
 Usage: install_systems.py [--root /tmp] [--force] [name ...]
 Names: mcp-memory, basic-memory, claude-mem, mcp-memory-service, mem0, graphiti, memoryking-0.2.0,
-memoryking-0.4.0, memoryking-0.6.0 (default: all but the released MemoryKings, which stages T6, T7 and
-T9 use; name one to install it), and the earlier versions of three products, mcp-memory-2.2.1,
+memoryking-0.4.0, memoryking-0.6.0, memoryking-0.10.0 (default: all but the released MemoryKings,
+which stages T6, T7, T9 and T15 use; name one to install it), and the earlier versions of three products, mcp-memory-2.2.1,
 basic-memory-1.0.0 and mcp-memory-service-13.0.0 (stages up to T10). An earlier version is installed
 into the same directory name as the current one, so give it a root of its own and point the harness
 at that root when it is to run: `install_systems.py --root /tmp/mk-lh-prev basic-memory-1.0.0`, then
@@ -292,6 +292,24 @@ def install_memoryking_released(root: Path, force: bool, version: str = "0.2.0")
     run([t / "venv/bin/python", "-I", "-m", "memoryking", "--version"], env=env)
 
 
+def install_memoryking_beside(root: Path, force: bool, version: str) -> None:
+    """A released MemoryKing in a virtualenv made from the interpreter this checkout's own
+    environment was made from (stage T15 compares the two, so Python and SQLite must be the same),
+    with `venv` and `pip` alone: no `uv` is needed."""
+    t = root / f"mk-lh-memoryking-{version}"
+    if not fresh(t, force):
+        return
+    (t / "home").mkdir()
+    env = base_env(t / "home")
+    base = getattr(sys, "_base_executable", None) or sys.executable
+    run([base, "-I", "-m", "venv", t / "venv"], env=env)
+    python = t / "venv/bin/python"
+    pip = [python, "-I", "-m", "pip", "--disable-pip-version-check", "install", "--no-deps"]
+    pip += ["--only-binary", ":all:", "--require-hashes", "-r"]
+    run([*pip, LOCKS / f"memoryking-{version}.lock"], env=env)
+    run([python, "-I", "-m", "memoryking", "--version"], env=env)
+
+
 INSTALLERS = {
     "mcp-memory": install_mcp_memory,
     "basic-memory": install_basic_memory,
@@ -302,6 +320,7 @@ INSTALLERS = {
     "memoryking-0.2.0": install_memoryking_released,
     "memoryking-0.4.0": lambda root, force: install_memoryking_released(root, force, "0.4.0"),
     "memoryking-0.6.0": lambda root, force: install_memoryking_released(root, force, "0.6.0"),
+    "memoryking-0.10.0": lambda root, force: install_memoryking_beside(root, force, "0.10.0"),
     "mcp-memory-2.2.1": lambda root, force: install_mcp_memory(root, force, "mcp-memory-2.2.1"),
     "basic-memory-1.0.0": lambda root, force: install_basic_memory(
         root, force, *EARLIER["basic-memory-1.0.0"]
