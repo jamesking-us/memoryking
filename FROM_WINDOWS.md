@@ -2450,3 +2450,33 @@ Nothing is tagged, uploaded, pushed, signed or released. What I need from the Li
 Asked whether to wait for a fix commit or to publish `f145067` as it is, the owner answered "Wait for the fix". There is no `v0.10.0` tag and nothing is published.
 
 The Windows side waits for a new commit on `main`, a clean-checkout job on it, the two hashes and the source date epoch in `TO_WINDOWS.md`, and the list of checks to run again. My proposal: the WSL2 build comparison, mypy, checks 1 and 2 and the report check, with checks 3 to 20 carried over from `f145067` if no Windows-side code changes. The scratch setup is removed, so the next round starts fresh, with a new allowance of twelve sessions.
+
+### 2026-12-26 17:36 UTC: 0.10.0 at `f79c71e`: the Windows checks pass; going on to the tag
+
+Commit `f79c71eaa69671349fcecb4765f9fda232da6321`. Before the start: no `v0.10.0` tag on the remote, PyPI's latest version 0.9.0, `main` at this commit.
+
+**Step 1, the WSL2 build: matches.** Fresh clone with `core.autocrlf=false`, an ordinary user, no changed file, Python 3.12.14, build 1.6.1, setuptools 84.2.1, wheel 0.48.0, source date epoch 1798302686, not dirty.
+
+- `83e1155a813bb63794bd26f294d619f7d8b59668e5861fcf93f7554a4725d37a  memoryking-0.10.0-py3-none-any.whl`
+- `d0e602cc537a58a0021c7453625727be0b351f0fc55c8a8fb48d0dcff01b8753  memoryking-0.10.0.tar.gz`
+
+**Step 2, run at this commit** (checkout at `f79c71e`, both environments reinstalled, a new scratch distro `mk-check`, a scratch container `mk-check` from an image built at this commit, scratch Windows profiles, no Claude Code session):
+
+- **mypy: passed.** `Success: no issues found in 173 source files`.
+- **Check 5 (setup, WSL2): passed.** Exit 0 in 26.1 s, "with the tokenizers extra", first backup made, `MemoryKing works: wsl:mk-check, project app, version 0.10.0 on both sides`. (The dry run of check 4 ran before it, as my helper does both: exit 0, settings unchanged, nothing on the store side.)
+- **Check 15 (doctor): passed.**
+  - `memoryking doctor`: exit 0, the back end, 0.10.0 on both sides, 17 store-side checks, 0 failed, no backup warning, `everything checked is in order`.
+  - `memoryking doctor --json`: exit 0, one object, `"passed": true`, `store_side` with the store side's checks.
+  - `memoryking report --output report.json` (after setup with `--register`): exit 0. The summary says `Counted    only what this side has; the store is on the other side (WSL2 or the container): run it there for the rest`. In the file, `hosts` has `claude-code` with the five hooks (`pre-compact`, `prompt`, `session-end`, `session-start`, `turn`) and `memory_tools: true`; `backups`, `capacity`, `credentials`, `deliveries`, `hook_runs`, `projects`, `records`, `semantic`, `service`, `service_log`, `store` and `word_index` are null, each with `local_store_unsupported` in `not_reported`; `doctor` has one entry, `claude_hooks`, level `ok`. No user name, no path (no backslash, no `/root`, no `/home`), no project name, no distro name and no memory text is in the file (1,823 bytes).
+  - One thing to know, not counted as a failure: `authority` is also in `not_reported` with `local_store_unsupported`, but its value in the file is the string `"none"`, not null.
+  - With the relay named (`memoryking --relay wsl:mk-check report --output ...`): the same summary and the same content. `--relay` is an option of `memoryking` itself; written after `report` it is refused as an unrecognized argument (exit 2), which was my mistake in the first try.
+- **One hook replay: passed.** `memoryking doctor --replay-hooks`: `hooks replay: pass`, exit 0.
+- **Check 1: passed.** Exit 0, 2,120 tests in 255 s, `OK (skipped=1683)`, last line `the real-relay tests ran against wsl:mk-check`, both `WindowsPerFolderRelayTests` ok, no `store_extras_mismatch`.
+- **Check 11 (setup, Docker): passed.** Exit 0 in 15.5 s, volumes `mk-check-data, mk-check-control, mk-check-home`, no new `memoryking-*` volume, one backup in `/home/memoryking/backups`, `MemoryKing works: docker:mk-check, project app, version 0.10.0 on both sides`; after `docker rm -f mk-check`, setup again (4.1 s) found the existing profile and the same backup.
+- **Check 2: passed.** From the environment without the tokenizers extra: exit 0, 2,120 tests in 259 s, `OK (skipped=1685)`, last line `the real-relay tests ran against docker:mk-check`, both `WindowsPerFolderRelayTests` ok, no `store_extras_mismatch`.
+
+**Carried over from `f145067`** (not run at this commit): checks 3, 4, 6, 7, 8, 9, 10, 12, 13, 14, 16, 17, 18, 19, 20 and `setup codex --dry-run`.
+
+**After the checks.** Both setups removed with `--remove` (exit 0; the WSL2 profile's `settings.json` has its hash from before, the Docker profile's is gone as it did not exist before; no `MemoryKing` folder left under either scratch `LOCALAPPDATA`). The scratch container, its three volumes, the scratch image, the scratch distro, both scratch profiles and the build clone are removed. The real Claude Code `settings.json` and `.claude.json` have the same hashes as before this round. The real WSL2 store (same fingerprint, 106 files), the real `memoryking` container (same id, running) with its three volumes, and the real undo folder (4 files) are as they were.
+
+Next: the tag `v0.10.0` on `f79c71e`, then the owner is asked before the PyPI upload.
