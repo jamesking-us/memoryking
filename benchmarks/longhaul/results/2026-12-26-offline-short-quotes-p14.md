@@ -61,7 +61,7 @@ If both pass 1, the one with more facts goes on to 2, on a tie the one with fewe
 
 ## Result
 
-**In short.** For questions that name their fact, `recall` found 128 of 128 on the development stores instead of 107, with a third to a half fewer tokens; on the held-back store 24 of 24 instead of 21, with 35 % fewer. The short notes lost nothing. The prompt hook is a different matter: it met its aim on the development stores by a single fact, and **on the held-back store it did not** (15 facts instead of 16, 9 % fewer tokens). The questions use the generator's own words for the subject and the property, which is the easiest case for a search by words; vaguer questions gained almost nothing.
+**In short.** **Shipped:** `recall` quotes each record by the sentence that answers when a question names its fact, and no longer folds that sentence away. For such questions it found 128 of 128 facts on the development stores instead of 107, with a third to a half fewer tokens, and on three held-back stores together 72 of 72 instead of 57, with 35 % fewer. The short notes lost nothing. **Tried and not kept:** a prompt hook that quotes the same way. At 1,700 tokens it lost facts on the corrected-fact stores, at 2,000 it cost slightly more than the old hook on one long history; by the rule in the addendum the old hook was restored, and its text is what it was before. The questions are scripted, on synthetic stores, in the generator's own words, which is the easiest case for a search by words; vaguer questions gained almost nothing. No agent has used the new pages yet.
 
 ### Why the four facts were missed
 
@@ -72,14 +72,15 @@ If both pass 1, the one with more facts goes on to 2, on a tie the one with fewe
 | gateway client settings default listen port | **Cut.** Ranked 15th, moved to 22nd by the steps that spread repeats; the page ended before it |
 | report retention archive folder | **Cut.** Ranked 20th, moved to 22nd, the same way |
 
-None was missing from the 256 candidates. So the hypothesis explains two of the four. The other two are a fault of their own that shorter quotes would not have cured. All four misses on seed 2 are folded records too.
+None was missing from the 256 candidates. So the hypothesis explains two of the four. The other two are a fault of their own that shorter quotes would not have cured. All four misses on seed 2 are folded records too. On the held-back seeds 96 and 97 it is the other way round: of 12 misses 8 were cut and 4 were shown by a quote without the sentence, and none was folded.
 
 ### What changed
 
-1. A record is not folded into another that lacks its sentence holding the most of the question (on a page for a question that names a fact, and in structured results).
+1. On a page for a question that names a fact, a record is not folded into another that lacks its sentence holding the most of the question.
 2. When one sentence of some matches holds at least 80 % of the question's weight, more than 16 records match and no more than nine in ten of them hold such a sentence, each record is quoted around its best sentence: 160 bytes, 600 for the first two. The same sentence is listed once. After 20 records, weak matches at the end are left to the next page.
 3. A text page no longer says the date, the names and the authority twice.
-4. The prompt hook's lines show only the sentences they were found for, its budget is 1,700 tokens instead of 2,000, and what the budget leaves goes to whole records.
+
+The prompt hook and structured results are as before the change. The hook that was tried also applied rule 1 to its lookup, dropped the repetition of rule 3, showed in its lines only the sentences they were found for, and gave what the budget left to whole records.
 
 ### `recall`, facts asked for directly
 
@@ -91,12 +92,14 @@ Budget 6,000. Tokens are the mean of a page, counted exactly.
 | T1 seed 2, 200 sessions | 20 of 24 | 24 of 24 | 4,864 | 2,581 (-47 %) |
 | T2 seeds 1 to 5, 200 sessions | 67 of 80 | 80 of 80 | 4,879 | 2,571 (-47 %) |
 | **Held back:** T1 seed 95, 2,000 sessions | 21 of 24 | 24 of 24 | 4,781 | 3,108 (-35 %) |
+| **Held back:** T1 seed 96, 2,000 sessions | 17 of 24 | 24 of 24 | 4,818 | 3,103 (-36 %) |
+| **Held back:** T1 seed 97, 2,000 sessions | 19 of 24 | 24 of 24 | 4,810 | 3,183 (-34 %) |
 
-No question that was answered before was lost. On T2 an earlier value stood first in 9 questions before and in none after.
+Seeds 96 and 97 were run once with each version, after the prompt hook was restored; the restoring changed no page of `recall` on any development store. No question that was answered before was lost. On T2 an earlier value stood first in 9 questions before and in none after.
 
-At half the budget (3,000): 13, 20 and 61 found before, 23, 24 and 80 after; held back 15 before, 24 after. These pages cost **more**, 2,270 to 2,300 tokens before and 2,530 to 2,710 after: long quotes left the end of that budget unused.
+At half the budget (3,000): 13, 20 and 61 found before, 23, 24 and 80 after; held back 15, 14 and 15 before, 24, 22 and 23 after. These pages cost **more**, 2,270 to 2,300 tokens before and 2,530 to 2,710 after: long quotes left the end of that budget unused.
 
-A fact stands further down the page, because the page lists more records newest first: on seed 94 at item 17 on average instead of 12.
+A fact stands further down the page, because the page lists more records newest first: on seed 94 at item 17 on average instead of 12, on seeds 96 and 97 at 16 and 17 instead of 10 and 11.
 
 ### Short notes
 
@@ -108,16 +111,25 @@ A fact stands further down the page, because the page lists more records newest 
 
 No question changed in either direction. Questions about something never discussed were still answered with nothing (15 of 15, held back 3 of 3).
 
-### The prompt hook
+### The prompt hook: which version is kept
 
-| Store | Facts before | Facts after | Tokens before | Tokens after |
-| --- | --- | --- | --- | --- |
-| T1 seed 94 | 13 of 24 | 16 of 24 | 2,593 | 2,361 (-9 %) |
-| T1 seed 2 | 21 of 24 | 21 of 24 | 2,298 | 1,888 (-18 %) |
-| T2 seeds 1 to 5 | 72 of 80 | 70 of 80 | 2,384 | 1,983 (-17 %) |
-| **Held back:** T1 seed 95 | 16 of 24 | 15 of 24 | 2,576 | 2,343 (-9 %) |
+A is the hook before the change, B the changed one at 1,700 tokens, C the changed one at 2,000 (see the addendum). Facts carried, and the mean tokens of a prompt's text:
 
-Over the development stores 107 facts instead of 106, with 16 % fewer tokens (the mean of the seven stores). At 2,000 sessions the saving is just under the tenth aimed at, on both stores. The total hides losses: on T2 seeds 2, 3 and 4 it carried 13, 12 and 13 facts instead of 14 each, and on the held-back store it gained one and lost two (a connect timeout and a listen port). **The held-back store does not confirm the aim for the hook.**
+| Store | A | B | C |
+| --- | --- | --- | --- |
+| T1 seed 94 | 13 of 24, 2,593 | 16 of 24, 2,361 | 16 of 24, **2,621** |
+| T1 seed 2 | 21 of 24, 2,298 | 21 of 24, 1,887 | 22 of 24, 2,122 |
+| T2 seeds 1 to 5 | 72 of 80, 2,385 | **70 of 80**, 1,982 | 73 of 80, 2,232 |
+| Condition 1 | | fails: fewer facts on T2 | fails: more tokens on seed 94 |
+| Seed 95, spent, decides nothing | 16 of 24, 2,576 | 15 of 24, 2,343 | not run |
+| **Held back:** T1 seed 96 | 12 of 24, 2,581 | not run | not run |
+| **Held back:** T1 seed 97 | 16 of 24, 2,567 | not run | not run |
+
+**Decision: neither passes condition 1, so A is restored** and the changed hook was not run on seeds 96 and 97. B is clear. C is close: it carried 111 of the 128 development facts where A carried 106, and failed only by 28 tokens a prompt (1 %) on one store. The rule was fixed without an allowance and is kept as written; a hook of this kind would have to be declared and tested anew, on stores not used here.
+
+The totals hide losses in both directions. C lost four facts that A carried (one on seed 94, one each on T2 seeds 2, 3 and 4) and gained nine.
+
+**The restored hook is the old one:** its text is identical to that of the code before the change, apart from the receipt ids, on all 24 prompts of seeds 94 and 2, and also on all 24 of seeds 96 and 97.
 
 ### Vaguer questions
 
@@ -139,29 +151,30 @@ All 113 sessions of the repository's LongMemEval sample in one store, its 72 que
 | --- | --- | --- | --- | --- |
 | whole sessions, `recall` | 88, then 89 | 81, then 79 | 38, then 38 | 4,664, then 4,301 (-8 %) |
 | single turns, `recall` | 86, then 86 | 82, then 78 | 35, then 35 | 4,813, then 4,398 (-9 %) |
-| whole sessions, prompt hook | 55, then 69 | 30, then 55 | 25, then 28 | 679, then 834 (+23 %) |
-| single turns, prompt hook | 60, then 61 | 42, then 58 | 26, then 26 | 576, then 669 (+16 %) |
+| whole sessions, hook B (not kept) | 55, then 69 | 30, then 55 | 25, then 28 | 679, then 834 (+23 %) |
+| single turns, hook B (not kept) | 60, then 61 | 42, then 58 | 26, then 26 | 576, then 669 (+16 %) |
 
-The saving is far smaller on real questions than on the synthetic ones. The hook costs **more** here: it used to reduce a few long records to one sentence each and leave most of its budget unused.
+The saving is far smaller on real questions than on the synthetic ones. Hook B cost **more** here and showed more: the hook that is shipped reduces a few long records to one sentence each and leaves most of its budget unused.
 
 ### Gates and time
 
 - `evidence_recall`, `retrieval_benchmark` and `stale_facts_benchmark` pass, with every figure except the timings the same as before.
-- Median `recall` through the service, both versions in turn, three rounds, nothing else running: 249 ms before and 198 ms after on seed 94, 233 and 216 ms on seed 2. The prompt hook takes slightly longer: 578 and 593 ms, 545 and 564 ms (2 to 4 %).
-- **`scale_regression.py --sizes 20000 --check` fails, before and after.** The median of the 20-term lookup is inside its budget of 450 ms, barely (442.7 ms before, 449.2 after), and the 95th percentile is over its budget of 600 ms (733 before, 792 after). One run each, so the difference between the two is not a finding. The budgets were not changed. The run is of the first version of this change; the later step does not touch the path it times.
+- Median `recall` through the service, both versions in turn, three rounds, nothing else running: 262 ms before and 206 ms after on seed 94, 241 and 226 ms on seed 2. The restored prompt hook: 597 and 598 ms, 555 and 585 ms; it does the same work as before, and single rounds of one version differ by as much.
+- `scale_regression.py --sizes 20000 --check` passes before and after. Alone on a quiet machine, the median of the 20-term lookup was 381 and 382 ms in two runs before the change and 388 ms in one run after it (budget 450), the 95th percentile 400 and 398 ms, then 402 (budget 600). Two earlier runs, one of each version, had missed the budget for the 95th percentile (733 and 792 ms); other work was running on the machine. The run after the change is of the version with hook B; restoring the hook does not touch the path it times.
 
 ## Tried and not kept
 
+- The changed prompt hook, at 1,700 and at 2,000 tokens (above).
 - Quotes of 300 bytes with the folding cured: all 24 facts on seed 94, but 4,970 tokens a page. The page simply filled up again; what saves tokens is dropping the weak matches at its end.
 - No longer quotes for the first two records: 35 and 34 answers instead of 38 and 35 on the real dialogue.
 - Weak matches dropped after 16 records instead of 20: about 2,100 to 3,000 tokens a page, one answer lost on the real dialogue.
 - Short quotes also when every match holds the whole question ("the orders export"): two facts lost with one vague query on seed 2. Found late, with `hookprobe`, and cured by the rule of nine in ten.
-- The folding rule on every text page: it moved other records off pages with long quotes. Taking it off the hook as well cost three facts on T2.
-- A hook budget of 1,500 tokens (fewer facts), and leaving the record ids out of the hook's lines (cheaper, but nothing could be read with `fetch`).
+- The folding rule on every text page: it moved other records off pages with long quotes. Taking it off the changed hook as well cost that hook three facts on T2.
+- For the changed hook, a budget of 1,500 tokens (fewer facts), and leaving the record ids out of the hook's lines (cheaper, but nothing could be read with `fetch`).
 
 ## Limits
 
-- Scripted questions on synthetic stores. No agent has used these pages: whether one reads fewer tokens over a whole task, the finding this began with, is **not measured**.
-- The thresholds were chosen on the development stores listed here, several of them after seeing results on those stores. Only seed 95 and seed 41 are independent, one store each.
+- Scripted questions on synthetic stores. No agent has used these pages: whether one reads fewer tokens over a whole task, the finding this began with, is **not measured**. The hook decides what an agent sees before it asks anything, and it is unchanged.
+- The thresholds were chosen on the development stores listed here, several of them after seeing results on those stores. Only seeds 95, 96 and 97 and the short notes of seed 41 are independent.
 - The first start of the new version on seed 41 failed twice before it asked anything (the copied store still carried the lease of the service that had just written it). The figures are of the one run that followed.
-- The full LongMemEval draws of `tools/context_coverage.py` were not run; their data is not in the repository. PostgreSQL was not run: its tests were skipped.
+- The full LongMemEval draws of `tools/context_coverage.py` were not run; their data is not in the repository. The tests of the changed files pass on PostgreSQL; every figure here is from SQLite.
