@@ -22,6 +22,7 @@ THIRD_PARTY_SOURCE = re.compile(rf"^(({_KIND})([-_].*)?|.*[-_]({_KIND}))$")
 # The sources of what a host hook captured of a conversation at the end of a session or before
 # it is compacted.
 HOST_CAPTURE = re.compile(r"^(claude|codex|grok)-(session|compact)$")
+USER_TURNS = re.compile(r"^user-(claude|codex|grok)$")  # the record of the user's own turns
 # The key of a part of a session the save hooks stored in parts: `hp-<session>-<byte>-<text>`.
 HOOK_PART = re.compile(r"^hp-([0-9a-f]{16})-")
 

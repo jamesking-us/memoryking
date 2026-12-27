@@ -12,6 +12,7 @@ matches it), the place of the item that holds it, the page's characters and its 
 exactly with cl100k_base where the pinned tokenizer is installed), and, when it is missing, why:
 
   pool     no record that holds the sentence is among the scored candidates,
+  folded   one is, but another record that lacks the sentence was listed in its place,
   cut      one is, but it stands below the last record shown,
   quote    the record is shown, and the part quoted does not hold the sentence.
 
@@ -19,7 +20,7 @@ exactly with cl100k_base where the pinned tokenizer is installed), and, when it 
 fact counts as found when its current value's sentence is shown, and `earlier_first` says that a
 sentence with an earlier value stands above it, or stands there alone.
 
-It reads the retrieval's internals (it wraps the last ordering step), so it is a diagnostic of
+It reads the retrieval's internals (it wraps the steps that fold and order the records), so it is a diagnostic of
 this code. It says nothing about real-task quality.
 
     python benchmarks/longhaul/factprobe.py --track T1 --size 2000 --seed 94 \\
@@ -64,14 +65,20 @@ def exact(text: str) -> int | None:
 
 
 class Order:
-    """Holds the final order of the records of the last briefing served."""
+    """Holds the candidates of the last briefing served and the final order of its records."""
 
     def __init__(self) -> None:
+        self.candidates: set[str] = set()
         self.references: list[str] = []
         self._later = retrieval.Retrieval._later_first
+        self._present = retrieval.Retrieval._present
 
     def install(self) -> None:
-        order, later = self, self._later
+        order, later, present = self, self._later, self._present
+
+        def presented(retriever, who, ranked, *args, **named):  # type: ignore[no-untyped-def]
+            order.candidates = {e[1] for e in ranked}
+            return present(retriever, who, ranked, *args, **named)
 
         def wrapped(*args, **named):  # type: ignore[no-untyped-def]
             entries = later(*args, **named)
@@ -79,9 +86,11 @@ class Order:
             return entries
 
         retrieval.Retrieval._later_first = staticmethod(wrapped)  # type: ignore[method-assign]
+        retrieval.Retrieval._present = presented  # type: ignore[method-assign]
 
     def remove(self) -> None:
         retrieval.Retrieval._later_first = staticmethod(self._later)  # type: ignore[method-assign]
+        retrieval.Retrieval._present = self._present  # type: ignore[method-assign]
 
 
 def place(text: str, sentences: list[str]) -> int | None:
@@ -169,7 +178,8 @@ def probe_group(
                 ranks = [n for n, r in enumerate(order.references, 1) if r in holding]
                 why = None
                 if found is None:
-                    why = "quote" if holding & shown else "cut" if ranks else "pool"
+                    folded = "folded" if holding & order.candidates else "pool"
+                    why = "quote" if holding & shown else "cut" if ranks else folded
                 rows.append(
                     {
                         "task": task.id,
@@ -240,7 +250,7 @@ def summarize(found: dict[str, list[dict]]) -> dict:
         out[f"recall {budget}"] = {
             "found": sum(r["found"] for r in mine),
             "of": len(mine),
-            "missing": {k: missed.count(k) for k in ("pool", "cut", "quote")},
+            "missing": {k: missed.count(k) for k in ("pool", "folded", "cut", "quote")},
             "earlier_first": sum(r["earlier_first"] for r in mine),
             "items": mean([r["items"] for r in mine]),
             "chars": mean([r["chars"] for r in mine]),

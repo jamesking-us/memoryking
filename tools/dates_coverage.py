@@ -43,8 +43,10 @@ except ImportError:  # pragma: no cover
     bd = None
 
 SOURCE = re.compile(
-    r"^- \[g(\d+)\] (obs_\S+), source (.+), observed (\d{4}-\d{2}-\d{2}) \d\d:\d\d UTC$"
+    r"^- \[g(\d+)\] (obs_\S+), source (.+?)(?:, observed (\d{4}-\d{2}-\d{2}) \d\d:\d\d UTC)?$"
 )
+# Where a Sources line gives no date, the item it belongs to does, after its text.
+ITEM_DAY = re.compile(r"_\((?:[^()]*; )?observed (\d{4}-\d{2}-\d{2})[;)]")
 DATE_ROW = re.compile(
     r"^- (\w{3}) (\d{4}-\d{2}-\d{2}) · ((?:g\d+(?:, g\d+)*)(?:, \.\.\.)?) · "
     r"(start|\+(\d+) d prev) · (\d+) d (to|after) ref$"
@@ -88,11 +90,19 @@ def session_index(item: dict) -> dict[str, list[tuple[int, str]]]:
 
 def check(item: dict, text: str, kind: str, lines: list[str]) -> dict:
     """Mechanical checks of one section against its briefing and the haystack (see the module)."""
+    days, number = {}, None
+    for line in text.splitlines():  # a text of several lines ends with its date
+        match = ITEM.match(line)
+        number = int(match.group(1)) if match else None if line.startswith("## ") else number
+        day = ITEM_DAY.search(line)
+        if number is not None and day:
+            days[number] = day.group(1)
     sources = {}
     for line in text.splitlines():
         match = SOURCE.match(line)
         if match:
-            sources[int(match.group(1))] = (match.group(3), match.group(4))
+            number = int(match.group(1))
+            sources[number] = (match.group(3), match.group(4) or days.get(number))
     texts = {}
     for line in text.splitlines():
         match = ITEM.match(line)

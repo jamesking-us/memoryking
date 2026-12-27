@@ -47,6 +47,11 @@ _EXTENSION = re.compile(r"\.(?:py|ts|tsx|js|json|md|sql|ya?ml|toml|go|rs|java|rb
 _WINDOWS = re.compile(r"\b[A-Za-z]:\\\S")
 
 
+def sentence_ends(text: str) -> list[int]:
+    """Where the next sentence begins after each one that ends inside `text`, as offsets."""
+    return [m.end() for m in _SENTENCE.finditer(text)]
+
+
 @dataclass(frozen=True)
 class Passage:
     start: int  # character offsets into the text

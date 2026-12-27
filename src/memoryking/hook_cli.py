@@ -133,7 +133,7 @@ def add_hook_arguments(hk: argparse.ArgumentParser) -> None:
     hk.add_argument(
         "--budget",
         type=int,
-        help="Briefing token budget; default 6000 at session start, 2000 for the prompt hook; "
+        help="Briefing token budget; default 6000 at session start, 1700 for the prompt hook; "
         "with --host codex less, so that Codex passes the text on whole",
     )
     hk.add_argument(

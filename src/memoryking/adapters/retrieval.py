@@ -31,6 +31,7 @@ from memoryking.application import lexical_index
 from memoryking.application.retention import index_receipt
 from memoryking.application.store_core import StoreCore, Visibility
 from memoryking.contracts.canonical import canonical_bytes, canonical_hash
+from memoryking.domain import telling
 from memoryking.domain.anchors import KINDS as ANCHOR_KINDS
 from memoryking.domain.anchors import anchors_in
 from memoryking.domain.breadth import wants_breadth
@@ -42,6 +43,7 @@ from memoryking.domain.briefing import (
     MORE,
     NARROW,
     NEIGHBOUR_OF,
+    TELL,
     budget_scope,
     counted,
     least_budget,
@@ -72,7 +74,7 @@ from memoryking.domain.lexicon import B as BM25_B
 from memoryking.domain.local import Decision, LocalError, Released, is_user_project
 from memoryking.domain.passages import EXCERPT_BYTES, further, split
 from memoryking.domain.passages import excerpt as quote
-from memoryking.domain.provenance import HOOK_PART, is_third_party
+from memoryking.domain.provenance import HOOK_PART, HOST_CAPTURE, USER_TURNS, is_third_party
 from memoryking.domain.restatement import WINDOW as RESTATEMENT_WINDOW
 from memoryking.domain.restatement import later_first
 from memoryking.domain.selectors import bindings
@@ -1979,6 +1981,13 @@ class Retrieval:
                     short[MORE] = partial(
                         further_quotes, full, parts, passage_scores, (first, last)
                     )
+                if lexical_current:
+                    origin = str(row["source"])
+                    short[TELL] = telling.Told(
+                        full,
+                        scores_of.shares,
+                        bool(HOST_CAPTURE.match(origin) or USER_TURNS.match(origin)),
+                    )
                 ranked.append(
                     (
                         score,
@@ -2436,6 +2445,7 @@ class Retrieval:
         # The best of the candidate window are compared for repeats (a comparison is quadratic)
         # and the whole window is then spread, so the page shown is chosen from all of it.
         need = offset + limit
+        whole = args is not None and args.get("format") == "text" and args.get("top_k") is None
         entries: list[Entry] = list(ranked[:FOLD_WINDOW])
         rest: list[Entry] = list(ranked[FOLD_WINDOW:])
         # 1. versions of one file
@@ -2498,6 +2508,7 @@ class Retrieval:
             [entries[i][2][0].get("in_time_range") for i in ones],
             [self._session(families.get(entries[i][1])) for i in ones] if structured else None,
             apart,
+            lambda n: told.said() if (told := entries[ones[n]][2][0].get(TELL)) else [],
         )
         kept_apart = [i for i in apart if i not in found]
         if kept_apart:
@@ -2516,6 +2527,26 @@ class Retrieval:
             for g, top in zip(groups, held, strict=True):
                 count["contained_collapsed"] += repeat(entries, g, top)
             entries = fold(entries, groups, keeper)
+        # 2c. on a page of short quotes, records whose best sentence is the same one
+        crowded = len(entries) + len(rest) > telling.CROWD
+        direct = whole and not floor and crowded and self._direct(entries)
+        if direct:
+            alike: dict[tuple[Any, ...], list[int]] = {}
+            for index, entry in enumerate(entries):
+                told = entry[2][0].get(TELL) if single(entry) else None
+                said = told.statement() if told is not None else None
+                if said is not None:
+                    item = entry[2][0]
+                    # Never across the user's own memory and a project's, or a third party's
+                    # words and the conversation's.
+                    kind = (item.get("scope"), is_third_party(item.get("source")))
+                    alike.setdefault((said, kind, item.get("in_time_range")), []).append(index)
+            repeats = [members for members in alike.values() if len(members) > 1]
+            for members in repeats:
+                count["same_sentence"] = count.get("same_sentence", 0) + repeat(
+                    entries, members, newest(entries, members)
+                )
+            entries = fold(entries, repeats)
         entries += rest
         # 3. observations an accepted claim already answers
         while True:
@@ -2558,14 +2589,14 @@ class Retrieval:
         # (in a text briefing that names no count, which holds many, the best matches keep their
         # rank: a note that changes a value says nearly what the note it changes says, and moved
         # behind the rest the current value was lost)
-        whole = args is not None and args.get("format") == "text" and args.get("top_k") is None
         lead = LEAD_KEPT if whole and not floor else 0
         entries = self._diversify(entries, count, lead)
         entries = self._spread(entries, need, count, structured, lead)
         entries = self._later_first(entries, positions, count, link, every)
         chosen = entries[offset:need]
         # Only a briefing that asked for no particular count, page, exact match, file or floor.
-        if args is not None and args.get("format") == "text" and not floor and not offset:
+        # A page of short quotes holds no such turns.
+        if args is not None and whole and not direct and not floor and not offset:
             if args.get("top_k") is None and args.get("match") != "all" and not args.get("file"):
                 # What a shown item already stands for is not brought back as a turn beside one.
                 stood_for = {
@@ -2586,6 +2617,12 @@ class Retrieval:
                     count,
                     stood_for,
                 )
+        if direct:
+            counting = args is not None and self._breadth(args)
+            chosen = self._short(chosen, offset, counting, count)
+        for _, _, group in ranked:
+            for item in group:
+                item.pop(TELL, None)
         shown = [positions[e[1]] for e in chosen if single(e) and e[1] in positions]
         recorded: dict[int, int] = {}
         if shown:
@@ -2625,6 +2662,50 @@ class Retrieval:
             return None
         part = HOOK_PART.match(found[2] or "")
         return f"{found[0]}\n{part.group(1)}" if part else None
+
+    @staticmethod
+    def _direct(entries: list[tuple[int, str, list[dict[str, Any]]]]) -> bool:
+        """Whether one sentence of a match holds nearly all of the question
+        (`domain.telling`): the page then quotes each record by its best sentence."""
+        return any(
+            told.best >= telling.DIRECT_PPM
+            for _, _, group in entries
+            for item in group
+            if (told := item.get(TELL)) is not None
+        )
+
+    @staticmethod
+    def _short(
+        chosen: list[tuple[int, str, list[dict[str, Any]]]],
+        offset: int,
+        counting: bool,
+        count: dict[str, int],
+    ) -> list[tuple[int, str, list[dict[str, Any]]]]:
+        """The page of a direct question: each observation quoted around its best sentence, the
+        best matches at more length and, past `telling.LEAST` records, the weak matches at the end left to the next page
+        (not when `counting`: a question that asks how many needs every match). Of a record
+        that semantic search found and the words hardly did, no word says which sentence
+        answers: it is quoted at more length, or as before when it shares no word at all."""
+        told = [e[2][0].get(TELL) if len(e[2]) == 1 else None for e in chosen]
+        top = max((t.best for t in told if t is not None), default=0)
+        weak = [t is not None and t.best < telling.WEAK * top for t in told]
+        size = len(chosen)
+        while not counting and size > telling.LEAST and weak[size - 1]:
+            size -= 1
+        if size < len(chosen):
+            count["left_to_next_page"] = len(chosen) - size
+        # The items are changed in place: what each stands for is kept by its identity.
+        for place, (entry, best) in enumerate(zip(chosen[:size], told, strict=False), offset):
+            if best is None or not best.best:
+                continue
+            item = entry[2][0]
+            meant = weak[place - offset] and "dense_score_ppm" in item
+            item.pop(NARROW, None)
+            item.pop(MORE, None)
+            wide = place < telling.WIDE_KEPT or best.asks() or meant
+            item.update(best.quote(telling.WIDE_BYTES if wide else telling.SHORT_BYTES))
+            count["quoted_short"] = count.get("quoted_short", 0) + 1
+        return chosen[:size]
 
     @staticmethod
     def _further(

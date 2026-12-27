@@ -1082,8 +1082,14 @@ class PassageCases(LexicalCases):
         for n, ref in enumerate(refs):
             self.assertEqual([f"src/part{n}.py"], by_ref[ref]["about"])
         text = self.brief("changed retry policy", top_k=6, format="text")["text"]
-        self.assertIn("names src/part3.py", text)
-        self.assertNotIn("names src/shared.py", text)
+        self.assertIn("src/part3.py for the retry policy. _(observed", text)
+        self.assertNotIn("names", text)  # each quote holds its own names already
+        for n in range(6):
+            filler = " ".join(f"The {n}{chr(97 + k % 26)}{k} job ran as usual." for k in range(300))
+            self.capture(f"long{n}", f"Changed the cache policy. {filler} See src/late{n}.py.")
+        text = self.brief("changed cache policy", top_k=6, format="text", max_output_tokens=60000)
+        text = text["text"]
+        self.assertIn("names src/late3.py", text)
         short = self.brief("changed retry policy", top_k=3)
         self.assertTrue(all("about" not in g for g in short["guidance"]))
 
